@@ -1,10 +1,10 @@
-import {NameSummary} from './FourNames.jsx'
-import {canUseFinance} from './moduleAccess.js'
+import {invoiceStages,invoiceNeeds,orderInvoiceEntry,InvoiceFacet,matchesInvoiceFilter,
+  NameComparison,StatusCells} from './SalesInvoiceStatus.jsx'
+import {canUseFinance,hasModule,restrictedPreview} from './moduleAccess.js'
 import {deskLabels} from './deskLabels.js'
-import {hasModule} from './moduleAccess.js'
 import React, {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react'
 import {Button, DayPick, Drawer, Tag, Tabs, money, number} from './ui.jsx'
-import {api, useRead as useEndpoint} from './liveApi.js'
+import {api, post, useRead as useEndpoint} from './liveApi.js'
 import SalesHistory from './SalesHistory.jsx'
 import {StockRefresh} from './StockRefresh.jsx'
 import {StockPlan} from './StockPlan.jsx'
@@ -131,12 +131,6 @@ function useLine(memory,rows,keyOf,ready) {
 
 const saleKey = r => JSON.stringify([r.order_no,r.line_id,r.sku,r.ordered_at])
 
-const invoiceStages = {
-  unpriced:['待核价','gray'], none:['未申请','gray'], returned:['已退回','red'],
-  pending:['待财务审核','amber'], ready:['待开票','blue'], handoff:['待回录','blue'],
-  issued:['已开票','green'], blocked:['需核对','amber']
-}
-
 const orderColumns=['状态与数量','核定单价与净额','销售负责人','本行投放消耗','销售与分摊金额']
 function InvoiceOrderRows({data,openDesk,setDetail,session,memory}){
   const [hidden,setHidden]=useEntry(memory,'orderHidden',[])
@@ -144,6 +138,11 @@ function InvoiceOrderRows({data,openDesk,setDetail,session,memory}){
   const [revision,refresh]=useState(0)
   const [picked,pick]=useState([])
   const [filter,setFilter]=useState('all')
+  const [facet,setFacet]=useState('')
+  const [comparison,compare]=useState(null)
+  const [saving,saveNeed]=useState('')
+  const [problem,fail]=useState('')
+  const writing=useRef(false)
   const [drawer,show]=useState(null)
   const [notice,notify]=useState('')
   const finance=canUseFinance(session)
@@ -155,14 +154,30 @@ function InvoiceOrderRows({data,openDesk,setDetail,session,memory}){
   const url='/api/sales-desk?'+new URLSearchParams({view:'invoice_meta',ids:JSON.stringify(data.rows.map(r=>r.line_id))})
   const result=useRead(url,revision)
   const meta=Array.isArray(result?.data?.items)&&Number.isSafeInteger(result.data.version)?result.data:null
-  const byId=new Map(meta?.items.map(item=>[item.line_id,item]))
-  const entries=data.rows.map(source=>{
-    const row=orderRow(source), item=byId.get(source.line_id)
-    const stage=item?.status==='none'&&item.hold?'blocked':item?.status||'unpriced'
-    const eligible=item&&['none','returned'].includes(stage)&&!item.hold&&row.status==='9090'&&item.net>0&&item.qty>0&&item.titles?.length>0
-    return {source,row,item,stage,eligible}
-  })
-  const shown=entries.filter(e=>!meta||filter==='all'||filter===e.stage)
+  const records=meta?[...(meta.unpriced||[]),...meta.items]:[]
+  const byId=new Map(records.map(item=>[item.line_id,item]))
+  const entries=data.rows.map(source=>orderInvoiceEntry(source,byId.get(source.line_id)))
+  const shown=entries.filter(e=>!meta||((filter==='all'||filter===e.stage)&&matchesInvoiceFilter(e,facet)))
+  const comparing=entries.find(e=>e.source.line_id===comparison&&e.priced)
+  async function changeNeed(entry,need){
+    if(writing.current||!meta||entry.item?.need_lock||need===entry.need)return
+    writing.current=true
+    saveNeed(entry.source.line_id)
+    fail('');notify('')
+    try{
+      const result=await post('/api/sales-desk',{action:'invoice_need',line_id:entry.source.line_id,
+        invoice_need:need,version:meta.version})
+      if(!result?.ok||result.invoice_need!==need)throw Error('未能确认开票需求，请刷新核实。')
+      notify(entry.row.order_no+' · '+entry.row.sku+' 已保存为「'+invoiceNeeds[need]+'」。'+
+        (need==='none'?'不进入开票池，仍可登记进项。':'尚未提交开票申请。'))
+    }catch(error){
+      fail(error.message||'未能确认开票需求，请刷新核实。')
+    }finally{
+      writing.current=false
+      saveNeed('')
+      reload()
+    }
+  }
   const available=shown.filter(e=>e.eligible).map(e=>e.item)
   const selected=available.filter(i=>picked.includes(i.line_id))
   const allSelected=available.length>0&&selected.length===available.length
@@ -177,6 +192,8 @@ function InvoiceOrderRows({data,openDesk,setDetail,session,memory}){
             return <option key={k} value={k} disabled={!count}>{title}（{count}）</option>
           })}
         </select>
+        <InvoiceFacet entries={entries} value={facet} disabled={!meta||!!saving}
+          onChange={value=>{pick([]);setFacet(value)}}/>
         {meta?<span className="sub" role="status">{selected.length?
           '已选 '+selected.length+' 行 · 销售净额 '+money(selected.reduce((sum,i)=>sum+i.net,0)):
           '本页可申请 '+available.length+' 行'}</span>:result?
@@ -188,7 +205,7 @@ function InvoiceOrderRows({data,openDesk,setDetail,session,memory}){
           onClick={()=>configureColumns(!configure)}>显示列</Button>
         {selected.length>0&&<Button kind="link" onClick={()=>pick([])}>清除选择</Button>}
         {finance&&<Button kind="soft" onClick={()=>openDesk('sales-desk',{initial:'pool'})}>财务开票池</Button>}
-        <Button kind="primary" disabled={!selected.length} onClick={()=>request(selected)}>批量申请开票</Button>
+        <Button kind="primary" disabled={!!saving||!selected.length} onClick={()=>request(selected)}>批量申请开票</Button>
       </div>
     </div>
     {configure&&<div className="lt-tools row ow-columns ow-settings" role="group" aria-label="销售订单显示列">
@@ -198,8 +215,10 @@ function InvoiceOrderRows({data,openDesk,setDetail,session,memory}){
       </label>)}
       <Button kind="link" onClick={()=>setHidden([])}>恢复默认</Button>
     </div>}
+    {saving&&<div className="lt-tools sub" role="status">正在保存开票需求…</div>}
+    {problem&&<div className="between lt-tools ow-error" role="alert">{problem}<Button kind="link" onClick={()=>fail('')}>关闭提示</Button></div>}
     {notice&&<div className="between lt-tools ow-receipt" role="status">{notice}<Button kind="link" onClick={()=>notify('')}>知道了</Button></div>}
-    {!shown.length?<div className="empty">本页没有符合该状态的商品。<Button kind="link" onClick={()=>setFilter('all')}>查看本页全部</Button></div>:
+    {!shown.length?<div className="empty">本页没有符合该状态的商品。<Button kind="link" onClick={()=>{setFilter('all');setFacet('')}}>查看本页全部</Button></div>:
     <div className="table-wrap ow-wrap" data-hidden={hidden.join(' ')}>
       <table aria-label="吉客云销售单商品明细">
         <thead><tr>
@@ -208,17 +227,17 @@ function InvoiceOrderRows({data,openDesk,setDetail,session,memory}){
             onChange={e=>pick(e.target.checked?available.map(it=>it.line_id):[])}/>客户 / 品名 / 货号</label></th>
           <th>订单号 / 下单时间</th><th>状态 / 数量</th>
           <th className="num">核定单价 / 净额</th><th>销售负责人</th><th className="num">本行投放消耗</th>
-          <th className="num">商品销售金额 / 分摊后金额</th><th>开票进度 / 操作</th>
+          <th className="num">商品销售金额 / 分摊后金额</th><th><div className="ow-bills"><span>进项票 / 品名</span><span>下游需求 / 开票进度</span></div></th>
         </tr></thead>
-        <tbody>{shown.map(({row:r,item,stage,source,eligible})=>{
+        <tbody>{shown.map(entry=>{
+          const {row:r,item,stage,source,eligible,priced}=entry
           const id=source.line_id
           const checked=!!eligible&&picked.includes(id)
-          const [label,tone]=invoiceStages[stage]||invoiceStages.blocked
           const ledger=()=>openDesk('sales-desk',{order:source})
           const missingTitle=item&&!item.titles?.length&&['none','returned'].includes(item.status)&&item.hold?.includes('抬头')
-          const action=!item?(finance?'去核价':'查看原单'):eligible?(stage==='returned'?'重新申请':'申请开票'):
+          const action=!priced?(finance?'去核价':'查看原单'):eligible?(stage==='returned'?'重新申请':'申请开票'):
             missingTitle&&finance?'补充抬头':stage==='blocked'||stage==='returned'?'查看原因':'查看进度'
-          const act=()=>!item?finance?ledger():setDetail(source):
+          const act=()=>!priced?finance?ledger():setDetail(source):
             missingTitle&&finance?openDesk('sales-desk',{order:source,initial:'invoice'}):request([item])
           const owner=item?.owner||'待分配'
           const spend=Number.isSafeInteger(item?.spend)?price(item.spend):'未关联'
@@ -229,9 +248,8 @@ function InvoiceOrderRows({data,openDesk,setDetail,session,memory}){
               <div className="ow-product">
                 <div className="sub">{meta?(item?.client||'客户待核对'):'—'}</div>
                 <button type="button" onClick={()=>setDetail(source)}>{r.goods_name||'商品名未提供'}</button>
-                <NameSummary mapping={item?.name_map}/>
                 <Button kind="link" onClick={()=>openDesk('sales-desk',{order:source,initial:'notes'})}>订单备注</Button>
-                {finance&&item&&<Button kind="link" onClick={()=>openDesk('sales-desk',{order:source,initial:'invoice'})}>四方品名</Button>}
+                {finance&&priced&&<Button kind="link" onClick={()=>openDesk('sales-desk',{order:source,initial:'invoice'})}>四方品名</Button>}
                 <div className="sub">{r.sku||'—'} {r.gift===1&&<Tag>赠品</Tag>}</div>
               </div>
             </div></td>
@@ -241,18 +259,22 @@ function InvoiceOrderRows({data,openDesk,setDetail,session,memory}){
               <Button kind="link" onClick={ledger}>{Number.isSafeInteger(item?.sale)?price(item.sale):'查看核价'}</Button>
               <div><b>{Number.isSafeInteger(item?.net)?price(item.net):'—'}</b></div>
             </td>
-            <td data-label="销售负责人">{finance&&item?<Button kind="link" title="核对销售归属" onClick={ledger}>{owner}</Button>:meta?owner:'—'}</td>
-            <td className="num" data-label="本行投放消耗">{finance&&item?<Button kind="link" title="核对投放分摊" onClick={ledger}>{spend}</Button>:meta?spend:'—'}</td>
+            <td data-label="销售负责人">{finance&&priced?<Button kind="link" title="核对销售归属" onClick={ledger}>{owner}</Button>:meta?owner:'—'}</td>
+            <td className="num" data-label="本行投放消耗">{finance&&priced?<Button kind="link" title="核对投放分摊" onClick={ledger}>{spend}</Button>:meta?spend:'—'}</td>
             <td className="num" data-label="商品销售金额 / 分摊后金额">{price(r.sale_cents)}<div className="sub">{price(r.allocated_cents)}</div></td>
             <td>
-              {meta?<><Tag tone={tone}>{label}</Tag>
-                <Button kind={eligible?'primary':'link'} onClick={act}>{action}</Button></>:
+              {item?<StatusCells {...{entry,finance,action,act}} saving={!!saving}
+                compare={()=>compare(id)} open={()=>openDesk('sales-desk',{order:source,initial:'incoming'})}
+                onChange={need=>changeNeed(entry,need)}/>:meta?
+                <><Tag tone="amber">原单待核对</Tag><Button kind="link" onClick={act}>{action}</Button></>:
                 <Button kind="link" onClick={()=>setDetail(source)}>销售明细</Button>}
             </td>
           </tr>
         })}</tbody>
       </table>
     </div>}
+    {comparing&&<NameComparison entry={comparing} finance={finance} close={()=>compare(null)}
+      open={initial=>{compare(null);openDesk('sales-desk',{order:comparing.source,initial})}}/>}
     {drawer&&<InvoiceRequest {...drawer} close={()=>show(null)} onSaved={()=>{notify(drawer.items.length+' 行申请已提交，等待财务审核。');reload()}}/>}
   </>
 }
@@ -335,7 +357,10 @@ function SaleLines({openDesk,initial,day,setDay,session,go,refresh,retry,memory}
         <div className="stack lt-details">
           {session.desk_access?.includes('/api/sales-desk')&&<div className="row">
             <Button kind="soft" onClick={()=>{setDetail(null);openDesk('sales-desk',{order:line})}}>{session.desk_writes?.includes('/api/sales-desk')?'核价与售后':'查看核价与试算'}</Button>
-            {canUseFinance(session)&&session.desk_writes?.includes('/api/sales-desk')&&<Button kind="primary" onClick={()=>{setDetail(null);openDesk('sales-desk',{order:line,initial:'invoice'})}}>开票申请</Button>}
+            {canUseFinance(session)&&session.desk_writes?.includes('/api/sales-desk')&&<>
+              <Button kind="soft" onClick={()=>{setDetail(null);openDesk('sales-desk',{order:line,initial:'incoming'})}}>上游进项票</Button>
+              <Button kind="primary" onClick={()=>{setDetail(null);openDesk('sales-desk',{order:line,initial:'invoice'})}}>开票申请</Button>
+            </>}
           </div>}
           {canTrace&&<Button kind="soft" onClick={()=>{setDetail(null);setHistory(detail.order_no)}}>按本单查历史与结算</Button>}
           <h3>{detail.goods_name||detail.sku}</h3>
@@ -873,9 +898,9 @@ function GroupPlan({rows,session,go,initial,saved,onSaved,openDesk}){
         {group.mechanism&&<p>{group.mechanism}</p>}
         <p>下游应收按{stageName(group.ar_node)}确认 · 上游应付按{stageName(group.ap_node)}确认</p>
         <p>ERP 已关联订单 {number(group.orders)} 单 · 已知净销售额 {price(group.sales)}{group.missing_retail>0?' · 部分实付金额未提供':''}</p>
-        {session.desk_access?.includes('/api/sales-desk')&&session.username?.toLowerCase()!=='preview'&&['finance','admin','operations','editor'].includes(session.role)&&
+        {session.desk_access?.includes('/api/sales-desk')&&!restrictedPreview(session)&&['finance','admin','operations','editor'].includes(session.role)&&
           <GroupStatement key={group.code} group={group} open={order=>{closeDetail();openDesk('sales-desk',{order})}}/>}
-        {session.can_plan_stock&&session.username?.toLowerCase()!=='preview'&&group.items?.length>0&&
+        {session.can_plan_stock&&!restrictedPreview(session)&&group.items?.length>0&&
           <StockPlan key={group.code} group={group} stock={stock.data}/>}
         <h3>团商品</h3>
         {!group.items?.length&&<p className="sub">还没有登记商品。</p>}
@@ -933,7 +958,7 @@ export function LiveTrade({openDesk,route,go,day,setDay,scopeClient,session,inve
       <ProductLibrary session={session} initial={view==='stock'?route.q||'':''} close={()=>openLibrary(false)}/>
     </React.Suspense>}
     <Tabs label="分销视图" options={options} value={view} onChange={value=>go({page:'trade',view:value})}/>
-    {view==='orders'&&canUseFinance(session)&&session.username!=='preview'&&session.desk_access?.includes('/api/sales-desk')&&
+    {view==='orders'&&canUseFinance(session)&&!restrictedPreview(session)&&session.desk_access?.includes('/api/sales-desk')&&
      <InvoiceOverview key={refresh} openDesk={openDesk}/>}
     {scopeClient&&<p className="sub lt-scope">广告客户「{scopeClient}」未关联分销账套。分销数据单独查询，不按广告客户筛选。</p>}
     {view==='orders'?<SaleLines key={props.initial} {...props}/>:view==='stock'?<Stock {...props} inventory={inventory}/>:<Groups key={JSON.stringify([props.initial,refresh])} {...props}/>}

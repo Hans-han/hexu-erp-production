@@ -1,4 +1,4 @@
-import{c as d,s as l,j as o,B as h}from"./index-BGZ5E_2e.js";/**
+import{c as d,s as l,j as o,B as h}from"./index-CuI7sFsG.js";/**
  * @license @tabler/icons-react v3.35.0 - MIT
  *
  * This source code is licensed under the MIT license.

@@ -18,6 +18,8 @@ import invoice_totals
 import invoice_requests
 import invoice_names
 import invoice_aliases
+import incoming_invoice
+import invoice_need
 import invoice_corrections
 import sales_receivables
 import sales_adjustments
@@ -67,6 +69,7 @@ def init(db):
     sales_pricing.init(db)
     invoice_names.init(db)
     invoice_aliases.init(db)
+    invoice_need.init(db)
 
 
 def _denied():
@@ -77,7 +80,7 @@ def _rights(who):
     role, name = who['role'], who['name']
     if role not in ('admin', 'finance', 'editor', 'operations', 'viewer') or who.get('ad_scoped'):
         _denied()
-    edit = role != 'viewer' and name.casefold() != 'preview'
+    edit = role != 'viewer' and (name.casefold() != 'preview' or who.get('unified_admin') is True)
     source = os.getenv('ERP_DEMO', '0') == '0' and (edit or agent_read.allowed(who, False))
     if not source:
         _denied()
@@ -262,6 +265,7 @@ def _recheck(db, who, data, rights, today):
 def _project(line, state, rights):
     # Mutate the response copy only. Do not discard historical evidence.
     line.update(state)
+    line['invoice_need'] = invoice_need.value(line)
     invoice = line['invoice']
     totals = _totals(line)
     if not rights['finance']:
@@ -269,6 +273,7 @@ def _project(line, state, rights):
             line['receivable']={'bill':line['receivable']['bill']}
         line['invoice'] = None
         line.pop('name_map', None)
+        line.pop('incoming_invoice', None)
         line.pop('price_check', None)
         line.pop('cost_check', None)
         line.pop('invoice_kind', None)
@@ -283,6 +288,8 @@ def _project(line, state, rights):
         if invoice_requests.pending(line):
             line['invoice_status'] = ('需复核' if state['hold'] or state['closed'] or
                                       invoice_requests.problem(line, totals) else '待审核')
+        elif line['invoice_need']=='none':
+            line['invoice_status'] = '无需开票'
         elif request.get('status') == 'returned':
             line['invoice_status'] = '已退回'
         else:
@@ -304,7 +311,9 @@ def _project(line, state, rights):
         elif invoice.get('credits'):
             line['invoice_status'] = '已全额冲销' if invoice['reversed'] else '已核红字差额'
         else:
-            line['invoice_status'] = '已核差异' if invoice.get('in_diff_confirmed') or invoice.get('in_face') else '三方一致'
+            name_diff = (line.get('incoming_invoice') and
+                         invoice.get('incoming') != line['source']['goods_name'])
+            line['invoice_status'] = '已核差异' if name_diff or invoice.get('in_diff_confirmed') or invoice.get('in_face') else '三方一致'
     return totals
 
 
@@ -339,6 +348,8 @@ def _save_line(db, data, current, rights, *, actor, batch_source=None):
     """Freeze confirmed price, mapped SKU, fee and the original snapshot for historical reports."""
     new = current is None
     if not new:
+        if current.get('incoming_invoice'):
+            raise ValueError('此行已登记进项发票，不能再改价或更换商品')
         if sales_proofs.assignments(db,[current]):
             raise ValueError('已提交或核准人工归团，请先核实归属后再调整核价')
         row = current['source']
@@ -422,6 +433,7 @@ def _save_line(db, data, current, rights, *, actor, batch_source=None):
     current.update(**values, **costs)
     if new:
         sales_batch.verify_assignment(db,current,latest)
+        invoice_need.bind(db,current)
     return current
 
 
@@ -525,33 +537,10 @@ def _check_application(data, line, totals, title, *, face=None):
     if out_qty != _invoice_qty(line, totals):
         raise ValueError('销票申请数量应与本行售后净件数一致')
     name = _text(data, 'name', '开票品名')
-    incoming = _text(data, 'incoming', '上游发票品名')
-    invoice_aliases.verify(line, incoming, name)
-    in_no = _invoice_number(data, 'in_no', '进票号码')
-    inbound = _num(data, 'in_amount', '进票金额')
-    if not face and inbound != totals['supply_total']:
-        raise ValueError('进票金额与供货额不符')
-    units = _num(data, 'in_qty', '上游开票数量', 1, 999999999)
-    receipt = {}
-    if 'receipt_qty' in data or 'receipt_ref' in data:
-        receipt = dict(receipt_qty=_num(data, 'receipt_qty', '实际收货数量', 0, 999999999),
-                       receipt_ref=_text(data, 'receipt_ref', '收货凭证'))
-    diff = units != line['source']['qty'] or units != receipt.get('receipt_qty', units)
-    if face:
-        _num(face, 'amount', '进项票面总额', 1, 2**53-1)
-        _num(face, 'count', '整票明细数', 2, 50)
-        _text(face, 'reason', '整票金额差异说明', size=200)
-        _text(face, 'actor', '整票差异确认人')
-        _day(face.get('day'))
-        receipt['in_face'] = face
-    reason = _text(data, 'in_diff_reason', '进票数量差异说明', False, 200)
-    if diff and (data.get('in_diff_confirmed') is not True or not reason):
-        raise ValueError('进票数量有差异，请财务确认总额一致并填写差异说明')
-    if not diff and (data.get('in_diff_confirmed', False) is not False or reason):
-        raise ValueError('进票数量一致，请清除差异确认及说明')
-    return dict(title=title, kind=kind, amount=amount, name=name, out_qty=out_qty,
-                in_no=in_no, in_qty=units, in_amount=inbound, incoming=incoming,
-                in_diff_confirmed=diff, in_diff_reason=reason, **receipt,
+    invoice_aliases.verify(line, _text(data, 'incoming', '上游发票品名'), name)
+    inbound = incoming_invoice.detail(data, line, totals, face)
+    incoming_invoice.check_application(line, inbound)
+    return dict(title=title, kind=kind, amount=amount, name=name, out_qty=out_qty, **inbound,
                 note=_text(data, 'note', '开票备注', False, 200))
 
 
@@ -628,6 +617,7 @@ def _check_invoice_group(db, invoice, number):
 
 def _invoice(db, action, data, line, actor, today, *, face=None):
     inv = line['invoice']
+    invoice_need.guard(line, action)
     invoice_totals.check_face_action(db, action, line)
     if action in invoice_corrections.ACTIONS:
         return invoice_corrections.transition(db, action, line, data, actor, today)
@@ -679,7 +669,7 @@ def _invoice(db, action, data, line, actor, today, *, face=None):
             face = inv['in_face']
         checked = _check_application(data, line, totals, dict(title), face=face)
         if not (inv and inv.get('in_face')):
-            invoice_totals.ensure_unsealed(db, checked['in_no'], face)
+            invoice_totals.ensure_unsealed(db, checked['in_no'], face, line=line)
         if mapped:
             checked['name_map'] = mapped
         invoice_requests.approve(line, checked, totals)
@@ -692,6 +682,9 @@ def _invoice(db, action, data, line, actor, today, *, face=None):
 
 def _report_matches(line, q, finance=True):
     row = line['source']
+    receipt = line.get('incoming_invoice') if finance else None
+    if q and receipt and any(q in receipt[k].casefold() for k in ('supplier', 'incoming', 'in_no')):
+        return True
     m = line.get('name_map') if finance else None
     if q and m and any(q in v.casefold() for v in (m['incoming'],m['ledger'],m['outgoing'],m['supplier'],m['product']['name'])):
         return True
@@ -795,6 +788,8 @@ def _read_report(db, data, rights, who, *, all_batches=False):
 
 
 _ALLOWED = {
+    'incoming_invoice': incoming_invoice.FIELDS,
+    'invoice_need': {'line_id','invoice_need'},
     **invoice_requests.ACTIONS,
     'invoice_batch': {'entries'},
     'invoice_handoff_batch': {'entries'},
@@ -909,6 +904,8 @@ def handle(db, who, method, data):
                             out['follow_up'] = sales_adjustments._unresolved(stored)
                             out['invoice_follow_up'] = not out['pending_adjustment'] and bool(sales_adjustments.invoice_issue(stored))
                             out['invoice_groups'] = invoice_totals.summary(db,[stored],rights)
+                    if rights['finance'] and stored.get('incoming_invoice') and 'invoice_groups' not in out:
+                        out['invoice_groups'] = invoice_totals.summary(db,[stored],rights)
                     totals = _project(stored, states[key], rights)
                     sales_proofs.counts(db,[stored])
                     live = current.get(key)
@@ -979,8 +976,10 @@ def handle(db, who, method, data):
     if action == 'attribution':
         import sales_attribution
         return sales_attribution.save(db,who,data,version)
-    if action in ('adjustment_decide','retail','receivable','receipt_return','invoice_total','rule', 'rate', 'title', 'invoice', 'invoice_kind', 'invoice_issued', 'alias_review','alias_remove', 'recheck', *invoice_corrections.ACTIONS) and not rights['finance']:
+    if action in ('incoming_invoice','adjustment_decide','retail','receivable','receipt_return','invoice_total','rule', 'rate', 'title', 'invoice', 'invoice_kind', 'invoice_issued', 'alias_review','alias_remove', 'recheck', *invoice_corrections.ACTIONS) and not rights['finance']:
         _denied()
+    if action == 'invoice_need':
+        return invoice_need.write(db,who,rights,data,today)
     if action in invoice_requests.ACTIONS:
         return invoice_requests.write(db, who, rights, data, today)
     if action in ('invoice_batch', 'invoice_handoff_batch', 'invoice_issued_batch'):
@@ -1015,7 +1014,7 @@ def handle(db, who, method, data):
         else:
             db.execute('INSERT INTO sd_rates VALUES(?,?) ON CONFLICT(platform) DO UPDATE SET bps=excluded.bps',
                        (_text(data, 'platform', '销售平台'), _num(data, 'bps', '手续费率', 0, 10000)))
-    elif action in ('adjustment_submit', 'adjustment_decide', 'line', 'title', 'receivable', 'receipt_return', 'after', 'invoice', 'invoice_kind', 'invoice_issued', 'alias_review','alias_remove', *invoice_corrections.ACTIONS):
+    elif action in ('incoming_invoice','adjustment_submit', 'adjustment_decide', 'line', 'title', 'receivable', 'receipt_return', 'after', 'invoice', 'invoice_kind', 'invoice_issued', 'alias_review','alias_remove', *invoice_corrections.ACTIONS):
         key = _id(data)
         line = _load(db, key)
         adjustment = None
@@ -1057,6 +1056,8 @@ def handle(db, who, method, data):
                 raise ValueError(reason)
             elif action == 'adjustment_submit':
                 sales_adjustments.submit(db,data,line,who,today)
+            elif action == 'incoming_invoice':
+                incoming_invoice.save(db,line,data,who['name'],today)
             elif action in ('alias_review','alias_remove'):
                 invoice_aliases.review(db,line,data,who['name'],today)
             elif action == 'receivable':

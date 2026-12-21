@@ -31,6 +31,10 @@ def _valid_employee(db, uid, name, *, admin=False):
         WHERE u.id=? AND u.id NOT IN (SELECT user_id FROM erp_disabled_users)
         AND u.id NOT IN (SELECT user_id FROM staff_ad_scopes WHERE restricted=1)
         AND u.id NOT IN (SELECT user_id FROM portal_users)""", (uid,)).fetchone()
+    if row and row[0]==name:
+        import server
+        if server.unified_staff(dict(name=name,role=row[1],ad_scoped=False)):
+            return True
     return (row and row[0]==name and employee_feishu._personal(name) and
             (row[1]=='admin' or (not admin and row[1]=='finance')))
 

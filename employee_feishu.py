@@ -133,8 +133,13 @@ def _production(db):
 
 
 def _personal(name):
+    return name.casefold() != 'preview' and human_identity(name)
+
+
+def human_identity(name):
+    # Service identities must not inherit managed staff privileges.
     import workbench_mcp as wb
-    if (name.casefold() == 'preview' or name in wb.AGENTS
+    if (name in wb.AGENTS
             or any(name == os.getenv(key, '').strip()
                    for key in ('ERP_AI_READER', 'ERP_FEISHU_ERP_USER', 'ERP_MCP_USER'))):
         return False
@@ -145,7 +150,7 @@ def _personal(name):
     return isinstance(machines, dict) and name not in machines
 
 
-def _employee(db, uid):
+def _employee(db, uid, *, business=False):
     """Read effective job, restrictions and account state anew on every use."""
     import server
     user = db.execute("""SELECT u.id, u.name,
@@ -154,8 +159,9 @@ def _employee(db, uid):
         FROM erp_users u LEFT JOIN erp_job_roles j ON j.user_id=u.id
         WHERE u.id=? AND NOT EXISTS(SELECT 1 FROM portal_users WHERE user_id=u.id)
         AND NOT EXISTS(SELECT 1 FROM erp_disabled_users WHERE user_id=u.id)""", (uid,)).fetchone()
-    if user and server.internal_workspace(user) and _personal(user['name']) and _production(db):
-        return user
+    if user and server.internal_workspace(user) and _production(db):
+        if _personal(user['name']) or (business and server.unified_staff(user)):
+            return server.effective_staff(user)
     return None
 
 

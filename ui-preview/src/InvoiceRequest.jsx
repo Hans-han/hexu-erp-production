@@ -7,15 +7,16 @@ const stages={
   none:['未申请','gray'], pending:['待财务审核','amber'], returned:['已退回','red'],
   ready:['待开票','green'], handoff:['待回录','blue'], issued:['已开票','green'], blocked:['暂不可申请','amber']
 }
+const chosenKind=row=>row.invoice_kind||({normal:'普票',special:'专票'})[row.invoice_need]
 const kinds=['普票','专票']
-const editable=r=>!r.hold&&['none','returned'].includes(r.status)
+const editable=r=>r.invoice_need!=='none'&&!r.hold&&['none','returned'].includes(r.status)
 
 // A shared choice applies only to the same customer. Preserve distinct returned drafts.
 function groupItems(items){
   const groups=new Map()
   for(const row of items){
     const prior=row.invoice_request
-    const key=JSON.stringify([row.client,row.invoice_kind,prior?.kind,prior?.title_id,prior?.note])
+    const key=JSON.stringify([row.client,chosenKind(row),prior?.kind,prior?.title_id,prior?.note])
     if(!groups.has(key))groups.set(key,{key,client:row.client,rows:[],titles:row.titles||[]})
     groups.get(key).rows.push(row)
   }
@@ -25,7 +26,7 @@ function groupItems(items){
     const shared=titles.filter(t=>rows.every(r=>r.titles?.some(x=>x.id===t.id&&x.title===t.title&&x.has_tax===t.has_tax)))
     const previous=shared.find(t=>t.id===prior?.title_id&&t.title===prior?.title)
     const choice=prior?.title_id?previous:shared.length===1?shared[0]:null
-    const fixedKind=rows[0].invoice_kind
+    const fixedKind=chosenKind(rows[0])
     return {...group,titles:shared,fixedKind,initial:{kind:fixedKind||prior?.kind||'',title_id:choice?.id||'',note:prior?.note||''}}
   })
 }
@@ -44,7 +45,7 @@ function RequestFields({group,draft,update,index}){
   const error=issue(group,draft)
   return <>
     <fieldset className="ir-kinds">
-      <legend>发票类型{group.fixedKind&&<small>　财务已预选，变更请联系财务</small>}</legend>
+      <legend>发票类型{group.fixedKind&&<small>　已预选，变更请返回销售单调整需求</small>}</legend>
       {kinds.map(kind=><label key={kind} className={draft.kind===kind?'ir-selected':''}>
         <input type="radio" name={'ir-kind-'+index} value={kind} disabled={!!group.fixedKind&&kind!==group.fixedKind} checked={draft.kind===kind}
           onChange={()=>update({kind})}/>{kind==='普票'?'增值税普通发票':'增值税专用发票'}

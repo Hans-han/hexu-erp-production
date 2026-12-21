@@ -4,6 +4,7 @@ import json
 import invoice_corrections
 import invoice_export
 import invoice_batch
+import invoice_need
 import sales_adjustments
 import trade
 
@@ -84,6 +85,7 @@ def _transition(db, entry, line, actor, today, returning):
         line['invoice_request'].update(status='returned', reason=reason, returned_by=actor, returned_day=today)
         line.pop('invoice_kind', None)
         return
+    invoice_need.guard(line, 'invoice_request')
     if pending(line):
         raise ValueError('已提交财务审核，请勿重复申请')
     totals = desk._totals(line)
@@ -228,6 +230,8 @@ def read(db, data, rights):
             continue
         _record_month(groups, line, month, today)
         inv = line.get('invoice')
+        if not inv and invoice_need.value(line) == 'none':
+            continue
         if not start <= rec[1] <= end or not (inv or line.get('invoice_request')):
             continue
         if len(lines) >= 20000:

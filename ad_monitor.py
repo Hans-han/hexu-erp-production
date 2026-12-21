@@ -71,7 +71,8 @@ def _load(who, *, aggregate=False):
 
 
 def _editable(who, agency):
-    return bool(agency and can_finance(who['role']) and who['name'].casefold() != 'preview')
+    import server
+    return bool(agency and can_finance(who['role']) and (server.is_unified(who) or who['name'].casefold() != 'preview'))
 
 
 def _date(value, now):

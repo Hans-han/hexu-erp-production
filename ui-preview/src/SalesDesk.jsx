@@ -1,7 +1,7 @@
 import OrderNotes from './OrderNotes.jsx'
 import PlatformFees from './PlatformFees.jsx'
 import BankReconcile from './BankReconcile.jsx'
-import {hasModule,canUseFinance} from './moduleAccess.js'
+import {hasModule,canUseFinance,restrictedPreview} from './moduleAccess.js'
 import React,{useState} from 'react'
 import {Button, Drawer, Tabs, Tag, money} from './ui.jsx'
 import {api, post, useRead} from './liveApi.js'
@@ -11,6 +11,7 @@ import InvoicePool from './InvoicePool.jsx'
 import SalesAttribution from './SalesAttribution.jsx'
 import InvoiceBatch from './InvoiceBatch.jsx'
 import InvoiceCheck from './InvoiceCheck.jsx'
+import IncomingInvoice from './IncomingInvoice.jsx'
 import {statementRows,csvCell} from './invoiceRows.js'
 import {GroupEvidence,ProofQueue,ReturnEvidence} from './SalesProofs.jsx'
 import {AdjustmentList,AdjustmentHistory} from './SalesAdjustments.jsx'
@@ -288,6 +289,7 @@ function exportCsv(rows,invoices,start,end,groups,batch=''){
 }
 
 function TicketType({r,edit,save}){
+ if(r.invoice_need==='none')return <strong>无需开票</strong>
  const change=kind=>save('invoice_kind',()=>({line_id:r.source.line_id,kind}))
  if(!edit||r.closed||r.hold||r.invoice||r.invoice_request?.status==='pending')return <strong>{r.invoice_kind||'未选'}</strong>
  return <div className="sd-kinds" role="radiogroup" aria-label={r.source.order_no+' '+r.sku+' 开票种类'}>
@@ -300,6 +302,7 @@ function TicketType({r,edit,save}){
 }
 
 function TicketStatus({r,edit,choose}){
+ if(r.invoice_need==='none'&&!r.invoice)return <span>下游无需开票</span>
  const inactive=r.hold||r.closed||!edit||r.invoice?.issued
  const blocked=r.pending||r.net<=0||!r.invoice_qty||r.source.status!=='9090'
  const state=r.hold?'原单暂停':r.invoice_status
@@ -381,10 +384,10 @@ function Report({range,data,busy,choose,edit,download,save,fromSource,onCollecti
   {data.rights.finance&&data.matched>20000&&<p className="sub">全期对账单最多 20,000 行，请缩小下单日期或补充关键词。</p>}
   {data.rights.finance&&!!usable.length&&<div className="sub sd-kinds-summary">
     <p>待开票 Excel 按下单日期和关键词导出全部批次，排除已交接、已开票及异常申请。导出不会登记交接或开票。</p>
-    <strong>开票种类</strong> · 普票 {usable.filter(r=>r.invoice_kind==='普票').length} 行 · 专票 {usable.filter(r=>r.invoice_kind==='专票').length} 行 · 未选 {usable.filter(r=>!r.invoice_kind).length} 行
+    <strong>开票种类</strong> · 普票 {usable.filter(r=>r.invoice_kind==='普票').length} 行 · 专票 {usable.filter(r=>r.invoice_kind==='专票').length} 行 · 无需开票 {usable.filter(r=>r.invoice_need==='none').length} 行 · 未选 {usable.filter(r=>!r.invoice_kind&&r.invoice_need!=='none').length} 行
     <p>{edit?'逐行勾选后自动保存，提交申请后锁定。':''}三方核对逐行比对进票、台账和销票。整票金额另按票号跨期核对。</p>
   </div>}
-  {data.rights.finance&&edit&&<InvoiceBatch data={data} save={save} busy={busy}/>}
+  {data.rights.finance&&edit&&<InvoiceBatch data={data} save={save} busy={busy} choose={choose}/>}
   {data.rights.finance&&<InvoiceTotals groups={data.invoice_groups} {...{save,edit,value}}/>}
   <div className="table-wrap sd-statement"><table aria-label="销售对账单">
    <thead><tr><th>订单号 / 客户</th><th>商品 / SKU / 品牌</th><th>销售额</th><th>手续费 / 运费</th><th>售后</th><th>退款后净额</th>{data.rights.finance&&<><th>开票种类</th><th>三方核对</th></>}</tr></thead>
@@ -410,7 +413,9 @@ function Report({range,data,busy,choose,edit,download,save,fromSource,onCollecti
       {r.receivable?(r.receivable.net!==r.net?'复核应收':'查看应收'):r.net>0?'确认应收':'查看余额'}</Button></div>}</td>
     {data.rights.finance&&<>
      <td data-label="开票种类"><TicketType {...{r,edit,save}}/></td>
-     <td data-label="三方核对"><TicketStatus {...{r,edit,choose}}/></td>
+     <td data-label="三方核对"><TicketStatus {...{r,edit,choose}}/>
+       <Button kind="link" onClick={()=>choose(r.source,'incoming')}>{r.incoming_invoice||r.invoice?'查看进项票':'查看进项与品名'}</Button>
+     </td>
     </>}
    </tr>)}</tbody>
   </table></div>
@@ -424,12 +429,12 @@ function Report({range,data,busy,choose,edit,download,save,fromSource,onCollecti
 
 export default function SalesDesk({session,order,close,initial,stage='all',onCollection}){
  const canWrite=!!session.desk_writes?.includes(path)
- const staff=['admin','finance','editor','operations'].includes(session.role)&&session.username?.toLowerCase()!=='preview'
+ const staff=['admin','finance','editor','operations'].includes(session.role)&&!restrictedPreview(session)
  const canReadSource=(staff&&!session.demo)||session.agent_feed
  const finance=staff&&canUseFinance(session)
  const [line,setLine]=useState(order)
  const [view,tab]=useState(order?'line':initial==='batch'&&finance&&canWrite?'batch':initial==='wechat'&&canIntake(session)?'wechat':initial==='pool'&&finance?'pool':initial==='report'&&staff?'report':canReadSource?'source':'report')
- const [section,sub]=useState(finance&&['invoice','receivable'].includes(initial)?initial:'price')
+ const [section,sub]=useState(finance&&['invoice','incoming','receivable'].includes(initial)?initial:'price')
  const [retail,setRetail]=useState({q:'',offset:0})
  const [filters,search]=useState({q:'',offset:0})
  const [range,rangeSet]=useState({start:session.today.slice(0,8)+'01',end:session.today,q:''})
@@ -540,7 +545,7 @@ export default function SalesDesk({session,order,close,initial,stage='all',onCol
        return
      }
      if(['receivable','receipt_return','after','adjustment_submit','adjustment_decide','invoice_correct','invoice_review','recheck'].includes(action))window.dispatchEvent(new Event('hexu:receivables'))
-     say(({contract_price:'已保存合同价格及上下游依据。',cost_rule:'成本规则已保存。',remove_cost_rule:'已停用成本规则，历史核价不变。',alias_review:'四方品名已保存，已带入本行开票核对。',alias_remove:'映射已解除，已保留原单。',attribution:'已保存销售归属。',group_submit:'已提交归团，待独立复核。',group_decide:body.decision==='approved'?'已归团，未生成重复订单。':'已驳回归团申请。',group_release:'已解除人工归团，请核对当前排期。',
+     say(({incoming_invoice:'进项票已保存，未提交下游开票。请按票号核对整票金额。',contract_price:'已保存合同价格及上下游依据。',cost_rule:'成本规则已保存。',remove_cost_rule:'已停用成本规则，历史核价不变。',alias_review:'四方品名已保存，已带入本行开票核对。',alias_remove:'映射已解除，已保留原单。',attribution:'已保存销售归属。',group_submit:'已提交归团，待独立复核。',group_decide:body.decision==='approved'?'已归团，未生成重复订单。':'已驳回归团申请。',group_release:'已解除人工归团，请核对当前排期。',
        return_submit:'已登记回库凭据，待独立复核。',return_decide:body.decision==='approved'?'已核准回库凭据，未改变库存。':'已驳回回库凭据。',
        adjustment_submit:'跨期调整已提交，等待另一位财务或管理员核准。',adjustment_decide:body.decision==='approved'?'已核准当期调整，请查看发票与应收处理进度。':'已驳回申请，原单保持不变。',receipt_return:'已登记凭证退回，请核实剩余超收或确认调整余额。',invoice_correct:'已登记更正凭证，原票已留存，请核对销项和应收。',invoice_review:'已复核原票。',invoice_withdraw:'旧申请已撤回并留档，未调用外部开票。',invoice_handoff:'已记录财务交接，尚未确认实票。',retail:'统一零售价已保存，仅 ERP 生效，未同步吉客云。',receivable:'已更新应收池，销售可按单认领。',invoice_total:'已确认整票金额。',invoice_issued:'下游实票已登记，请查看三方核对结果。',recheck:'复核已登记，今日可纳入对账。',rule:'价格已保存',rate:'费率已保存',line:'已保存核价',after:'售后工单已保存',title:'抬头已保存',invoice:data.line?.invoice_request?.status==='pending'?'审核通过，已进入待开票清单。':'开票申请已提交财务，尚未开票'})[action])
      retry()
@@ -630,20 +635,23 @@ export default function SalesDesk({session,order,close,initial,stage='all',onCol
             <After line={data.line} save={save} today={session.today}/>}
         </>}
         {finance&&data.rights.finance&&<>
-          {(!data.line.closed||data.line.invoice||data.line.invoice_history?.length>0)&&
+          {(section==='incoming'||data.line.incoming_invoice)&&
+            <IncomingInvoice {...{data,save,value,edit}}/>}
+          {section!=='incoming'&&(!data.line.closed||data.line.invoice||data.line.invoice_history?.length>0)&&
             <Invoice {...{data,row,save}} readOnly={!edit||!data.invoice_follow_up||!!data.line.hold}/>}
           {data.line.closed&&data.invoice_groups?.length>0&&
-            <InvoiceTotals groups={data.invoice_groups} save={save} edit={edit&&!data.line.hold&&!data.pending_adjustment} value={value}/>}
+            <InvoiceTotals groups={data.invoice_groups.filter(g=>g.side!=='in'||(!data.line.incoming_invoice&&section!=='incoming'))} save={save} edit={edit&&!data.line.hold&&!data.pending_adjustment} value={value}/>}
           {edit&&data.adjusted&&!data.line.hold&&!data.pending_adjustment&&data.line.receivable&&
             <Receivable key={data.version} {...{data,save,value}} today={session.today} open={onCollection}/>}
         </>}
       </section>:!edit?<Preview row={row} checks={data.checks}/>:<>
-       <Tabs label="商品行业务" value={section} onChange={s=>{say('');fail('');sub(s)}} options={[['price','核价与成本'],['after','售后工单'],...(finance?[['invoice','申请开票'],['receivable','应收确认']]:[])]}/>
+       <Tabs label="商品行业务" value={section} onChange={s=>{say('');fail('');sub(s)}} options={[['price','核价与成本'],['after','售后工单'],...(finance?[['incoming','进项与品名'],['invoice','申请开票'],['receivable','应收确认']]:[])]}/>
        {section==='price'?<><Line {...{data,row,save,pricing:()=>jump('rules')}}/>
         {data.line&&finance&&data.rights.finance&&<SalesAttribution key={data.version} {...{data,edit,save,busy}}/>}</>:
        !data.line?<div className="sd-hint">请先核价并保存商品行。<Button kind="link" onClick={()=>sub('price')}>去核价</Button></div>:
+       section==='incoming'&&finance&&data.rights.finance?<IncomingInvoice {...{data,save,value,edit}} openNames={()=>{say('');fail('');sub('invoice')}}/>:
        section==='receivable'&&finance&&data.rights.finance?<Receivable key={data.version} {...{data,save,value}} today={session.today} open={onCollection}/>:
-       section==='after'?<After line={data.line} save={save} today={session.today}/>:<Invoice {...{data,row,save}}/>}
+       section==='after'?<After line={data.line} save={save} today={session.today}/>:<Invoice {...{data,row,save}} openIncoming={()=>{say('');fail('');sub('incoming')}}/>}
       </>}
     </>)}
    </fieldset>}

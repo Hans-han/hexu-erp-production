@@ -79,6 +79,9 @@ def review(db, line, data, actor, today):
         raise ValueError('库存商品已变化，请重新核对')
     fields = {k:desk._text(data,k,label) for k,label in [('supplier','供应商'),('incoming','进项品名'),
               ('ledger','台账品名'),('outgoing','销项品名'),('reason','核对依据')]}
+    actual = line.get('incoming_invoice')
+    if actual and any(fields[k]!=actual[k] for k in ('supplier','incoming')):
+        raise ValueError('供应商或进项品名与已登记的进项发票不符')
     def measures(text):
         return {(n,u) for n,u in invoice_match._numbers(text) if u}
     reference = measures(product['name']+' '+product['spec'])
@@ -105,5 +108,8 @@ def verify(line, incoming, outgoing):
         if (mapped['context'] != context(line) or incoming != mapped['incoming']
                 or outgoing != mapped['outgoing']):
             raise ValueError('票面品名与已审核的四方映射不一致，请重新核对')
+    elif line.get('incoming_invoice'):
+        if incoming != line['incoming_invoice']['incoming'] or outgoing != line['source']['goods_name']:
+            raise ValueError('须沿用已核进项品名和原单销项品名，其他品名请先确认四方映射')
     elif incoming != line['source']['goods_name'] or outgoing != incoming:
         raise ValueError('进票品名、台账商品名、销票品名必须一致，异名请先确认四方映射')

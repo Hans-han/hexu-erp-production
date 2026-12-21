@@ -3,15 +3,21 @@ import hashlib
 import json
 import sales_adjustments
 import invoice_corrections
+import incoming_invoice
 
 FIELDS = {'side','number','fingerprint','amount','confirmed'}
 
 
 def _parts(line):
-    inv=line.get('invoice') or {}
+    # One supplier allocation per sales line. A later sales application copies
+    # its inputs and must never change the fingerprint or double the amount.
+    inv=line.get('incoming_invoice') or line.get('invoice') or {}
     if inv.get('in_no'):
         detail={k:inv.get(k) for k in ('in_no','incoming','in_qty','in_amount','in_diff_reason')}
         detail.update({k:inv[k] for k in ('receipt_qty','receipt_ref','in_face') if k in inv})
+        if line.get('incoming_invoice'):
+            detail.update({k:inv.get(k) for k in ('supplier','reason','actor','day','correction_reason')})
+            detail['revision'] = 1 + len(inv.get('history', []))
         yield ('in',inv['in_no'].upper()), inv['in_amount'], detail
     for request in invoice_corrections.issued_records(line):
         issued=request['issued']
@@ -60,7 +66,19 @@ def _groups(db,keys,rights):
         for line,n,detail in parts:
             source=line['source']
             state=states[source['line_id']]
-            if state['hold'] or not line.get('invoice') or desk._invoice_flags(line,desk._totals(line)):
+            standalone = side == 'in' and line.get('incoming_invoice')
+            if standalone:
+                # This receipt is independent of any later handoff or refund.
+                try:
+                    incoming_invoice.checked_receipt(standalone, line, desk._totals(line))
+                    desk._text(standalone, 'actor', '进项登记人')
+                    desk._day(standalone.get('day'))
+                    problem = False
+                except (ValueError, TypeError, KeyError):
+                    problem = True
+            else:
+                problem = not line.get('invoice') or desk._invoice_flags(line,desk._totals(line))
+            if state['hold'] or problem:
                 issue='关联行需复核，暂停整票确认'
             evidence.append([source['line_id'],detail,n])
         fingerprint=hashlib.sha256(desk._json(evidence).encode()).hexdigest()
@@ -128,6 +146,9 @@ def prepare_faces(entries, lines, actor, day):
 
     faces = {}
     for number, rows in grouped.items():
+        suppliers = {_supplier(line) for _, line, _, _ in rows}
+        if len(suppliers - {None, ''}) > 1:
+            raise ValueError('同一张进项发票不能跨供应商抵差')
         if all(amount == supply for _, _, amount, supply in rows):
             if any(FACE_FIELDS.intersection(entry) for entry, *_ in rows):
                 raise ValueError('进项行金额一致，请清除整票差异说明及确认')
@@ -135,9 +156,6 @@ def prepare_faces(entries, lines, actor, day):
         amount_sum = sum(amount for _, _, amount, _ in rows)
         if len(rows)<2 or amount_sum != sum(supply for _, _, _, supply in rows):
             raise ValueError(f'进项票 {number} 行金额与供货额不符，请按同一票号核对整票总额')
-        suppliers = {(l.get('name_map') or {}).get('supplier') for _, l, _, _ in rows}
-        if len(suppliers - {None, ''}) > 1:
-            raise ValueError('同一张进项发票不能跨供应商抵差')
         reason = None
         allocation = []
         for entry, line, amount, _ in rows:
@@ -156,11 +174,35 @@ def prepare_faces(entries, lines, actor, day):
     return faces
 
 
-def ensure_unsealed(db, number, face):
+def _supplier(line):
+    return (line.get('incoming_invoice') or (line.get('invoice') or {}).get('name_map')
+            or line.get('name_map') or {}).get('supplier')
+
+
+def ensure_unsealed(db, number, face, *, line=None):
+    # Ordinary legacy applications still invalidate a prior total when a new
+    # member arrives. New independent entries respect already confirmed groups.
+    standalone = bool(line and line.get('incoming_invoice'))
+    supplier = _supplier(line) if line else None
+    peers = False
+    same = False
     for other in invoice_corrections.matching(db, number):
-        prior = other.get('invoice') or {}
-        if prior.get('in_no', '').upper() == number.upper() and (face or prior.get('in_face')):
+        prior = other.get('incoming_invoice') or other.get('invoice') or {}
+        if prior.get('in_no', '').upper() != number.upper():
+            continue
+        if face or prior.get('in_face'):
             raise ValueError('进项票号已有其他明细，整票差异必须一次提交，不能重复或追加')
+        if line and line['source']['line_id'] == other['source']['line_id']:
+            same = True
+            continue
+        peers = True
+        standalone = standalone or bool(other.get('incoming_invoice'))
+        if supplier and _supplier(other) and supplier != _supplier(other):
+            raise ValueError('同一张进项发票不能跨供应商')
+    if peers and standalone and not same:
+        groups = _groups(db,{('in', number.upper())},dict(finance=True, edit=True, source=True))
+        if any(g['verified'] for g in groups):
+            raise ValueError('进项整票已核对，不允许追加明细')
 
 
 def check_face_action(db, action, line):

@@ -16,7 +16,7 @@ export function verifyScope(data,member,body,result){
   }
 }
 
-function ScopeForm({member,user,accounts,save,cancel,busy}){
+function ScopeForm({member,user,accounts,save,cancel,busy,unified}){
   const [query,search]=useState('')
   const [restore,setRestore]=useState(false)
   const [error,fail]=useState('')
@@ -73,7 +73,8 @@ function ScopeForm({member,user,accounts,save,cancel,busy}){
     <fieldset disabled={busy}>
       <p className="staff-hint">限定后仅开放指定客户的广告数据，不再进入完整工作台。{member.role==='operations'&&'运营仍可在授权范围内核对日耗。'}保存将立即结束该员工的登录会话。</p>
       {!!user.restricted&&<label className="staff-ack"><input type="checkbox" checked={restore}
-        onChange={e=>{setRestore(e.target.checked);confirm(false)}}/>解除限定，恢复原岗位全部权限</label>}
+        onChange={e=>{setRestore(e.target.checked);confirm(false)}}/>{unified?'解除限定，授予全部管理员权限':'解除限定，恢复原岗位全部权限'}</label>}
+      {restore&&unified&&<p className="staff-warning">该账号将可管理财务、开票和员工账号，并查看其他客户的数据。</p>}
       {!restore&&<>
         <div className="between"><strong>整户客户 {all} 家 · 单独账户 {specific} 个</strong>
           <Button kind="link" disabled={!selection.size} onClick={()=>apply(new Map())}>清空选择</Button></div>
@@ -101,11 +102,11 @@ function ScopeForm({member,user,accounts,save,cancel,busy}){
       </>}
       <label>授权原因<input name="reason" required maxLength={200} placeholder="例如负责该客户本月的广告跟进"/></label>
       <label className="staff-ack"><input type="checkbox" required checked={ack} onChange={e=>confirm(e.target.checked)}/>
-        {restore?'确认取消客户限制，恢复原岗位权限':selection.size?'已核对全部选择，确认仅授权以上范围':'确认限定为无客户权限，员工将看不到任何账户'}</label>
+        {restore?(unified?'确认解除广告限定并授予全部管理员权限':'确认取消客户限制，恢复原岗位权限'):selection.size?'已核对全部选择，确认仅授权以上范围':'确认限定为无客户权限，员工将看不到任何账户'}</label>
       {error&&<p role="alert">{error}</p>}
       <div className="row">
         <Button type="submit" kind="primary" disabled={busy||unknown||(!restore&&invalid)}>
-          {busy?'正在核对授权…':restore?'确认恢复岗位':'保存广告范围'}</Button>
+          {busy?'正在核对授权…':restore?(unified?'确认授予管理员权限':'确认恢复岗位'):'保存广告范围'}</Button>
         <Button onClick={cancel}>返回列表</Button>
       </div>
       {!!user.history.length&&<details><summary>最近授权记录</summary>{user.history.map(h=>

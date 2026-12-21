@@ -29,9 +29,10 @@ def executing(db):
 
 def employee(db, uid, path=COLLECTION, *, split=False, writing=True):
     import server
-    member = employee_feishu._employee(db, uid)
+    member = employee_feishu._employee(db, uid, business=True)
     if (not member or not can_finance(member['role'])
-            or server.reserved_staff(member['name']) or not allowed(member, path, writing)):
+            or (server.reserved_staff(member['name']) and not server.is_unified(member))
+            or not allowed(member, path, writing)):
         return None
     if split:
         import collection_desk

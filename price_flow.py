@@ -175,7 +175,7 @@ def _record(db, job, state, who, message, **values):
 
 def transition(db, data, who, version):
     if (not who.get('id') or not can_finance(who['role']) or who.get('ad_scoped')
-            or not employee_feishu._personal(who['name'])):
+            or not (who.get('unified_admin') or employee_feishu._personal(who['name']))):
         raise PermissionError('仅限财务或管理员个人账号')
     act=data['action'][6:]
     p=policy()

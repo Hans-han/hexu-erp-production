@@ -72,7 +72,8 @@ def _access(who):
     if role not in ('admin','finance','viewer','editor','operations') or (
             'ad_scoped' in who.keys() and who['ad_scoped']):
         raise ValueError('当前账号未开放应收工作台')
-    personal = employee_feishu._personal(who['name'])
+    import server
+    personal = server.is_unified(who) or employee_feishu._personal(who['name'])
     if not personal and who['name'].casefold() != 'preview':
         raise ValueError('请使用员工账号')
     real = os.getenv('ERP_DEMO','0') == '0'

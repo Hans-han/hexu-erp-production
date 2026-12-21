@@ -22,7 +22,7 @@
 @media(min-width:761px){
   .ow-wrap :is(th,td):first-child{position:sticky;left:0;z-index:1;box-shadow:1px 0 0 #e4ebe7}
   .ow-wrap :is(th,td):last-child{position:sticky;right:0;z-index:1;box-shadow:-1px 0 0 #e4ebe7}
-  .ow-wrap{scroll-padding-inline:calc(clamp(158px,14vw,244px) + 64px) 126px}
+  .ow-wrap{scroll-padding-inline:calc(clamp(158px,14vw,244px) + 64px) 247px}
 }
 @media(max-width:760px){
   .ow-toolbar .row{justify-content:space-between;flex:1 1 100%;gap:5px}
@@ -55,3 +55,33 @@
   .ow-wrap[data-hidden~="4"] tr>:nth-child(7){display:none}
 }
 @media(max-width:760px){.ow-toolbar .ow-columns,.lt-trade .ow-settings{display:none}}
+
+.ow-bills{display:grid;grid-template-columns:98px 117px;gap:6px;align-items:start}
+.ow-bills>div{display:grid;justify-items:center;align-content:start;gap:5px;min-width:0}
+.ow-bills>div+div{border-left:1px solid var(--line);padding-left:6px}
+.ow-bills select{height:30px;padding:3px 6px;width:96px}
+.ow-bills select:disabled{color:var(--muted);opacity:1;cursor:default;background:var(--ow-surface)}
+.ow-bills .ow-compare{font-size:12px;color:var(--pine);line-height:1.5;padding:3px 2px}
+.ow-bills .ow-compare:hover{text-decoration:underline}
+.ow-bills .ow-compare.ok{color:#1a704e}
+.ow-error,.ow-bills .ow-compare.danger{color:#a1372d}
+.ow-error{font-size:13px}
+.ow-wrap td:last-child .ow-bills .btn{margin:0 auto}
+.ow-mobile-caption,.ow-bills small{font-size:11px;color:var(--muted)}
+.ow-mobile-caption{display:none}
+dialog.drawer.ow-name-comparison{width:min(510px,100vw);overflow-wrap:anywhere}
+.ow-name-comparison dl{margin:15px 0}
+.ow-name-comparison dl>div{padding:12px 0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:12px;border-bottom:1px solid var(--line)}
+.ow-name-comparison dt{font-size:13px;color:var(--muted)}
+.ow-name-comparison dd{margin:0;font-weight:600}
+.ow-name-comparison .drawer-footer{flex-wrap:wrap}
+@media(min-width:761px) and (max-width:960px){
+  .ow-wrap :is(th,td):first-child{position:static}
+  .ow-wrap{scroll-padding-inline:0 247px}
+}
+@media(max-width:760px){
+  .ow-bills{width:100%;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .ow-mobile-caption{display:block}
+  .ow-bills select,.ow-bills .ow-compare{min-height:34px}
+  .ow-toolbar select{flex:auto}
+}

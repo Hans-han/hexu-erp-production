@@ -31,6 +31,7 @@ CHECKS = {
     'checker IS NULL OR checker != maker',
 }
 TABLE_CHECKS = {
+    'sd_invoice_needs': {"need IN ('none','normal','special','pending')"},
     'cd_returns': {'ref<>original'},
     'inv_parts': {'capacity>0'},
     'inv_dispatch': {'qty>0', "status IN ('待发货','已发货','已取消')"},

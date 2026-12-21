@@ -1,7 +1,6 @@
 import SyncRenewal from './SyncRenewal.jsx'
 import DailyChecks from './DailyChecks.jsx'
-import {canUseFinance} from './moduleAccess.js'
-import {canVisit,hasModule} from './moduleAccess.js'
+import {canUseFinance,canVisit,hasModule,restrictedPreview,unifiedAdmin} from './moduleAccess.js'
 import {deskLabels} from './deskLabels.js'
 import {DeskHost} from './DeskHost.jsx'
 import {onWorkspaceHistory} from './workspaceHistory.js'
@@ -77,7 +76,7 @@ function Finder({go,close,last,day,pick,adAccess,stock,session}){
  }
  if(!pick){
   const sales=!!session.desk_access?.includes('/api/sales-desk')
-  if(sales&&canUseFinance(session)&&session.username!=='preview')
+  if(sales&&canUseFinance(session)&&!restrictedPreview(session))
    add('功能页面',IconFileInvoice,'开票池','',{desk:'sales-desk',initial:'pool'},'打开','待审核 待开票 待回录 发票 财务审核 四方品名映射')
   for(const [desk,label,words] of [
     ['sales-desk',deskLabels(session).sales,'销售对账与开票 批量核价 调价审批 活动价 售后 退换货 供货价 平台手续费 运费 价格 统一售价 零售价 整票核对 普票 专票 票种 进项票 销项票 三方核对'],
@@ -176,6 +175,7 @@ function Preferences({session,close,open,shortcut=false}){
    footer={<>{failure&&<span role="alert">{failure}</span>}<Button disabled={busy} onClick={logout}>{busy?'正在退出…':'退出登录'}</Button><Button onClick={()=>location.reload()}>重新载入数据</Button></>}>
   <div className="stack extras">
    <div><h3>{session.ledgerName}</h3><p>{session.localContext==='sample'?'当前使用临时模拟记录，退出服务后清除。':session.localContext==='reports'?'仅读取本地报表文件，请核对文件日期。':session.localContext?'当前为本地服务，请核对数据来源。':'业务页面通过 ERP API 查询已同步的数据。'}{session.agent_feed&&'返点试算仅在本页保留，不入账。'}</p></div>
+   {unifiedAdmin(session)&&<p>已开启统一管理员权限。内部员工和共享账号均可管理业务和员工账号。</p>}
    {session.username.toLowerCase()==='preview'&&<p>共享账号无法绑定个人飞书。退出登录后可切换到个人账号。</p>}
    <div className="row">{hasModule(session,'assistant')&&<Button kind="primary" onClick={()=>open('helper')}>业务助手</Button>}
     {session.role==='admin'&&<Button onClick={()=>open('staff')}>员工账号</Button>}
@@ -411,7 +411,7 @@ export function App({session,adsError}){
     {tradeAccess&&<Button onClick={()=>go(shortcuts.stock)}>查看库存</Button>}
     {hasModule(session,'finance')&&<Button onClick={()=>go(shortcuts.settlements)}>核对应收应付</Button>}</div>
     <div className="row">{sales&&<><Button onClick={()=>go({page:'trade',view:'orders'})}>搜索销售单</Button>
-      {canUseFinance(session)&&session.username!=='preview'&&<Button kind="primary" onClick={()=>openDesk('sales-desk',{initial:'pool'})}>开票池</Button>}
+      {canUseFinance(session)&&!restrictedPreview(session)&&<Button kind="primary" onClick={()=>openDesk('sales-desk',{initial:'pool'})}>开票池</Button>}
       <Button onClick={()=>openDesk('sales-desk')}>{deskLabels(session).sales}</Button>
       </>}{session.desk_access?.includes('/api/collection-desk')&&<Button onClick={()=>openDesk('collection-desk')}>{deskLabels(session).collection}</Button>}</div>
       {!custom&&!sales&&

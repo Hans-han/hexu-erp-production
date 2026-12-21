@@ -34,7 +34,7 @@ def _delivery(db, member, link, config, managed):
         label, reason = '已停用', '账号停用后会解除个人绑定并取消订阅。'
     elif not actor:
         label, reason = '不适用', '该账号不能接收个人报表。'
-    elif member.get('modules') is not None and 'feishu' not in member['modules']:
+    elif not member.get('unified_admin') and member.get('modules') is not None and 'feishu' not in member['modules']:
         label, reason = '缺少模块权限', '请在模块权限中核对飞书日报。'
     elif not report_access:
         label, reason = '缺少报表权限', '请核对千川报表来源、岗位、广告模块和授权范围。'

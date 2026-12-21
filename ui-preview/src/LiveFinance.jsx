@@ -1,6 +1,5 @@
-import {canUseFinance} from './moduleAccess.js'
+import {canUseFinance,hasModule,restrictedPreview} from './moduleAccess.js'
 import {deskLabels} from './deskLabels.js'
-import {hasModule} from './moduleAccess.js'
 import React, {useEffect, useState} from 'react'
 import {Button, DayPick, Drawer, Tabs, Tag, money, number} from './ui.jsx'
 import {api} from './liveApi.js'
@@ -340,7 +339,7 @@ export function LiveFinance({openDesk,last,route,go,day,setDay,scopeClient,clear
     </div>
     {session.desk_access?.includes('/api/collection-desk')&&<div className="row">
       <Button kind="soft" onClick={()=>openDesk('collection-desk',{client:scope})}>{deskLabels(session).collection}</Button>
-      {credit&&session.desk_access.includes('/api/sales-desk')&&session.username!=='preview'&&
+      {credit&&session.desk_access.includes('/api/sales-desk')&&!restrictedPreview(session)&&
        <Button kind="primary" onClick={()=>openDesk('sales-desk',{initial:'pool'})}>开票池</Button>}
       {credit&&<FinanceReview session={session}/>}
       {credit&&<StatementButton session={session} scope={scope} day={day}/>}

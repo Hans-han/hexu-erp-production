@@ -1,0 +1,10 @@
+.incoming-panel .incoming-compare{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));gap:10px}
+.incoming-compare>div,.incoming-record{display:grid;gap:5px;align-content:start;background:var(--soft);padding:12px;border-radius:9px;font-size:14px}
+.incoming-compare .tag{justify-self:start}
+.incoming-panel .incoming-form{display:grid;gap:14px;min-width:0}
+.incoming-panel .incoming-form label.incoming-tick{display:flex;gap:8px;align-items:center;color:var(--ink)}
+.incoming-tick input{width:16px;height:16px;flex:none;margin:0;accent-color:var(--pine)}
+.incoming-panel .sd-grid input:not([type=checkbox]){max-width:100%;min-width:0}
+.incoming-panel input[readonly]{background:var(--soft)}
+.incoming-panel .sd-error label{margin-top:8px}
+.incoming-record+.incoming-record{margin-top:8px}

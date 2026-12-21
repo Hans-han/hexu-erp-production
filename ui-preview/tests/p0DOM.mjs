@@ -64,7 +64,7 @@ async function main(){
  assert.equal(home.body,readFileSync(resolve(web,'index.html'),'utf8'))
  const {window:w}=new JSDOM(home.body,{url:'http://127.0.0.1:10180/',pretendToBeVisual:true})
  globalThis.window=w
- for(const k of ['document','navigator','location','history','localStorage','sessionStorage','HTMLElement','Element','SVGElement','CustomEvent','MutationObserver','Node','getComputedStyle','requestAnimationFrame','cancelAnimationFrame','HTMLCanvasElement','HTMLInputElement','scrollY','self','CSS','HTMLDialogElement']){
+ for(const k of ['document','navigator','location','history','localStorage','sessionStorage','HTMLElement','Element','SVGElement','CustomEvent','Event','MutationObserver','Node','getComputedStyle','requestAnimationFrame','cancelAnimationFrame','HTMLCanvasElement','HTMLInputElement','scrollY','self','CSS','HTMLDialogElement']){
     if(k in w)Object.defineProperty(globalThis,k,{value:w[k],configurable:true})
  }
  w.scrollTo=w.HTMLElement.prototype.scrollIntoView=()=>{}
@@ -206,6 +206,40 @@ async function main(){
  await until(()=>firstId()==='190000000000987652','列表同步排序偏好')
  assert.equal(document.querySelectorAll('.ax-list .account-link').length,3)
  console.log('通过 · 客户清单、投放账户与余额预警之间共享排序开关')
+ await press('分销')
+ await press('订单明细')
+ const orderSelect=()=>query('select[aria-label^="下游开票需求 SIM-0007 "]')
+ const retail=await until(()=>orderSelect()&&!orderSelect().disabled&&orderSelect(),'销售单开票需求')
+ const chooseNeed=async(item,value)=>{
+   Object.getOwnPropertyDescriptor(Object.getPrototypeOf(item),'value').set.call(item,value)
+   item.dispatchEvent(new w.Event('change',{bubbles:true}))
+   await until(()=>orderSelect()?.value===value&&!orderSelect().disabled,'保存开票需求 '+value)
+ }
+ await chooseNeed(retail,'none')
+ const saleRow=()=>orderSelect()?.closest('tr')
+ await until(()=>saleRow()?.textContent.includes('不进入开票池'),'无需开票不入池')
+ const rowAction=txt=>Array.from(saleRow().querySelectorAll('button')).find(e=>e.textContent.includes(txt))
+ assert.ok(!rowAction('申请开票'))
+ rowAction('登记进项').click()
+ const entry=await until(()=>query('dialog form.incoming-form'),'独立进项')
+ const ticket=k=>Array.from(entry.querySelectorAll('label')).find(el=>el.textContent.includes(k)).querySelector('input')
+ await inp(ticket('供方名称'),'模拟供方')
+ await inp(ticket('进项票号'),'IN-DEMO-0007')
+ await inp(ticket('进项票面品名'),'模拟原厂另一品名')
+ await inp(ticket('品名核对依据'),'合同货号一致')
+ const numberIn=el=>el.placeholder.replace(/[^0-9.]/g,'')
+ await inp(ticket('票面数量'),numberIn(ticket('票面数量')))
+ await inp(ticket('本行票面金额'),numberIn(ticket('本行票面金额')))
+ ticket('已核实供方发票').click()
+ await press('保存进项票')
+ await until(()=>find('dialog .incoming-record','IN-DEMO-0007'),'独立进项回读')
+ await close()
+ await until(()=>rowAction('异名已审核'),'原厂异名确认后回显')
+ assert.equal(orderSelect().value,'none')
+ rowAction('异名已审核').click()
+ await until(()=>find('dialog','模拟原厂另一品名'),'打开品名对照')
+ await close()
+ console.log('通过 · 零售无需开票独立登记进项，异名核对与销售单回读')
  assert.deepEqual(errors,[])
  w.close()
 }

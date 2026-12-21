@@ -265,6 +265,24 @@ def reserved_staff(name):
         name in {os.getenv(k, '').strip() for k in ('ERP_AGENT_READER', 'ERP_GROUP_EDITOR')})
 
 
+def unified_staff(row):
+    """Opt-in at deployment. Never use data from the browser to decide membership."""
+    if os.getenv('ERP_UNIFIED_ADMIN') != '1' or not internal_workspace(row):
+        return False
+    if 'enabled' in row.keys() and not row['enabled']:
+        return False
+    return employee_feishu.human_identity(row['name'])
+
+
+def effective_staff(row):
+    # Keep stored jobs and module filters intact for a return to separated roles.
+    return dict(row, role='admin', unified_admin=True) if unified_staff(row) else row
+
+
+def is_unified(row):
+    return bool(row and 'unified_admin' in row.keys() and row['unified_admin'] is True and row['role']=='admin')
+
+
 def staff_list(db):
     members = [dict(r) for r in db.execute("""SELECT u.id AS user_id,u.name,
         COALESCE(p.display_name,'') AS display_name,
@@ -276,6 +294,8 @@ def staff_list(db):
         LEFT JOIN erp_job_roles j ON j.user_id=u.id ORDER BY u.name""")]
     for member in members:
         member["reserved"] = reserved_staff(member["name"])
+        if unified_staff(member):
+            member['unified_admin'] = True
     if compact_site():
         staff_modules.attach(db, members)
     # Track password resets for stale-tab protection without ever reading the hash.
@@ -308,7 +328,7 @@ def internal_workspace(row):
 
 
 def stock_plan_allowed(row):
-    return (internal_workspace(row) and not reserved_staff(row["name"])
+    return (internal_workspace(row) and (is_unified(row) or not reserved_staff(row["name"]))
             and access.permits(row["role"], "/api/trade/stock-plan", {})
             and (os.getenv("ERP_DESK_WRITES") != "admin" or row["role"] == "admin"))
 
@@ -320,12 +340,15 @@ def stock_refresh_allowed(row):
 
 
 def session_info(row, db=None):
+    row = effective_staff(row)
     prefs = {}
+    if is_unified(row):
+        prefs['unified_admin'] = True
     if internal_workspace(row):
         from stock_alert_rules import default_threshold
         # Opaque UI preference scope, rotated on login. Never persist the
         # account name, session cookie or CSRF token in the browser.
-        prefs = dict(stock_threshold=default_threshold(),
+        prefs.update(stock_threshold=default_threshold(),
                      preference_scope=fingerprint('stock-filter:' + row['csrf'])[:32])
         if os.getenv('ERP_LOCAL_CONTEXT') in ('sample', 'reports'):
             prefs['local_context'] = os.environ['ERP_LOCAL_CONTEXT']
@@ -361,9 +384,10 @@ def session(db, environ):
     sid = cookie_value(environ)
     if not sid or not feishu_sso.session_valid(sid):
         return None
-    return db.execute("""SELECT u.id,u.name,EXISTS(SELECT 1 FROM staff_ad_scopes WHERE user_id=u.id AND restricted=1) AS ad_scoped,CASE WHEN EXISTS(SELECT 1 FROM portal_users WHERE user_id=u.id) THEN 'customer' WHEN u.role='editor' THEN COALESCE(j.job,u.role) ELSE u.role END AS role,s.csrf FROM erp_sessions s
+    row = db.execute("""SELECT u.id,u.name,EXISTS(SELECT 1 FROM staff_ad_scopes WHERE user_id=u.id AND restricted=1) AS ad_scoped,CASE WHEN EXISTS(SELECT 1 FROM portal_users WHERE user_id=u.id) THEN 'customer' WHEN u.role='editor' THEN COALESCE(j.job,u.role) ELSE u.role END AS role,s.csrf FROM erp_sessions s
         JOIN erp_users u ON u.id=s.user_id LEFT JOIN erp_job_roles j ON j.user_id=u.id WHERE s.token_hash=? AND s.expires>? AND u.id NOT IN (SELECT user_id FROM erp_disabled_users)""",
                       (fingerprint(sid), int(time.time()))).fetchone()
+    return effective_staff(row)
 
 
 def session_cookie(value, age):

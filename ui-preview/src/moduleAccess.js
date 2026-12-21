@@ -3,6 +3,15 @@ export function hasModule(session,key){
   return session?.modules==null || (Array.isArray(session.modules)&&session.modules.includes(key))
 }
 
+// The effective role comes from the authenticated server session, never the login name.
+export function unifiedAdmin(session){
+  return session?.unified_admin===true && session.role==='admin' && !session.ad_scoped && !session.ai_reader
+}
+
+export function restrictedPreview(session){
+  return session?.username?.toLowerCase()==='preview' && !unifiedAdmin(session)
+}
+
 const desks={
   '/api/sales-desk':'sales','/api/collection-desk':'collection',
   '/api/ad-monitor':'ads','/api/report-delivery':'feishu'

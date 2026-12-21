@@ -1,7 +1,7 @@
-import {canUseFinance} from './moduleAccess.js'
+import {canUseFinance,restrictedPreview} from './moduleAccess.js'
 // Keep discovery and entry points aligned with server-provided capabilities.
 export function deskLabels(session){
-  const shared=session.username?.toLowerCase()==='preview'
+  const shared=restrictedPreview(session)
   const finance=canUseFinance(session)
   const write=path=>!shared&&session.desk_writes?.includes('/api/'+path)
   return {

@@ -1,4 +1,4 @@
-import {canUseFinance,hasModule} from './moduleAccess.js'
+import {canUseFinance,hasModule,restrictedPreview} from './moduleAccess.js'
 import React,{useEffect,useRef,useState} from 'react'
 import {Chart,LineController,LineElement,PointElement,LinearScale,CategoryScale,Filler,Tooltip} from 'chart.js'
 import {IconArrowUpRight,IconArrowDownRight,IconChevronRight,IconArrowRight,IconChartLine,IconUsers,IconShoppingBag,IconBox,IconCalendarPlus,IconClockDollar,IconPackageOff,IconCalendarMonth,IconCircleCheck} from '@tabler/icons-react'
@@ -96,7 +96,7 @@ export function Overview({day,setDay,tradeDay,setTradeDay,session,go,last,invent
  const meta=coverage(day)
  const active=meta.missing&&!meta.activeAccounts?'有消耗户数待核':(meta.missing?'至少 ':'')+number(meta.activeAccounts)+' 户有消耗'
  const incomplete=meta.unverified>0||meta.missing>0
- const canSeeCollection=canUseFinance(session)&&hasModule(session,'collection')&&session.username?.toLowerCase()!=='preview'&&session.desk_access?.includes('/api/collection-desk')
+ const canSeeCollection=canUseFinance(session)&&hasModule(session,'collection')&&!restrictedPreview(session)&&session.desk_access?.includes('/api/collection-desk')
  const tasks=[
    [IconUsers,'blue','核对账户消耗',allIds.length?active+' · '+allIds.length+' 户已报':'当日暂无日报',{page:'ads',view:'accounts'}],
    [IconCalendarPlus,'green','查看开团排期','查看真实团次和已完成订单选品参考',{page:'trade',view:'groups'}],

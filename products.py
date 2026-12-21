@@ -61,7 +61,7 @@ def compact_allowed(who, path, method):
         return False
     if method == 'GET' and path == '/api/products/catalog':
         return True
-    if server.reserved_staff(who['name']):
+    if server.reserved_staff(who['name']) and not server.is_unified(who):
         return False
     if method == 'GET':
         return path in ('/api/products/list','/api/products/detail','/api/products/asset')

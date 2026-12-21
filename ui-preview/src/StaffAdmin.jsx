@@ -1,4 +1,5 @@
 import React,{useState} from 'react'
+import {unifiedAdmin} from './moduleAccess.js'
 import {Button,Drawer,Tag} from './ui.jsx'
 import {api,post,useRead} from './liveApi.js'
 import StaffAdScope,{scopePath,verifyScope} from './StaffAdScope.jsx'
@@ -24,6 +25,10 @@ const actions={modules:'模块权限',scope:'广告范围',create:'新建员工'
 const roleTitle=(r,sample=false)=>r.name.toLowerCase()==='preview'?'共享账号':r.ad_scoped?'限定广告范围':
   sample&&r.role==='editor'?'全业务员工':roles[r.role]||({admin:'管理员',customer:'外部客户'})[r.role]||r.role
 const locked=r=>r.reserved||r.role==='admin'||r.role==='customer'||r.name.toLowerCase()==='preview'
+
+// The directory retains the stored role for version checks, edits and future use.
+const activeAdmin=r=>r.unified_admin===true&&!!r.enabled&&!r.ad_scoped&&r.role!=='customer'
+const accessTitle=(r,sample)=>activeAdmin(r)?'管理员':roleTitle(r,sample)
 
 const filters=[
   ['已启用',r=>r.enabled],['已停用',r=>!r.enabled],
@@ -126,7 +131,7 @@ function ModuleEditor({sample,member,save,cancel,busy}){
   </form>
 }
 
-function Editor({sample,editing,save,cancel,busy,onHandoff}){
+function Editor({sample,unified,editing,save,cancel,busy,onHandoff}){
   const {action,member}=editing
   const [role,setRole]=useState(member?.role||(sample?'editor':'viewer'))
   const [failure,fail]=useState('')
@@ -180,12 +185,14 @@ function Editor({sample,editing,save,cancel,busy,onHandoff}){
       {create&&<label>登录名<input name="username" required maxLength={64} autoComplete="off" placeholder="创建后不可更改"/></label>}
       {(edit||create)&&<>
         <label>姓名或显示名<input name="display_name" defaultValue={member?.display_name||''} maxLength={64} placeholder="选填，便于识别负责人"/></label>
-        <label>岗位<select aria-label="岗位" value={role} onChange={e=>{setRole(e.target.value);customize(null)}}>
+        <label>{unified?'账号类型及预设岗位':'岗位'}<select aria-label="岗位" value={role} onChange={e=>{setRole(e.target.value);customize(null)}}>
           {create&&<option value="ad_scoped">限定广告范围 · 初始无客户</option>}
-          {Object.entries(roles).map(([value,text])=><option key={value} value={value}>{sample&&value==='editor'?'全业务员工':text}</option>)}
+          {Object.entries(roles).map(([value,text])=><option key={value} value={value}>{unified?'内部员工 · 预设'+text:sample&&value==='editor'?'全业务员工':text}</option>)}
         </select></label>
-        <p className="staff-hint">{sample&&role==='editor'?sampleHint:hints[role]}</p>
-        {create&&role!=='ad_scoped'&&<fieldset>
+        {unified&&role!=='ad_scoped'?<p className="staff-warning">
+          {create?'新员工将获得全部管理员权限，包括财务和员工账号管理。':'统一模式下，已启用的内部员工拥有全部管理员权限。'}预设岗位在关闭统一模式后生效。
+        </p>:<p className="staff-hint">{sample&&role==='editor'?sampleHint:hints[role]}</p>}
+        {create&&!unified&&role!=='ad_scoped'&&<fieldset>
           <legend>模块权限 · {custom?'自定义':'继承岗位'}</legend>
           <Choices available={options} selected={custom??options} update={customize}/>
           {custom&&<Button onClick={()=>customize(null)}>恢复岗位默认</Button>}
@@ -201,7 +208,9 @@ function Editor({sample,editing,save,cancel,busy,onHandoff}){
         <p>停用后无法登录，未结应收不会自动转派。请到应收池核对交接。</p>
         <AccountInfo member={member} onHandoff={busy?null:onHandoff}/>
       </>}
-      {action==='enable'&&<p>恢复登录权限，保留原岗位「{roleTitle(member,sample)}」。</p>}
+      {action==='enable'&&(unified&&!member.ad_scoped?
+        <p className="staff-warning">重新启用后，该员工将获得全部管理员权限，包括财务和员工账号管理。</p>:
+        <p>恢复登录权限，保留原岗位「{roleTitle(member,sample)}」。</p>)}
       {member&&(toggle||roleChanged||password)&&<label className="staff-ack">
         <input type="checkbox" required key={action+role}/>
         {action==='enable'?'确认允许该员工重新登录':'已核对账号，确认立即结束该员工的现有登录会话'}
@@ -217,7 +226,7 @@ function Editor({sample,editing,save,cancel,busy,onHandoff}){
   </form>
 }
 
-function StaffPanel({sample,close,onHandoff}){
+function StaffPanel({sample,unified,username,close,onHandoff}){
   const [filter,setFilter]=useState('')
   const [position,setPosition]=useState('')
   const clearFilters=()=>{change('');setFilter('');setPosition('')}
@@ -230,7 +239,7 @@ function StaffPanel({sample,close,onHandoff}){
   const members=(data&&data===receipt?.base?receipt.current:data)?.rows||[]
   const q=term.trim().toLowerCase()
   const matches=filters.find(([label])=>label===filter)?.[1]
-  const shown=members.filter(r=>(!position||roleTitle(r,sample)===position)&&(!matches||matches(r))&&[r.name,r.display_name,roleTitle(r,sample),r.enabled?'已启用':'已停用']
+  const shown=members.filter(r=>(!position||accessTitle(r,sample)===position)&&(!matches||matches(r))&&[r.name,r.display_name,accessTitle(r,sample),roleTitle(r,sample),r.enabled?'已启用':'已停用']
     .some(t=>t?.toLowerCase().includes(q)))
   const choose=(action,member)=>{tell('');select({action,member})}
   const cancel=()=>{select(null);retry()}
@@ -257,11 +266,12 @@ function StaffPanel({sample,close,onHandoff}){
     }finally{wait(false)}
   }
   return <Drawer title="员工账号" className="staff-admin" onClose={()=>{if(!busy)close()}}
-    subtitle={sample?'本机演练 · 新员工默认开放全部业务模块，只有管理员可以管理账号':'管理员专用 · 每位员工使用独立的登录名'}>
+    subtitle={unified?'统一管理员模式 · 内部账号权限一致':sample?'本机演练 · 新员工默认开放全部业务模块，只有管理员可以管理账号':'管理员专用 · 每位员工使用独立的登录名'}>
     {loading&&<p role="status">正在读取员工账号…</p>}
     {error&&<p role="alert">{error} <Button onClick={retry}>重新读取</Button></p>}
     {editing?.action==='modules'?<ModuleEditor sample={sample} member={editing.member} {...{save,cancel,busy}}/>:
-      editing?.action==='scope'?<StaffAdScope member={editing.member} {...{save,cancel,busy}}/>:editing?<Editor sample={sample} {...{editing,save,cancel,busy,onHandoff}}/>:data&&<div className="stack">
+      editing?.action==='scope'?<StaffAdScope member={editing.member} {...{save,cancel,busy,unified}}/>:editing?<Editor sample={sample} {...{editing,save,cancel,busy,onHandoff,unified}}/>:data&&<div className="stack">
+      {unified&&<p className="staff-hint">已启用的内部员工及共享账号 preview 均可管理财务、开票和员工账号。停用账号、外部客户和限定广告账号不受影响。原岗位和模块设置保留，关闭统一模式后生效。</p>}
       <div className="row">
         <input type="search" placeholder="登录名、姓名或岗位" aria-label="搜索员工账号" value={term}
           autoComplete="off" onChange={e=>change(e.target.value)}/>
@@ -273,9 +283,9 @@ function StaffPanel({sample,close,onHandoff}){
           <option value="">全部账号 · {members.length}</option>
           {filters.map(([label,test])=><option key={label} value={label}>{label} · {members.filter(test).length}</option>)}
         </select>
-        <select aria-label="筛选岗位" value={position} onChange={e=>setPosition(e.target.value)}>
-          <option value="">全部岗位</option>
-          {[...new Set(members.map(m=>roleTitle(m,sample)))].map(title=><option key={title}>{title}</option>)}
+        <select aria-label={unified?'筛选权限':'筛选岗位'} value={position} onChange={e=>setPosition(e.target.value)}>
+          <option value="">{unified?'全部权限':'全部岗位'}</option>
+          {[...new Set(members.map(m=>accessTitle(m,sample)))].map(title=><option key={title}>{title}</option>)}
         </select>
         {(term||filter||position)&&<Button kind="link" onClick={clearFilters}>清空筛选</Button>}
       </div>
@@ -286,19 +296,21 @@ function StaffPanel({sample,close,onHandoff}){
         {shown.map(r=><article key={r.user_id} aria-label={protectedName(r.name)}>
           <div className="between">
             <div><b>{protectedName(r.display_name||r.name)}</b>{r.display_name&&<small> · {protectedName(r.name)}</small>}</div>
-            <div className="row"><Tag>{roleTitle(r,sample)}</Tag><Tag tone={r.enabled?'green':'amber'}>{r.enabled?'已启用':'已停用'}</Tag></div>
+            <div className="row"><Tag>{accessTitle(r,sample)}</Tag><Tag tone={r.enabled?'green':'amber'}>{r.enabled?'已启用':'已停用'}</Tag></div>
           </div>
-          {canSetModules(r)&&<small>{r.modules===null?'继承岗位权限':
+          {activeAdmin(r)&&r.role!=='admin'&&<small>{r.name.toLowerCase()==='preview'?'共享账号 · 管理操作记录在 preview 名下':'统一权限 · 原岗位 '+roleTitle(r,sample)}</small>}
+          {!unified&&canSetModules(r)&&<small>{r.modules===null?'继承岗位权限':
             '自定义模块 · '+r.modules.map(k=>moduleNames[k]||k).join('、')}</small>}
           <AccountInfo member={r} onHandoff={onHandoff}/>
-          {locked(r)?<small>{r.name.toLowerCase()==='preview'?'共享账号保留原开团权限，不能认领、核价或核销。':
+          {locked(r)?<small>{r.name.toLowerCase()==='preview'?(unified?'共享账号由主机维护。':'共享账号保留原开团权限，不能认领、核价或核销。'):
             r.role==='admin'||r.reserved?'由主机维护，不能在此更改。':'外部客户不能在此分配员工权限。'}</small>:
-            <div className="row">{[...(r.ad_scoped?[]:['edit']),...(canSetModules(r)?['modules']:[]),...(r.enabled?['scope']:[]),'reset',r.enabled?'disable':'enable'].map(a=>
+          unified&&r.name===username?<small>当前登录账号，请由另一位管理员维护。</small>:
+            <div className="row">{[...(r.ad_scoped?[]:['edit']),...(!unified&&canSetModules(r)?['modules']:[]),...(r.enabled?['scope']:[]),'reset',r.enabled?'disable':'enable'].map(a=>
               <Button kind={a===(r.ad_scoped?'scope':'edit')?'soft':'plain'} key={a} onClick={()=>choose(a,r)}>{actions[a]}</Button>)}</div>}
         </article>)}
         {!shown.length&&<p className="empty">没有找到对应账号</p>}
       </section>
-      <details><summary>岗位权限说明</summary>{Object.entries(roles).map(([key,label])=>
+      <details><summary>{unified?'关闭统一模式后的岗位权限':'岗位权限说明'}</summary>{Object.entries(roles).map(([key,label])=>
         <p key={key}><strong>{sample&&key==='editor'?'全业务员工':label}</strong>　{sample&&key==='editor'?sampleHint:hints[key]}</p>)}
         <p><strong>限定广告范围</strong>　{hints.ad_scoped}</p>
         <small>广告账户、数据源与双人审批另受授权和账套设置限制。管理员岗位由主机维护。</small>
@@ -308,5 +320,5 @@ function StaffPanel({sample,close,onHandoff}){
 }
 
 export default function StaffAdmin({session,close,onHandoff}){
-  return session?.role==='admin'&&!session.ad_scoped?<StaffPanel sample={session.localContext==='sample'} key={session.username} close={close} onHandoff={onHandoff}/>:null
+  return session?.role==='admin'&&!session.ad_scoped&&!session.ai_reader?<StaffPanel username={session.username} unified={unifiedAdmin(session)} sample={session.localContext==='sample'} key={session.username} close={close} onHandoff={onHandoff}/>:null
 }

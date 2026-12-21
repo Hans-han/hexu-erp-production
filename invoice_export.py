@@ -110,7 +110,8 @@ def build(db, data, rights):
         if total > 2**53-1:
             raise ValueError('金额合计过大，请缩小导出范围')
         title = inv['title']
-        mapping = inv.get('name_map') or {}
+        saved = line.get('incoming_invoice') or {}
+        mapping = inv.get('name_map') or saved
         product = mapping.get('product') or {}
         applicant = inv.get('request') or inv
         supply = desk._totals(line)['supply_total']
@@ -123,7 +124,7 @@ def build(db, data, rights):
                      mapping.get('ledger',source['goods_name']), inv['name'], source['goods_name'],
                      product.get('sku',''),product.get('spec',''),mapping.get('actor',''),
                      mapping.get('day',''),mapping.get('reason',''), _yuan(supply),
-                     *_incoming_details(inv, supply)))
+                     *_incoming_details(saved or inv, supply)))
     rows.sort(key=lambda row: (row[:4], row[9], row[11]))
     # jobs.xlsx stores all IDs as inline strings, preserving leading zeros.
     content = base64.b64encode(jobs.xlsx(HEADERS, rows)).decode('ascii') if rows else ''
@@ -144,6 +145,7 @@ STATEMENT_HEADERS = (
     '销项票号', '销项整票状态', '销项实开金额', '冲减后销项净额', '上游供应商', '进项票品名',
     '吉客云库存品名', '内部台账品名', '下游销项品名', '库存规格', '映射审核人', '关联团次', '归团状态',
     '原单核对方式', '手工复核日期', '下单月状态', '跨期调整说明', '备注', '进项数量差异说明', *INCOMING_COLUMNS,
+    '进项登记人', '进项登记日期', '进项品名核对依据', '进项更正原因',
 )
 
 
@@ -161,6 +163,8 @@ def _statement_row(line, groups):
 
     src = line['source']
     inv = line.get('invoice') or {}
+    saved = line.get('incoming_invoice') or {}
+    receipt = saved or inv
     issued = inv.get('issued') or {}
     ar = line.get('receivable') or {}
     cash = line.get('collection') or {}
@@ -184,15 +188,16 @@ def _statement_row(line, groups):
         line['intercepted'], line['out_qty'], ar.get('bill'), cash.get('status') or ('待复核' if ar else '未核定'),
         cash.get('due'), cash.get('owner'), _yuan(cash.get('gross_received')), _yuan(cash.get('returned')),
         _yuan(cash.get('received')), _yuan(cash.get('balance')), _yuan(cash.get('excess')), cash.get('issue'),
-        line['invoice_kind'] or '未选', line['invoice_status'], inv.get('in_no'), checked('in', inv.get('in_no')),
+        line['invoice_kind'] or '未选', line['invoice_status'], receipt.get('in_no'), checked('in', receipt.get('in_no')),
         issued.get('out_no'), checked('out', issued.get('out_no')), _yuan(issued.get('amount')),
-        _yuan((inv.get('effective') or issued).get('amount')), mapping.get('supplier'),
-        inv.get('incoming') or mapping.get('incoming'), product.get('name'), mapping.get('ledger') or src['goods_name'],
+        _yuan((inv.get('effective') or issued).get('amount')), saved.get('supplier') or mapping.get('supplier'),
+        receipt.get('incoming') or mapping.get('incoming'), product.get('name'), mapping.get('ledger') or src['goods_name'],
         inv.get('name') or mapping.get('outgoing'), product.get('spec'), mapping.get('actor'),
         match.get('code'), match.get('status'), '历史原单凭据复核' if line['reviewed_today'] else '吉客云同步核对',
         (line.get('last_check') or {}).get('day') if line['reviewed_today'] else '',
         '已关账' if line['closed'] else '未关账', '按原月金额列示，另核跨期调整' if line.get('has_adjustment') else '',
-        line.get('note'), inv.get('in_diff_reason'), *_incoming_details(inv, line['supply_total']),
+        line.get('note'), receipt.get('in_diff_reason'), *_incoming_details(receipt, line['supply_total']),
+        saved.get('actor'), saved.get('day'), saved.get('reason'), saved.get('correction_reason'),
     )
 
 

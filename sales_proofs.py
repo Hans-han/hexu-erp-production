@@ -101,7 +101,7 @@ def _ticket(line, n):
 def require_maker(db,record):
     import business_desks
     import employee_feishu
-    maker=employee_feishu._employee(db,record['maker_id'])
+    maker=employee_feishu._employee(db,record['maker_id'],business=True)
     if (not maker or maker['name']!=record['maker'] or
             not business_desks.allowed(maker,business_desks.SALES,True)):
         raise ValueError('提交人已停用或权限已变化，请驳回后重新提交')

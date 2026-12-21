@@ -78,7 +78,7 @@ function checkTicket(p,actual,ledger,selected,cents,retain){
  if(!actual&&(p.receipt_qty||p.receipt_ref)&&(!/^\d{1,9}$/.test(p.receipt_qty)||!p.receipt_ref.trim()))
    failures.push('请成对填写实际收货件数和凭证')
  if(p.no&&!validNo(p.no))failures.push('票号以字母或数字开头，可包含短横线、下划线或斜杠')
- const requiredName=actual?line.invoice.name:line.name_map?.incoming||row.goods_name
+ const requiredName=actual?line.invoice.name:line.name_map?.incoming||line.incoming_invoice?.incoming||row.goods_name
  if(p.name&&p.name.trim()!==requiredName)failures.push(actual?'实际销项品名须与申请一致：'+requiredName:line.name_map?'进项品名与已审核映射不一致':'发票品名与台账不一致，请先核对四方品名')
  if(p.qty&&!validQty(p.qty))failures.push('开票数量须为正整数')
  else if(actual&&p.qty&&+p.qty!==line.invoice_qty)failures.push('销项数量应为 '+pieces(line.invoice_qty))
@@ -89,7 +89,7 @@ function checkTicket(p,actual,ledger,selected,cents,retain){
  return failures
 }
 
-export default function InvoiceCheck({data,row,save,readOnly=false,value}){
+export default function InvoiceCheck({data,row,save,readOnly=false,value,openIncoming}){
  const {line,totals,titles=[]}=data
  const last=line.invoice, issued=last?.issued
  const recheck=!!(last?.review||last?.flags?.length)
@@ -99,10 +99,14 @@ export default function InvoiceCheck({data,row,save,readOnly=false,value}){
  const kind=requested?request.kind:line.invoice_kind||last?.kind||''
  // Actual invoice fields are always blank until keyed from the physical invoice.
  const retain=last?.reversed&&last?.in_face
+ const recorded=line.incoming_invoice
+ const incoming=retain?last:recorded
+ const carry=actual?null:incoming
+ const notNeeded=line.invoice_need==='none'&&!last
  const [p,set]=useState({title_id:actual?'':String(requested?request.title_id:last?.title?.id||''),kind:actual?'':kind,
-   no:retain?last.in_no:'',name:retain?last.incoming:actual?'':line.name_map?.incoming||'',
-   qty:retain?String(last.in_qty):'',amount:retain?(last.in_amount/100).toFixed(2):'',
-   receipt_qty:retain?String(last.receipt_qty??''):'',receipt_ref:retain?last.receipt_ref||'':'',
+   no:carry?.in_no||'',name:carry?carry.incoming:actual?'':line.name_map?.incoming||'',
+   qty:carry?String(carry.in_qty):'',amount:carry?(carry.in_amount/100).toFixed(2):'',
+   receipt_qty:carry?String(carry.receipt_qty??''):'',receipt_ref:carry?.receipt_ref||'',
    reason:'',confirmed:false,note:requested?request.note||'':last?.note||''})
  if(!data.rights.finance)return null
  const locked=line.closed&&!data.invoice_follow_up
@@ -111,13 +115,13 @@ export default function InvoiceCheck({data,row,save,readOnly=false,value}){
    !row.goods_name?'原单缺少品名，请先核实。':last?.reversed&&!totals.net?'':totals.net<=0||!line.invoice_qty?'本行无可开票的净额或数量。':''
  const canAct=!readOnly&&!!save&&!locked&&!line.hold&&!totals.pending
  const reissue=last?.reversed&&totals.net>0
- const edit=canAct&&(!issued||reissue)&&!block&&(!last?.handoff||actual||reissue)
+ const edit=canAct&&!notNeeded&&(!issued||reissue)&&!block&&(!last?.handoff||actual||reissue)
  const filling=edit&&titles.length>0
  const selected=titles.find(t=>t.id===Number(p.title_id))
  const change=patch=>set({...p,confirmed:false,...patch})
  const expected={name:line.name_map?.outgoing||row.goods_name,amount:totals.net,qty:line.invoice_qty}
  const display=edit?expected:last&&{...last,qty:last.out_qty}
- const diff=!actual&&!retain&&validQty(p.qty)&&(Number(p.qty)!==row.qty||
+ const diff=!actual&&!carry&&validQty(p.qty)&&(Number(p.qty)!==row.qty||
    (!!p.receipt_qty&&Number(p.receipt_qty)!==Number(p.qty)))
  let cents=null
  try{cents=value(p.amount,true)}catch{/* Show bad input beside the ticket before submitting. */}
@@ -134,19 +138,24 @@ export default function InvoiceCheck({data,row,save,readOnly=false,value}){
    else save('invoice',()=>({...shared,name:expected.name,amount:expected.amount,out_qty:expected.qty,
      in_no:p.no.trim(),incoming:p.name.trim(),in_qty:+p.qty,in_amount:cents,
      ...(p.receipt_qty?{receipt_qty:+p.receipt_qty,receipt_ref:p.receipt_ref.trim()}:{}),
-     in_diff_reason:retain?last.in_diff_reason:diff?p.reason.trim():'',
-     in_diff_confirmed:retain?last.in_diff_confirmed:diff&&p.confirmed,note:p.note.trim()}))
+     in_diff_reason:carry?carry.in_diff_reason||'':diff?p.reason.trim():'',
+     in_diff_confirmed:carry?!!carry.in_diff_confirmed:diff&&p.confirmed,note:p.note.trim()}))
  }
  return <section className="ic-check" aria-label="进销发票核对">
-  <div className="between"><h3>进销发票核对</h3><Tag>{requested?'待财务审核':line.invoice_status}</Tag></div>
+  <div className="between"><h3>进销发票核对</h3><Tag>{notNeeded?'无需开票':requested?'待财务审核':line.invoice_status}</Tag></div>
   {request&&<div className="sd-hint"><strong>{requested?'销售申请':'已退回'} · {request.kind} · {request.title}</strong>
     <div>{request.actor} · {request.day}{request.note&&' · '+request.note}</div>
     {request.reason&&<div>退回原因 · {request.reason}</div>}
     {requested&&<small>核对进项票后通过审核。如需变更抬头或票种，请在开票池退回申请。</small>}
   </div>}
-  <p className="sub">{line.client} · 异名须由财务确认同一商品。进票对供货额，销票对售后净额。ERP 仅登记，不对外开票。</p>
+  {notNeeded?<p className="sd-hint">下游无需开票，仍可独立登记供方进项票。如需开票，请返回销售单调整「下游开票需求」。</p>:
+   <p className="sub">{line.client} · 异名须由财务确认同一商品。进票对供货额，销票对售后净额。ERP 仅登记，不对外开票。</p>}
+  {!last&&openIncoming&&<div className="row">
+    <Button kind="soft" onClick={openIncoming}>{recorded?'查看已登记进项':'单独登记进项票'}</Button>
+    {recorded&&<small>已带入供方票面资料。更正请到「进项与品名」。</small>}
+  </div>}
   <FourNames line={line} options={data.alias_options} save={save} edit={canAct&&!last}/>
-  {block&&<p className="sd-error">{block}</p>}
+  {!notNeeded&&block&&<p className="sd-error">{block}</p>}
   {recheck&&<p className="sd-error">{last.flags?.join('、')||'售后有变，请复核原申请'}。
     {reissue?'请按当前净额重新申请，原票与红字凭据保留在历史中。':
      issued?'如有差额请先核实红字实票，若无差额可复核原票。':last.handoff?'请核实外部处理结果，再撤回未开申请。':edit?'请按原票重新核对并提交申请。':''}</p>}
@@ -172,7 +181,12 @@ export default function InvoiceCheck({data,row,save,readOnly=false,value}){
   <div className="ic-grid">
    <div className="ic-column">
     <h4>上游进项票</h4>
-    {filling&&!actual&&!retain?<TicketFields {...{actual,p,change}}/>:
+    {recorded&&!last?<><Details incoming no={recorded.in_no} name={recorded.incoming} qty={recorded.in_qty} amount={recorded.in_amount}/>
+      <small>{recorded.supplier} · {recorded.actor} · {recorded.day}</small>
+      {recorded.reason&&<small>品名核对依据 · {recorded.reason}</small>}
+      {recorded.receipt_ref&&<small>实收 {pieces(recorded.receipt_qty)} · {recorded.receipt_ref}</small>}
+      {recorded.in_diff_reason&&<small>数量差异 · {recorded.in_diff_reason}</small>}</>:
+      filling&&!actual&&!carry?<TicketFields {...{actual,p,change}}/>:
       last?<Details incoming no={last.in_no} name={last.incoming} qty={last.in_qty} amount={last.in_amount}/>:<small>尚未登记</small>}
    </div>
    <div className="ic-column ic-ledger">
@@ -186,7 +200,7 @@ export default function InvoiceCheck({data,row,save,readOnly=false,value}){
    </div>
    <div className="ic-column">
     <h4>{issued||actual?'下游销项票':'下游开票申请'}</h4>
-    {filling&&actual?<TicketFields {...{actual,p,change}}/>:
+    {notNeeded?<small>无需开票</small>:filling&&actual?<TicketFields {...{actual,p,change}}/>:
      issued?<><Details {...issued} no={issued.out_no}/><small>{issued.kind} · {last.title.title} {last.title.tax}</small></>:
      actual?<small>尚未登记实票</small>:
      display?<><Fact label="申请票种">{edit?p.kind:kind}</Fact>
@@ -210,7 +224,7 @@ export default function InvoiceCheck({data,row,save,readOnly=false,value}){
       onChange={e=>change({confirmed:e.target.checked})}/>已核对下游实票、抬头及税号</label>:
      <label>开票备注<input value={p.note} maxLength={200} placeholder="选填" onChange={e=>set({...p,note:e.target.value})}/></label>}
    <div className="between">
-    <small>{actual?'登记后锁定票面信息。':'请按上游发票填写号码、品名、数量和金额。'}</small>
+    <small>{actual?'登记后锁定票面信息。':recorded?'本次沿用已登记进项，核对下游申请后提交。':'请按上游发票填写号码、品名、数量和金额。'}</small>
     <Button kind="primary" disabled={!ready} onClick={submit}>{actual?'登记下游实票':reissue?'提交重开申请':last?'更新原开票申请':requested?'审核通过，加入待开票':'提交财务开票申请'}</Button>
    </div>
   </>}

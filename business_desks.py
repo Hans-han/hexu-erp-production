@@ -40,7 +40,7 @@ def allowed(who, path, writing=False):
     if path == SUBSCRIPTIONS:
         return not shared and agent_read.report_allowed(who, False)
     if writing:
-        if shared or who['role'] == 'viewer':
+        if (shared and not server.is_unified(who)) or who['role'] == 'viewer':
             return False
         if os.getenv('ERP_DESK_WRITES', 'staff') == 'admin' and who['role'] != 'admin':
             return False

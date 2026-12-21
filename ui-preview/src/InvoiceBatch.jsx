@@ -8,9 +8,15 @@ const maxRows=50
 const quantity=v=>/^\d{1,9}$/.test(v)&&Number(v)>0
 const blank=()=>({title_id:'',in_no:'',incoming:'',in_qty:'',in_amount:'',in_diff_reason:'',in_diff_confirmed:false,note:''})
 
-export function eligible(r){
- return ['普票','专票'].includes(r.invoice_kind)&&!r.invoice&&!r.closed&&!r.hold&&!r.has_adjustment&&
+function canApply(r){
+ return r.invoice_need!=='none'&&!r.invoice&&!r.closed&&!r.hold&&!r.has_adjustment&&
    r.source.status==='9090'&&!!r.source.goods_name&&!r.pending&&r.net>0&&r.invoice_qty>0
+}
+
+// Both the statement and the invoice pool use this check. A saved supplier
+// invoice is reused by the single-line review, never replaced by pasted data.
+export function eligible(r){
+ return canApply(r)&&!r.incoming_invoice&&['普票','专票'].includes(r.invoice_kind)
 }
 
 function cents(raw){
@@ -141,15 +147,17 @@ function Titles({titles,value,onChange}){
  </select>
 }
 
-function Application({data,save,busy}){
+function Application({data,save,busy,choose}){
  const [q,search]=useState(''),[marks,setMarks]=useState({}),[confirmed,confirm]=useState(false)
  const [number,setNumber]=useState(''),[title,setTitle]=useState(''),[text,paste]=useState(''),[problem,fail]=useState('')
  const rows=data.rows.filter(eligible),titles=data.invoice_titles||[]
+ const recorded=data.rows.filter(r=>r.incoming_invoice&&canApply(r))
  const selected=rows.filter(r=>marks[id(r)])
  const sameClient=selected.length>0&&selected.every(r=>r.client===selected[0].client)
  const choices=sameClient?titles.filter(t=>t.client===selected[0].client):[]
- const matches=rows.filter(r=>[r.source.order_no,r.sku,r.source.goods_name,r.client,r.brand]
-   .some(s=>s?.toLowerCase().includes(q.trim().toLowerCase())))
+ const match=r=>[r.source.order_no,r.sku,r.source.goods_name,r.client,r.brand,r.incoming_invoice?.incoming,r.incoming_invoice?.in_no]
+   .some(s=>s?.toLowerCase().includes(q.trim().toLowerCase()))
+ const matches=rows.filter(match),single=recorded.filter(match)
  const update=(next,review=false)=>{setMarks(review?next:clearFaceChecks(next));confirm(false);fail('')}
  const toggle=r=>{
    const key=id(r),next={...marks}
@@ -173,15 +181,23 @@ function Application({data,save,busy}){
    <summary>批量开票申请 · 本批可选 {rows.length} 行{selected.length>0?' · 已选 '+selected.length+' 行':''}</summary>
    <fieldset disabled={busy} className="ib-body">
     <p>先在对账单选票种。仅列已完成、未申请且无待核问题的商品，最多 50 行。切换对账批次或变更票种会重置草稿。</p>
-    {!!rows.length&&<>
+    {(!!rows.length||!!recorded.length)&&<>
      <input type="search" aria-label="搜索可申请商品" placeholder="搜订单号、客户、品牌、SKU 或品名" value={q} onChange={e=>search(e.target.value)}/>
-     <div className="ib-pick">
-      {!matches.length&&<p>没有匹配的商品</p>}
+     {!!single.length&&<details open={!matches.length}>
+      <summary>已登记进项 · {single.length} 行请逐行申请</summary>
+      <p>打开商品行可沿用已核进项，无需重填。{selected.length>0&&'请先提交批量草稿或移出已选行。'}</p>
+      <div className="ib-pick">{single.map(r=><div className="between" key={id(r)}>
+        <span>{r.client} · {r.source.order_no} · {r.sku} · {r.source.goods_name} · 进项 {r.incoming_invoice.in_no}</span>
+        {choose&&<Button kind="link" disabled={selected.length>0} onClick={()=>choose(r.source,'invoice')}>打开商品行</Button>}
+      </div>)}</div>
+     </details>}
+     {!matches.length&&!single.length&&<p>没有匹配的商品</p>}
+     {!!matches.length&&<div className="ib-pick">
       {matches.map(r=><label key={id(r)}><input type="checkbox" checked={!!marks[id(r)]}
         disabled={selected.length>=maxRows&&!marks[id(r)]} onChange={()=>toggle(r)}/>
         <span>{r.client} · {r.source.order_no} · {r.sku} · {r.source.goods_name}</span>
         <b>{r.invoice_kind} · {money(r.net)}</b></label>)}
-     </div>
+     </div>}
      {!!selected.length&&<>
       <div className="sd-hint">已选 {selected.length} 行 · 供货合计 {money(total('supply_total'))} · 销项申请 {money(total('net'))} · {incomplete} 行待补</div>
       <div className="ib-shared">

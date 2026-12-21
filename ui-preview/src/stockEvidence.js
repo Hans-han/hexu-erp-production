@@ -1,9 +1,9 @@
 import {csvCell} from './invoiceRows.js'
-import {hasModule} from './moduleAccess.js'
+import {hasModule,restrictedPreview} from './moduleAccess.js'
 import {resolveGroupStock, stockRowCheck} from './liveTrade.js'
 import {stockUnit, stockSpec} from './stockDisplay.js'
 
-export const canCheckStock=session=>Boolean(session?.username&&session.username.toLowerCase()!=='preview'&&
+export const canCheckStock=session=>Boolean(session?.username&&!restrictedPreview(session)&&
   !session.ad_scoped&&!session.ai_reader&&['admin','operations','finance','editor'].includes(session.role)&&
   hasModule(session,'trade'))
 export const canCheckSales=session=>Boolean(canCheckStock(session)&&hasModule(session,'sales')&&

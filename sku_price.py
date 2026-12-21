@@ -124,7 +124,7 @@ def read(db, data):
 
 
 def write(db, data, who, today):
-    if not can_finance(who['role']) or who['name'].casefold()=='preview' or who.get('ad_scoped'):
+    if not can_finance(who['role']) or (who['name'].casefold()=='preview' and not who.get('unified_admin')) or who.get('ad_scoped'):
         raise PermissionError('统一零售价仅由管理员或财务维护')
     price = data.get('price')
     if type(price) is not int or not 0 < price <= MAX_PRICE:

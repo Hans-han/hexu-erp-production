@@ -55,3 +55,20 @@ test('offline component initially selects nothing and omits already invoiced ite
  assert.match(html,/搜索可申请商品/)
  assert.doesNotMatch(html,/checked=""|提交批量开票申请/)
 })
+test('批量申请排除无需开票的零售，已登记进项引导到单行复用',()=>{
+ const retail={...a,invoice_need:'none',source:{...a.source,order_no:'零售单'}}
+ const saved={...b,incoming_invoice:{in_no:'001-B',incoming:'洁面乳'}}
+ for(const item of [retail,saved]){
+  assert.equal(eligible(item),false)
+  assert.equal(checkRow(item,d,titles).entry,null)
+  assert.throws(()=>collectBatch([item],{[item.source.line_id]:d},titles,true),/本行已不可申请/)
+ }
+ const html=renderToStaticMarkup(React.createElement(InvoiceBatch,{
+   data:{rows:[a,retail,saved],rights:{finance:true},invoice_titles:titles},save(){},choose(){}}))
+ assert.match(html,/本批可选 1 行/)
+ assert.doesNotMatch(html,/零售单/)
+ assert.match(html,/已登记进项 · 1 行请逐行申请/)
+ assert.match(html,/打开商品行/)
+ assert.match(html,/001-B/)
+ assert.equal((html.match(/type="checkbox"/g)||[]).length,1)
+})

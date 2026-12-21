@@ -34,7 +34,7 @@ async function verify(){
   if(!identity||ended||document.hidden)return
   try{
     const s=await api('/api/session')
-    if(!allowed(s)||JSON.stringify(s.modules)!==JSON.stringify(identity.modules)||s.username!==identity.username||s.role!==identity.role||s.can_read_products!==identity.can_read_products||s.can_write_products!==identity.can_write_products||s.can_refresh_stock!==identity.can_refresh_stock||s.can_plan_stock!==identity.can_plan_stock||s.can_edit_groups!==identity.can_edit_groups||s.agent_feed!==identity.agent_feed||s.can_manage_contracts!==identity.can_manage_contracts||JSON.stringify(s.desk_access)!==JSON.stringify(identity.desk_access)||JSON.stringify(s.desk_writes)!==JSON.stringify(identity.desk_writes)||s.csrf!==identity.csrf)expire()
+    if(!allowed(s)||s.unified_admin!==identity.unified_admin||JSON.stringify(s.modules)!==JSON.stringify(identity.modules)||s.username!==identity.username||s.role!==identity.role||s.can_read_products!==identity.can_read_products||s.can_write_products!==identity.can_write_products||s.can_refresh_stock!==identity.can_refresh_stock||s.can_plan_stock!==identity.can_plan_stock||s.can_edit_groups!==identity.can_edit_groups||s.agent_feed!==identity.agent_feed||s.can_manage_contracts!==identity.can_manage_contracts||JSON.stringify(s.desk_access)!==JSON.stringify(identity.desk_access)||JSON.stringify(s.desk_writes)!==JSON.stringify(identity.desk_writes)||s.csrf!==identity.csrf)expire()
   }catch{expire()}
 }
 document.addEventListener('visibilitychange',verify)
@@ -46,7 +46,7 @@ async function start(){
     if(!allowed(s))return expire()
     const {username,role,today,can_read_products,can_write_products,can_refresh_stock,can_plan_stock,can_edit_groups,agent_feed,can_manage_contracts}=s
     bindSession(s.csrf)
-    identity={modules:s.modules,username,role,today,can_read_products,can_write_products,can_refresh_stock,can_plan_stock,can_edit_groups,agent_feed,can_manage_contracts,desk_access:s.desk_access,desk_writes:s.desk_writes,csrf:s.csrf}
+    identity={modules:s.modules,unified_admin:s.unified_admin,username,role,today,can_read_products,can_write_products,can_refresh_stock,can_plan_stock,can_edit_groups,agent_feed,can_manage_contracts,desk_access:s.desk_access,desk_writes:s.desk_writes,csrf:s.csrf}
     let error=''
     if(!agent_feed||!hasModule(s,'ads'))initializeAds(null,today)
     else try{

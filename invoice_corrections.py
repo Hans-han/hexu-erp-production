@@ -23,6 +23,9 @@ def reversed_in_full(inv):
 
 
 def records(line):
+    # Reserve a supplier number even if the retail customer needs no sales invoice.
+    if line.get('incoming_invoice') and not line.get('invoice'):
+        yield line['incoming_invoice']
     for inv in [*line.get('invoice_history', []), line.get('invoice')]:
         if inv:
             yield inv
