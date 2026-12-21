@@ -1,0 +1,76 @@
+import React,{useState} from 'react'
+import {Button} from './ui.jsx'
+import './fourNames.css'
+
+const label=p=>[p.name,p.spec,p.owner,p.code,p.sku].filter(Boolean).join(' · ')
+const same=m=>new Set([m.incoming,m.product.name,m.ledger,m.outgoing]).size===1
+export function NameSummary({mapping:m}){
+ if(!m)return null
+ return <div className={'four-badge '+(same(m)?'same':'')} title={label(m.product)}>
+  <strong>{same(m)?'四方一致':'异名已审核'}</strong>
+  <span>进项　{m.incoming}</span><span>库存　{m.product.name} · {m.product.spec}</span>
+  <span>台账　{m.ledger}</span><span>销项　{m.outgoing}</span>
+ </div>
+}
+
+export default function FourNames({line,options,save,edit}){
+ const current=line.invoice?.name_map||line.name_map
+ const {products=[],templates=[],imports=[],exact=[],suggested=[],error}=options||{}
+ const original=line.source.goods_name
+ const initial=current||(templates.length===1?templates[0]:null)
+ const [draft,set]=useState({supplier:initial?.supplier||'',incoming:initial?.incoming||'',
+    ledger:initial?.ledger||original,outgoing:initial?.outgoing||original,reason:'',
+    sku:initial?.product.sku||(exact.length===1?exact[0]:'')})
+ const [q,search]=useState(''),[ok,confirm]=useState(false),[remove,clear]=useState(false)
+ const change=patch=>{set(old=>({...old,...patch}));confirm(false);clear(false)}
+ const product=products.find(p=>p.sku===draft.sku)
+ const matches=products.filter(p=>(!exact.length||exact.includes(p.sku))&&label(p).toLowerCase().includes(q.trim().toLowerCase()))
+ const previous=imports.filter(t=>t.sku===draft.sku)
+ const field=(key,title,placeholder)=><label>{title}<input value={draft[key]} maxLength={120} placeholder={placeholder}
+    onChange={e=>change({[key]:e.target.value})}/></label>
+ const ready=ok&&!!product&&Object.values(draft).every(v=>v.trim())
+ const stale=current&&options&&!products.some(p=>Object.keys(current.product).every(k=>p[k]===current.product[k]))
+ const apply=()=>{const {sku,...values}=draft;save('alias_review',()=>({...values,product,confirmed:true}))}
+ return <section className="four-names">
+  <div className="between"><strong>四方品名映射</strong><small>{line.client} · {line.sku}</small></div>
+  <NameSummary mapping={current}/>
+  {current&&<small>{current.supplier} · {current.actor} 于 {current.day} 核对 · {current.reason}</small>}
+  {stale&&<p role="alert">原库存资料已变化或暂不可用，请重新核对。</p>}
+  {!current&&<small>原单「{original}」保留不变。四方同名可直接核票，品名有差异请先审核。</small>}
+  {edit&&options&&<details open={!current||!!stale}>
+   <summary>{current?'修改或解除映射':templates.length?'有历史映射待确认':'核对四方品名'}</summary>
+   {!error&&!product&&<p role="alert">{exact.length>1?'同一货号有多个库存规格，请选择对应货主和规格。':'未唯一匹配库存，请人工选择商品并核对规格。'}</p>}
+   {error&&<p role="alert">{error}</p>}
+   {templates.length>0&&<label>同客户、品牌及 SKU 的历史方案
+    <select value="" onChange={e=>{if(e.target.value){const t=templates.find(v=>String(v.id)===e.target.value)
+       change({supplier:t.supplier,incoming:t.incoming,ledger:t.ledger,outgoing:t.outgoing,sku:t.product.sku,reason:''});search('')}}}>
+     <option value="">{templates.length===1?'已预填，请确认供应商与实票':'请选择供应商和进项品名'}</option>
+     {templates.map(t=><option key={t.id} value={t.id}>{t.supplier} · {t.incoming} → {t.outgoing}</option>)}
+    </select></label>}
+   <div className="four-grid">
+    <label>吉客云库存 · {exact.length?'货号命中 '+exact.length+' 个规格':'请核对推荐结果'}
+     <input type="search" value={q} onChange={e=>search(e.target.value)} placeholder="查库存名称、规格、条码或货主"/>
+     <select value={draft.sku} aria-label="选择吉客云库存" onChange={e=>change({sku:e.target.value})}>
+      <option value="">选择库存商品与规格</option>
+      {[...new Set([product,...matches.slice(0,100)].filter(Boolean))].map(p=><option key={p.sku} value={p.sku}>{suggested.includes(p.sku)?'推荐 · ':''}{label(p)}</option>)}
+     </select>
+     <small>{product?label(product):'未选择库存规格'}{matches.length>100?' · 仅列前 100 项，请搜索缩小范围':''}</small>
+    </label>
+    <div>{field('supplier','上游供应商','按进项票填写供货方')}
+     {!!previous.length&&<select aria-label="使用上传表格的已审品名" value="" onChange={e=>{if(e.target.value!==''){const t=previous[+e.target.value];change({supplier:t.supplier,incoming:t.incoming})}}}>
+      <option value="">从已审核的 Excel 映射选取</option>
+      {previous.map((t,i)=><option key={i} value={i}>{t.supplier} · {t.incoming}</option>)}
+     </select>}
+     {field('incoming','上游进项票品名','照录实际票面')}</div>
+    {field('ledger','内部台账品名','内部核算使用的名称')}
+    {field('outgoing','下游销项票品名','将带入财务开票 Excel')}
+   </div>
+   {field('reason','核对依据','例如合同明细、条码、规格与进项票对应关系')}
+   <label className="four-confirm"><input type="checkbox" checked={ok} onChange={e=>confirm(e.target.checked)}/>已核对供应商、客户、商品和规格，确认四个名称对应同一商品</label>
+   <Button kind="primary" disabled={!ready} onClick={apply}>确认映射并带入开票</Button>
+   <small>请先保存映射，再填票号与金额。下次同一客户及商品可复用，仍需人工确认。</small>
+   {current&&<div><label className="four-confirm"><input type="checkbox" checked={remove} onChange={e=>clear(e.target.checked)}/>解除本行并停用该版本的推荐，保留其他已审单据</label>
+    <Button disabled={!remove} onClick={()=>save('alias_remove',()=>({confirmed:true}))}>解除映射</Button></div>}
+  </details>}
+ </section>
+}

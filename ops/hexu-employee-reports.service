@@ -1,0 +1,35 @@
+[Unit]
+Description=Hexu private Qianchuan reports for subscribed employees
+After=hexu-agent-report.service hx-employee-relay.socket
+ConditionPathExists=/etc/hx-employee/enabled
+ConditionPathExists=/run/hx-employee-relay.sock
+
+[Service]
+Type=oneshot
+User=hexu-preview
+WorkingDirectory=__RELEASE__
+EnvironmentFile=/etc/hx-employee/common.env
+EnvironmentFile=/etc/hx-employee/inbox.env
+Environment=PYTHONNOUSERSITE=1 PYTHONPATH=/opt/hexu-erp-training/runtime ERP_SECURE_COOKIE=1 ERP_DEMO=0
+Environment=ERP_EMPLOYEE_FEISHU_SOCKET=/run/hx-employee-relay.sock
+UnsetEnvironment=PYTHONHOME ERP_EMPLOYEE_FEISHU_APP_SECRET ERP_ADMIN_PASSWORD ERP_LLM_SOCKET ERP_IMPORT_TOKEN ERP_MCP_TOKEN
+ExecCondition=/usr/bin/test -S /run/hx-employee-relay.sock
+ExecStart=/usr/bin/python3 -B -m period_delivery
+TimeoutStartSec=12min
+ReadWritePaths=/var/lib/hexu-preview
+InaccessiblePaths=-/var/lib/hx-employee-bot
+RestrictAddressFamilies=AF_UNIX
+PrivateNetwork=yes
+IPAddressDeny=any
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+LimitCORE=0
+UMask=0077

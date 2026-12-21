@@ -1,0 +1,15 @@
+.sales-desk .ib{padding:12px 14px;border:1px solid var(--line);border-radius:10px;overflow-wrap:anywhere}
+.sales-desk .ib summary{font-weight:600;margin:0;cursor:pointer}
+.sales-desk .ib-body,.ib article{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding-top:12px}
+.ib-body p,.ib-body small{font-size:13px;color:var(--muted)}
+.ib-pick{overflow:auto;max-height:240px;border:1px solid var(--line);border-radius:8px}
+.sales-desk .ib-pick label,.sales-desk .ib-check{display:flex;align-items:center;gap:9px;cursor:pointer;color:var(--ink);padding:9px}
+.ib-pick label+label,.ib article{border-top:1px solid var(--line)}
+.ib-pick label:has(:checked){background:var(--soft)}
+.ib-pick b{margin-left:auto;flex-shrink:0}
+.ib-fields,.ib-shared{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;align-items:end}
+.ib-shared{grid-template-columns:minmax(0,1fr) auto}
+.ib input:not([type=checkbox]),.ib textarea{width:100%;min-width:0}
+.ib textarea{margin:5px 0}
+@media(max-width:760px){.ib-fields{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:490px){.ib-fields,.ib-shared{grid-template-columns:minmax(0,1fr)}.ib-pick b{flex-shrink:1}}

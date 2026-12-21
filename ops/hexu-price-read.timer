@@ -1,0 +1,10 @@
+[Unit]
+Description=Update the read-only retail reference after stock refresh
+
+[Timer]
+OnCalendar=__DATES__ 00,08,16:45:00 Asia/Shanghai
+Persistent=false
+Unit=hexu-price-read.service
+
+[Install]
+WantedBy=timers.target

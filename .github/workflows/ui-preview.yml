@@ -1,0 +1,38 @@
+name: 禾序交互预览验收
+on:
+  push:
+    paths: ['ui-preview/**', '*.py', '.github/workflows/ui-preview.yml']
+  pull_request:
+    paths: ['ui-preview/**', '*.py', '.github/workflows/ui-preview.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: ui-preview
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: ui-preview/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci --no-audit --no-fund
+      - name: Select the runner browser or install the pinned Chromium
+        run: |
+          if command -v google-chrome >/dev/null; then
+            echo "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=$(command -v google-chrome)" >> "$GITHUB_ENV"
+            google-chrome --version
+          else
+            ./node_modules/.bin/playwright-core install --with-deps --only-shell chromium
+          fi
+      - run: npm run verify:release

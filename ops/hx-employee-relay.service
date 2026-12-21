@@ -1,0 +1,29 @@
+[Unit]
+Description=ERP single-tenant employee Feishu relay
+Requires=hx-employee-relay.socket
+After=hx-employee-relay.socket network.target
+[Service]
+DynamicUser=yes
+User=hx-employee-bot
+StateDirectory=hx-employee-bot
+StateDirectoryMode=0700
+WorkingDirectory=__RELEASE__
+EnvironmentFile=/etc/hx-employee/common.env
+Environment=PYTHONNOUSERSITE=1 PYTHONPATH=/opt/hexu-erp-training/runtime
+ExecStart=/usr/bin/python3 -B -m employee_managed
+StandardOutput=null
+UMask=0077
+Restart=on-failure
+LimitCORE=0
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+InaccessiblePaths=-/var/lib/hexu-preview -/var/lib/hexu-bot -/var/lib/hexu-agent-reports
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

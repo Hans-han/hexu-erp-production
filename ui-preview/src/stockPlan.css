@@ -1,0 +1,8 @@
+.gs-stock-plan{display:grid;gap:10px;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--soft);overflow-wrap:anywhere}
+.gs-stock-plan .gs-stock-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px;border-top:1px solid var(--line);padding-top:10px}
+.gs-stock-plan .gs-result{grid-column:1/-1;line-height:1.7;font-variant-numeric:tabular-nums}
+.gs-stock-plan label{display:grid;gap:4px;color:var(--muted);font-size:13px}
+.gs-stock-plan label input{width:104px;max-width:100%;font-size:16px}
+.gs-stock-plan [role=alert]{color:#91390a}
+.gs-stock-plan p{margin:0;line-height:1.6}
+.gs-stock-plan .row,.gs-stock-plan .between{flex-wrap:wrap}

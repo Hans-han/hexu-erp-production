@@ -1,0 +1,252 @@
+import React, {useState} from 'react'
+import {Button, money} from './ui.jsx'
+import {api, post} from './liveApi.js'
+import {statuses} from '../../static/order-reader.js'
+import {assignmentCsv,needsAssignment,proposals,assignmentConflict} from './salesAssignments.js'
+import SalesPriceSheet from './SalesPriceSheet.jsx'
+import './salesBatch.css'
+
+const endpoint='/api/sales-desk'
+const cents=raw=>{
+  if(!/^\d{1,12}(\.\d{1,2})?$/.test(raw))return null
+  const [yuan,fraction='']=raw.split('.')
+  return Number(yuan)*100+Number(fraction.padEnd(2,'0'))
+}
+
+function resolve(row,form,plans){
+  const client=row.client||form.client.trim()
+  const platform=row.platform||form.platform.trim()
+  const brand=row.brand||form.brand.trim()
+  const day=row.ordered_at.slice(0,10)
+  const rule=plans.find(p=>p.client===client&&p.sku===row.sku&&(!p.starts||p.starts<=day&&day<=p.ends))
+  const supply=rule?rule.supply:cents(form.supply)
+  const sale=rule?rule.sale:cents(form.sale)
+  const issue=!client||!brand||!platform?'待补归属':supply===null||sale===null?'缺价目':
+    Math.max(supply,sale)*row.qty>1e13?'金额超限':''
+  return {row,day,rule,issue,body:{line_id:row.line_id,signature:row.signature,client,brand,platform,supply,sale}}
+}
+
+export default function SalesBatch({data,edit,filters,search,choose,retry,pricing,report}){
+  const [q,setQ]=useState(filters.q)
+  const [form,setForm]=useState({client:'',brand:'',platform:'',supply:'',sale:'',note:''})
+  const [picked,pick]=useState([])
+  const [confirm,check]=useState(false),[error,fail]=useState(''),[busy,wait]=useState(false)
+  const [saved,receipt]=useState(false)
+  const [mapping,confirmMapping]=useState(false)
+  const [undo,cancelMapping]=useState({id:'',note:'',confirmed:false})
+  const [paste,type]=useState(''),[matched,preview]=useState(new Map())
+  const [problem,warn]=useState('')
+  const {snapshot:s,plans,platforms}=data
+  if(!edit)return <p>当前账号为只读状态，请联系财务核价。</p>
+  if(!['ready','stale'].includes(s.state))return <p role="alert">销售快照暂不可用。<Button onClick={retry}>重试</Button></p>
+  const rows=s.rows.map(row=>resolve(row,{...form,...matched.get(row.line_id)},plans))
+  const missing=s.rows.filter(needsAssignment)
+  const available=rows.filter(({row})=>!row.block)
+  const selected=available.filter(({row})=>picked.includes(row.line_id))
+  const manual=selected.some(r=>!r.rule)
+  const manualAllowed=manual&&selected.every(r=>!r.rule)&&
+    new Set(selected.map(({body:b,row:r})=>JSON.stringify([b.client,b.platform,r.sku,r.goods_name]))).size===1
+  const total=selected.reduce((v,r)=>v+r.body.sale*r.row.qty,0)
+  const incomplete=selected.filter(r=>r.issue)
+  const conflict=assignmentConflict(selected)
+  const readyForMap=selected.length>0&&!conflict&&selected.every(r=>r.issue!=='待补归属'&&!r.row.assignment)
+  const issue=conflict||(!picked.length?'请选择要核价的商品行。':selected.some(r=>r.issue==='待补归属')?'请补全下游客户、品牌和平台。':
+    manual&&!manualAllowed?'多种货号、客户或平台请先配好价目，或分开核价。':
+    incomplete.length?'请检查供货、对下单价和行金额。':manual&&!form.note.trim()?'请填写本批手动定价的依据。':'')
+  const months=new Map()
+  for(const {day} of selected)if(!months.has(day.slice(0,7)))months.set(day.slice(0,7),day)
+  function reset(){check(false);confirmMapping(false);fail('')}
+  function select(ids){reset();pick(ids)}
+  function clearPaste(text=''){
+    type(text);warn('');preview(new Map());select([])
+  }
+  function applyPaste(raw=paste){
+    try{
+      const proposed=proposals(s.rows,raw)
+      warn('');preview(proposed);select([...proposed.keys()])
+      setForm({...form,supply:'',sale:'',note:''})
+    }catch(e){clearPaste(raw);warn(e.message)}
+  }
+  async function readFile(event){
+    const file=event.target.files?.[0]
+    event.target.value=''
+    if(!file||busy)return
+    clearPaste();wait(true)
+    try{
+      if(!/\.csv$/i.test(file.name)||file.size>128000)throw Error('请使用本页导出的 UTF-8 CSV 模板，最大 128 KB。')
+      const raw=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer())
+      type(raw);applyPaste(raw)
+    }catch(e){warn(e instanceof TypeError?'文件读取失败，请另存为 UTF-8 CSV。':e.message)}
+    finally{wait(false)}
+  }
+  async function saveMapping(removing=false){
+    if(busy||saved)return
+    const note=(removing?undo.note:form.note).trim()
+    if(!note||(removing?(!undo.confirmed||!undo.id):(!readyForMap||!mapping)))return
+    const mapped=selected.map(({body:b})=>({line_id:b.line_id,signature:b.signature,client:b.client,platform:b.platform,brand:b.brand}))
+    wait(true);fail('')
+    try{
+      const payload=removing?{action:'batch_unassign',line_id:undo.id}:{action:'batch_assign',rows:mapped}
+      const result=await post(endpoint,{version:data.version,confirmed:true,note,...payload})
+      const current=await api(endpoint+'?'+new URLSearchParams({view:'batch',...filters}))
+      const readback=id=>current.snapshot.rows.find(r=>r.line_id===id)
+      const changed=removing?(!readback(undo.id)||!!readback(undo.id).assignment):
+       mapped.some(item=>{
+        const row=readback(item.line_id)
+        return !row?.assignment||row.assignment.changed||row.registered||
+         ['client','platform','brand'].some(k=>row.assignment[k]!==item[k])||
+         row.source_signature!==row.assignment.source_hash||row.assignment.evidence!==note
+       })
+      if(!result.ok||current.version!==result.version||changed)throw Error('归属未能逐行回查，请重新读取后再核对。')
+      receipt(removing?'removed':'mapped')
+    }catch(e){fail(e.message);confirmMapping(false);cancelMapping({...undo,confirmed:false})}
+    finally{wait(false)}
+  }
+  function download(){
+    const url=URL.createObjectURL(new Blob([assignmentCsv(s.rows)],{type:'text/csv;charset=utf-8'}))
+    const link=document.createElement('a')
+    link.href=url;link.download='待补归属-第'+(1+Math.floor(s.offset/s.limit))+'页.csv'
+    link.click();setTimeout(()=>URL.revokeObjectURL(url),5000)
+  }
+  function field(k,title,list,placeholder){
+    return <label>{title}<input value={form[k]} list={list} maxLength={k==='note'?200:120}
+      inputMode={['supply','sale'].includes(k)?'decimal':undefined} placeholder={placeholder}
+      onChange={e=>{reset();setForm({...form,[k]:e.target.value})}}/></label>
+  }
+  async function submit(){
+    if(busy||issue||!confirm||saved)return
+    wait(true);fail('')
+    try{
+      const result=await post(endpoint,{action:'batch_price',version:data.version,rows:selected.map(r=>r.body),
+        note:form.note.trim(),confirmed:true})
+      const current=await api(endpoint+'?'+new URLSearchParams({view:'batch',...filters}))
+      if(!result.ok||current.version!==result.version||selected.some(({body:b,row:before})=>{
+        const r=current.snapshot.rows.find(v=>v.line_id===b.line_id)
+        return !r?.registered||!before.source_signature||r.source_signature!==before.source_signature||
+          ['client','brand','platform','supply','sale'].some(k=>r.registered[k]!==b[k])
+      }))throw Error('订单或快照有变化，无法逐行复查，请重新读取核实，避免重复提交。')
+      receipt(true)
+    }catch(e){fail(e.message);check(false)}
+    finally{wait(false)}
+  }
+  if(saved==='mapped'||saved==='removed')return <section className="sd-section">
+    <h3 role="status">{saved==='mapped'?'已回查 '+picked.length+' 行归属':'已撤销并回查原归属'}</h3>
+    <p>本次只维护订单归属，没有改原价、登记销售、创建应收或写入吉客云。</p>
+    <div className="row"><Button kind="primary" onClick={retry}>返回批量核价</Button><Button onClick={pricing}>维护客户价目</Button></div>
+  </section>
+  if(saved)return <section className="sd-section">
+    <h3 role="status">已回查 {picked.length} 行核价 · 对下销售额 {money(total)}</h3>
+    <p>已纳入销售对账，尚未确认应收。核实未收凭据后可在对账单逐行登记。</p>
+    <div className="row">
+      {[...months].map(([month,day])=><Button kind="primary" key={month} onClick={()=>report(day)}>查看 {month} 对账单</Button>)}
+      <Button onClick={retry}>继续核价</Button>
+    </div>
+  </section>
+  return <fieldset className="stack sb-panel" disabled={busy}>
+    <form className="row" onSubmit={e=>{e.preventDefault();select([]);search({q:q.trim(),offset:0})}}>
+      <input type="search" maxLength={100} value={q} placeholder="订单号、SKU 或商品名" aria-label="搜索待核价商品" onChange={e=>setQ(e.target.value)}/>
+      <Button type="submit">查询</Button>
+      <Button kind="link" onClick={pricing}>维护客户价目</Button>
+    </form>
+    <div className="sub">吉客云修改窗口 {s.start} 至 {s.end}，共 {s.total} 行。本页可核价 {available.length} 行。
+      <p>同订单号和下单时间沿用已核客户及平台，同货号和品名匹配品牌。客户价目按下单日优先取活动价。赠品、资料冲突和已核价行请点单号查看。</p>
+    </div>
+    {s.state==='stale'&&<p role="alert" className="sd-error">销售快照已超 24 小时，请同步后再批量核价。</p>}
+    <SalesPriceSheet {...{filters,retry,wait}}/>
+    {missing.length>0&&<details className="sd-section sb-assign">
+      <summary>本页待补归属 {missing.length} 行 · 导出或从表格粘贴</summary>
+      <p className="sub">缺客户 {missing.filter(r=>!r.client).length} 行，缺品牌 {missing.filter(r=>!r.brand).length} 行，缺平台 {missing.filter(r=>!r.platform).length} 行。每行可能缺多项。</p>
+      <div className="row">
+        <Button onClick={download}>导出本页待补清单</Button>
+        <label>导入本页 CSV 预览<input type="file" accept=".csv" onChange={readFile}/></label>
+      </div>
+      <p className="sub">下载后填写下游客户、品牌和销售平台，保留订单号、货号、商品行 ID 及原单签名，另存为 UTF-8 CSV 导入。也可粘贴前五列，同单重复货号请使用完整模板。文件仅在本机解析。</p>
+      <textarea aria-label="粘贴归属表" rows={4} maxLength={40000} value={paste} onChange={e=>clearPaste(e.target.value)}/>
+      <div className="row"><Button kind="soft" disabled={!paste.trim()} onClick={()=>applyPaste()}>匹配并预览</Button>
+        <Button kind="link" onClick={()=>clearPaste()}>清空粘贴</Button></div>
+      {problem&&<p role="alert" className="sd-error">{problem}</p>}
+    </details>}
+    {!!matched.size&&<p role="status">已按表格预填 {matched.size} 行，仅供核对。核价前可单独保存归属，未确认的预填会在翻页时清空。</p>}
+    {available.length>0&&<section className="sd-section">
+      <h3>补齐本批缺项</h3>
+      <p className="sub">只给缺少归属的行填值，已有匹配会保留。若不一致请单独核对。</p>
+      <div className="sd-grid">
+        {field('client','下游客户','sb-clients')}{field('brand','品牌')}{field('platform','销售平台','sb-platforms')}
+        {field('note','核价依据',undefined,'保存归属或手填单价时必填')}
+        <datalist id="sb-clients">{[...new Set(plans.map(p=>p.client))].map(c=><option key={c} value={c}/>)}</datalist>
+        <datalist id="sb-platforms">{platforms.map(p=><option key={p} value={p}/>)}</datalist>
+        {manualAllowed&&<>
+          <p className="sub sd-wide">所选行无客户价目，以下单价只用于本批同一种商品。</p>
+          {field('supply','供货单价（元）')}{field('sale','对下销售单价（元）')}
+        </>}
+      </div>
+      <div className="row">
+        <Button onClick={()=>select(picked.length===available.length?[]:available.map(r=>r.row.line_id))}>
+          {picked.length===available.length?'取消全选':'全选本页可核价行'}</Button>
+        <Button disabled={!available.some(r=>r.rule&&!r.issue)}
+          onClick={()=>select(available.filter(r=>r.rule&&!r.issue).map(r=>r.row.line_id))}>仅选已匹配价目行</Button>
+        <strong>已选 {picked.length} 行{!incomplete.length&&picked.length>0?' · 对下 '+money(total):''}</strong>
+      </div>
+      {selected.length>0&&<details className="sb-assign">
+        <summary>逐单核对 · {new Set(selected.map(v=>v.row.order_no)).size} 单 · {selected.length} 行</summary>
+        {selected.map(({row:r,body:b,rule})=><div className="sd-hint" key={r.line_id}>
+          <strong>{r.order_no} · {r.sku} · {r.goods_name} × {r.qty}</strong>
+          <p>{b.client||'缺客户'} · {b.brand||'缺品牌'} · {b.platform||'缺平台'}</p>
+          <p>原单销售额 {money(r.sale_cents)} · 供货单价 {money(b.supply)} · 对下单价 {money(b.sale)}</p>
+          <Button kind="link" onClick={()=>select(picked.filter(id=>id!==r.line_id))}>移出本行</Button>
+        </div>)}
+      </details>}
+      {readyForMap&&selected.some(r=>needsAssignment(r.row))&&<div className="sd-hint">
+        <p>价目未齐时，可先填上方核价依据并保存归属，之后再核价。</p>
+        <label className="sd-ar-check"><input type="checkbox" disabled={!form.note.trim()} checked={mapping}
+          onChange={e=>{check(false);confirmMapping(e.target.checked)}}/>已核对所选订单的客户、品牌、平台和依据，仅保存归属</label>
+        <Button disabled={!mapping||!form.note.trim()} onClick={()=>saveMapping()}>确认归属 {picked.length} 行</Button>
+      </div>}
+      {issue?<p className="sub">{issue}</p>:<>
+        <label className="sd-ar-check"><input type="checkbox" checked={confirm} onChange={e=>{confirmMapping(false);check(e.target.checked)}}/>
+          已逐行核对归属、供货和对下单价。本次只登记核价，不入应收、不改吉客云。</label>
+        <div><Button disabled={!confirm} kind="primary" onClick={submit}>{busy?'正在保存并回查…':'确认核价 '+picked.length+' 行'}</Button></div>
+      </>}
+    </section>}
+    {error&&<p className="sd-error" role="alert">{error} <Button kind="link" onClick={retry}>重新读取</Button></p>}
+    <div className="sb-rows" aria-label="批量核价商品行">
+      {rows.map(({row:r,rule,issue,body:b,day})=>{
+        const current=r.registered||b
+        const chosen=picked.includes(r.line_id)
+        return <article key={r.line_id} className={chosen?'sb-chosen':''}>
+          <input type="checkbox" aria-label={'选择 '+r.order_no+' '+r.sku} disabled={!!r.block} checked={chosen}
+            onChange={()=>select(chosen?picked.filter(k=>k!==r.line_id):[...picked,r.line_id])}/>
+          <div>
+            <Button kind="link" onClick={()=>choose(r)}>{r.order_no}</Button>
+            <p>{r.goods_name} × {r.qty}</p>
+            <small>{day} · {r.sku} · {statuses.get(r.status)||r.status}</small>
+          </div>
+          <div>
+            <p>{current.client||'缺客户'} · {current.brand||'缺品牌'}</p>
+            <small>{current.platform||'缺平台'}{r.assignment?' · 已确认归属':!r.registered&&r.client?' · 同单匹配':''}{!r.registered&&r.brand?' · 品牌匹配':''}{matched.has(r.line_id)?' · 表格预填':''}</small>
+          </div>
+          <div>
+            {r.assignment&&!r.registered&&r.block!=='已关账'&&<div className="sb-undo">
+              <Button kind="link" onClick={()=>cancelMapping({id:undo.id===r.line_id?'':r.line_id,note:'',confirmed:false})}>核对归属</Button>
+              {undo.id===r.line_id&&<>
+                <p>{r.assignment.actor} · {r.assignment.day} · {r.assignment.evidence}</p>
+                <label>撤销依据<input value={undo.note} maxLength={200} onChange={e=>cancelMapping({...undo,note:e.target.value,confirmed:false})}/></label>
+                <label className="sd-ar-check"><input type="checkbox" checked={undo.confirmed} onChange={e=>cancelMapping({...undo,confirmed:e.target.checked})}/>已核对原归属</label>
+                <Button disabled={!undo.confirmed||!undo.note.trim()} onClick={()=>saveMapping(true)}>撤销本行归属</Button>
+              </>}
+            </div>}
+            <strong className={r.block||issue?'sb-muted':''}>{r.block||issue||(rule?(rule.starts?'活动价':'基础价'):'本批手填')}</strong>
+            {(!r.block||r.registered)&&<p>供货 {money(current.supply)}<br/>对下 {money(current.sale)}</p>}
+          </div>
+        </article>
+      })}
+      {!rows.length&&<p>当前查询范围没有商品行。</p>}
+    </div>
+    {s.total>s.limit&&<div className="row">
+      <Button disabled={!s.offset} onClick={()=>search({...filters,offset:Math.max(0,s.offset-s.limit)})}>上一页</Button>
+      {Math.floor(s.offset/s.limit)+1} / {Math.ceil(s.total/s.limit)}
+      <Button disabled={s.next_offset==null} onClick={()=>search({...filters,offset:s.next_offset})}>下一页</Button>
+      <small>翻页后需重新选择</small>
+    </div>}
+  </fieldset>
+}

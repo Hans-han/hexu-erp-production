@@ -1,0 +1,12 @@
+[Unit]
+Description=Poll the single-SKU price queue when authorized
+ConditionPathExists=/etc/hexu-erp-price/policy.json
+
+[Timer]
+OnBootSec=12s
+OnUnitInactiveSec=5s
+AccuracySec=1s
+Unit=hexu-price-worker.service
+
+[Install]
+WantedBy=timers.target

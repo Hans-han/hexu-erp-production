@@ -1,0 +1,12 @@
+[Unit]
+Description=Check for completed daily, weekly and monthly reports in Beijing time
+ConditionPathExists=/etc/hx-employee/enabled
+
+[Timer]
+OnCalendar=*-*-* 09:30,45:00 Asia/Shanghai
+OnCalendar=*-*-* 10..23:00,15,30,45:00 Asia/Shanghai
+AccuracySec=10s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

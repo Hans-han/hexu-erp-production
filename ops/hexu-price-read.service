@@ -1,0 +1,22 @@
+[Unit]
+Description=Read only the authorized Jackyun retail price for current inventory SKUs
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=hexu-stock
+Group=hexu-stock
+WorkingDirectory=__RELEASE__
+Environment=ERP_JKY_INVENTORY_FILE=/var/lib/hexu-inventory/catalog.json
+LoadCredential=app.json:__CREDENTIAL__
+ExecStart=/usr/bin/python3 -B -m retail_reference --until __UNTIL__
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/hexu-inventory
+TimeoutStartSec=205
+MemoryMax=256M

@@ -1,0 +1,36 @@
+dialog.drawer.staff-admin{width:min(600px,100vw);overflow-wrap:anywhere}
+.staff-admin input[type=search]{flex:1;min-width:120px}
+.staff-admin article{border-top:1px solid var(--line);display:grid;gap:10px;padding:14px 0}
+.staff-admin h3{padding-bottom:10px}
+.staff-admin .row{gap:8px}
+.staff-admin details{padding:12px 14px;background:var(--paper);border-radius:9px}
+.staff-admin details p{font-size:13px;margin:12px 0}
+.staff-admin [role=alert]{color:#a63425}
+.staff-form fieldset{min-width:0;border:0;padding:0;margin:0;display:grid;gap:16px}
+.staff-form label{display:grid;gap:6px;font-size:13px;min-width:0}
+.staff-form .staff-ack{display:flex;gap:8px;align-items:center}
+.staff-ack input{width:16px;height:16px;flex-shrink:0}
+.staff-hint{color:var(--pine);font-size:13px;padding:12px 14px;background:var(--soft);border-radius:9px}
+@media(max-width:600px){
+ .staff-admin input:not([type=checkbox]):not([type=radio]),.staff-admin select{font-size:16px;min-height:42px}
+ .staff-admin input[type=search]{flex-basis:100%}
+ .staff-admin .btn{min-height:42px}
+}
+.staff-scope-list{max-height:38vh;overflow:auto;display:grid;gap:6px;border:1px solid var(--line);border-radius:8px;padding:6px}
+.staff-scope-list summary{font-size:14px;cursor:pointer}
+.staff-scope-list .staff-ack{margin-top:8px;min-height:28px}
+.staff-admin .staff-filters select{min-width:0;max-width:100%;flex:1 1 150px}
+.staff-admin article details,.staff-admin .staff-form details{font-size:13px;border:1px solid var(--line);padding:9px 12px;min-width:0}
+.staff-admin summary{cursor:pointer;color:var(--pine)}
+.staff-admin .staff-assigned{padding:10px 0}
+.staff-admin .staff-event{padding:7px 0;border-top:1px solid var(--line);gap:4px}
+.staff-admin .staff-event time{font-size:12px}
+.staff-admin .staff-warning{color:#864008;background:#fff4e2;padding:12px;border-radius:9px;font-size:13px}
+.staff-admin article,.staff-form fieldset{grid-template-columns:minmax(0,1fr)}
+.staff-admin .staff-form select,.staff-admin .staff-form input{max-width:100%;min-width:0}
+.staff-admin .staff-modules{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:8px}
+.staff-admin .staff-modules label{border:1px solid var(--line);border-radius:9px;min-height:44px;padding:8px 12px;cursor:pointer}
+.staff-admin .staff-modules label:has(:checked){background:var(--soft);color:var(--pine)}
+.staff-admin .staff-modules input{accent-color:var(--pine)}
+.staff-admin .staff-reports .ea-alert{color:#8c3f16}
+.staff-admin .staff-reports .ea-status{color:var(--pine)}

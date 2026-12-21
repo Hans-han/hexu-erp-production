@@ -1,0 +1,12 @@
+.jky-renewal{padding:12px 14px;background:#f6f9f7;border:1px solid #d8e4de;border-radius:12px;overflow-wrap:anywhere}
+.jky-renewal summary{font-weight:650;cursor:pointer;color:#165e51;font-size:15px}
+.jky-renewal[open] summary{margin-bottom:10px}
+.jky-renewal .renewal-item{background:#fff;border:1px solid #dce6df;padding:10px 12px;margin:8px 0;border-radius:9px;color:#36574e;font-size:13px;line-height:1.65}
+.jky-renewal .renewal-item label{display:flex;align-items:center;gap:6px;flex-wrap:wrap;color:#1a3e36;cursor:pointer}
+.jky-renewal .renewal-item input[type=checkbox]{width:16px;height:16px;accent-color:#186650}
+.jky-renewal .renewal-warn{color:#8a4206}
+.jky-renewal small{font-size:12px;color:#55695f}
+.jky-renewal .renewal-date{display:grid;gap:7px;font-size:13px;margin:14px 0}
+.jky-renewal .renewal-date input{min-width:0;width:100%}
+.jky-renewal .renewal-output{font-size:13px;line-height:1.7;margin-bottom:12px}
+.jky-renewal .renewal-output code{display:block;font-size:12px;color:#285249;white-space:pre-wrap}

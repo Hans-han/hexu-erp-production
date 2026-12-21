@@ -1,0 +1,83 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {statementRows,csvCell} from '../src/invoiceRows.js'
+
+const line={source:{qty:4,order_no:'0112',line_id:'01',goods_name:'样品',ordered_at:'2026-12-01'},sku:'ABC',tickets:[],
+ invoice_kind:'专票',invoice_qty:3,net:5100,supply_total:4000,invoice_status:'待申请'}
+const request={title:{title:'甲',tax:'T12345678'},kind:'专票',name:'样品',amount:5100,out_qty:3,
+ in_no:'0876',incoming:'样品',in_qty:5,in_amount:4000,in_diff_confirmed:true,in_diff_reason:'包装差',flags:[]}
+function row(records){
+ assert.equal(records.length,2)
+ const [header,values]=records
+ assert.equal(values.length,header.length)
+ return Object.fromEntries(header.map((key,i)=>[key,values[i]]))
+}
+test('销售对账导出保留逐行票种，不泄露税号，排除暂停行',()=>{
+ const rows=[{...line,hold:'已取消'},line]
+ const r=row(statementRows(rows,false,()=> '已完成'))
+ assert.equal(r.票种,'专票')
+ assert.equal(r.三方核对状态,'待申请')
+ assert.equal(r.售后净件数,3)
+ assert.ok(!('税号' in r))
+ assert.equal(statementRows(rows,true).length,1)
+ assert.equal(row(statementRows([{...line,invoice_kind:''}],false,()=> '')).票种,'未选')
+})
+test('申请金额不充当实票，三方复核分列进销金额、品名和数量差异',()=>{
+ const pending=row(statementRows([{...line,invoice:request,invoice_status:'待核对销项票'}],true))
+ assert.equal(pending.供货总额,'40.00')
+ assert.equal(pending.上游开票金额,'40.00')
+ assert.equal(pending.进票数量差异已确认,'是')
+ assert.equal(pending.差异说明,'包装差')
+ assert.equal(pending.销票申请金额,'51.00')
+ assert.equal(pending.实开金额,'')
+ assert.equal(pending.实开品名,undefined)
+ const issued={out_no:'0042',name:'样品',kind:'专票',amount:5100,qty:3,actor:'财务甲'}
+ const checked=row(statementRows([{...line,invoice:{...request,issued},invoice_status:'已核差异'}],true))
+ assert.equal(checked.台账品名,checked.上游品名)
+ assert.equal(checked.台账品名,checked.实开品名)
+ assert.equal(checked.实开金额,checked.退款后净额)
+ assert.equal(checked.实票登记人,'财务甲')
+ assert.equal(checked.三方核对状态,'已核差异')
+})
+test('导出时保护长票号、前导零与公式样式内容',()=>{
+ assert.equal(csvCell('00123'),'"\'00123"')
+ assert.equal(csvCell('12345678901234567890'),'"\'12345678901234567890"')
+ assert.equal(csvCell(' =A1'),'"\' =A1"')
+ assert.equal(csvCell('"样品"'),'"""样品"""')
+})
+
+test('行级核对与整票结果分列，整票合计跨期，导出可追溯应收明细',()=>{
+ const g={side:'in',number:'IN-01',amount:8200,verified:true,actor:'财务甲'}
+ const sample={...line,invoice:{...request,in_no:'in-01',issued:{out_no:'out-99'}},receivable:{bill:'AR-9'}}
+ for(const invoices of [true,false]){
+   const r=row(statementRows([sample],invoices,()=>'', [g]))
+   assert.equal(r['进项整票行合计（跨期勿累加）'],'82.00')
+   assert.equal(r.进项整票状态,'整票金额一致')
+   assert.equal(r.进项复核人,'财务甲')
+   assert.equal(r.销项整票状态,'待核对')
+   assert.equal(r.应收明细号,'AR-9')
+ }
+})
+
+test('导出原票票面、冲减净额及交接凭据，不将红字叠加到销售额',()=>{
+ const invoice={...request,issued:{amount:5100,qty:3,out_no:'OUT-1'},effective:{amount:3700,qty:3},
+   credits:[{credit_no:'RD-1',amount:1400,qty:0}],handoff:{reference:'H-1'}}
+ const sample={...line,invoice,net:3700,invoice_history:[{day:'2026-12-01',amount:5100,issued:{out_no:'OLD-1'}}]}
+ const r=row(statementRows([sample],true,()=>'', [{side:'credit',number:'RD-1',verified:true}]))
+ assert.equal(r.实开金额,'51.00')
+ assert.equal(r.冲减后销项净额,'37.00')
+ assert.equal(r.红字票整票核对,'RD-1 整票金额一致')
+ assert.equal(r.外部交接流水,'H-1')
+ assert.match(r['历史申请及原票（不累加）'],/OLD-1/)
+ assert.ok(!('外部交接流水' in row(statementRows([sample],false,()=>''))))
+})
+
+test('销售对账单按凭证列示净收、超收和负责人，待复核的未收留空',()=>{
+ const collection={status:'需复核',owner:'员工乙',gross_received:5200,returned:100,received:5100,
+  balance:null,excess:300,due:'2026-12-01',issue:'退款后需复核'}
+ const r=row(statementRows([{...line,collection}],false,()=>''))
+ assert.deepEqual([r.催收负责人,r.已收金额,r.凭证退回,r.净收金额,r.未收金额,r.超收金额,r.应收状态],
+    ['员工乙','52.00','1.00','51.00','','3.00','需复核'])
+ const empty=row(statementRows([line],false,()=>''))
+ assert.deepEqual([empty.应收状态,empty.已收金额,empty.未收金额],['未核定','',''])
+})

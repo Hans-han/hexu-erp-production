@@ -1,0 +1,18 @@
+.ic-check{display:grid;gap:13px;min-width:0;overflow-wrap:anywhere}
+.ic-check .ic-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.ic-check .ic-column{display:flex;flex-direction:column;gap:12px;padding:14px;border:1px solid var(--line);border-radius:12px}
+.ic-check .ic-column h4{margin:0;font-size:14px;color:var(--forest)}
+.ic-check .ic-ledger{background:var(--soft)}
+.ic-check .ic-fact{display:grid;gap:5px;font-size:14px;font-variant-numeric:tabular-nums}
+.ic-check .ic-fact small,.ic-check .ic-kinds legend{color:var(--muted);font-size:13px}
+.ic-check input:not([type=radio]):not([type=checkbox]){width:100%;min-width:0}
+.ic-check .ic-kinds{display:flex;gap:18px;align-self:stretch;align-items:center}
+.ic-check .ic-kinds legend{padding:0;margin-bottom:4px}
+.ic-check .ic-kinds label,.ic-check .ic-confirm{display:flex;align-items:center;gap:7px;color:var(--ink);min-height:34px}
+.ic-check .ic-kinds input,.ic-check .ic-confirm input{width:16px;height:16px;margin:0;flex:none;accent-color:var(--pine)}
+@media(max-width:690px){
+ .ic-check .ic-grid{grid-template-columns:minmax(0,1fr)}
+ .ic-check .ic-ledger{grid-row:1}
+ .ic-check .ic-fact{grid-template-columns:105px minmax(0,1fr)}
+ .ic-check input{font-size:16px}
+}

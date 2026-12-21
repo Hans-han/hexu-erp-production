@@ -1,0 +1,14 @@
+.fr-drawer{width:min(690px,100vw)}
+.fr-drawer .fr-card{padding:16px;border:1px solid var(--line,#dae5de);border-radius:12px;overflow-wrap:anywhere}
+.fr-drawer .between,.fr-drawer .tabs,.fr-drawer .row{flex-wrap:wrap;gap:8px}
+.fr-drawer .fr-card p,.fr-drawer .fr-card h3{margin:8px 0}
+.fr-drawer .fr-card dl{display:grid;grid-template-columns:minmax(90px,32%) 1fr;gap:8px;margin-block:14px}
+.fr-drawer dt{color:var(--muted,#60746e)}
+.fr-drawer dd{margin:0;white-space:pre-wrap;min-width:0}
+.fr-drawer .fr-form,.fr-drawer .fr-form label{display:grid;gap:8px}
+.fr-drawer .fr-form{margin-top:14px;gap:14px}
+.fr-drawer .fr-form .fr-check{display:flex;align-items:flex-start;gap:8px}
+.fr-drawer input:not([type=checkbox]),.fr-drawer select{min-width:0;max-width:100%;font:inherit;color:inherit;background:white;border:1px solid var(--line,#dae5de);padding:9px;border-radius:8px}
+.fr-drawer input[type=checkbox]{width:16px;height:16px;flex-shrink:0;accent-color:var(--accent,#0d6455)}
+.fr-drawer summary{cursor:pointer}
+.fr-drawer [role=alert]{color:#a52a19}

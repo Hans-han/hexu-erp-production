@@ -1,0 +1,26 @@
+[Unit]
+Description=Process a single approved Jackyun price check or adjustment
+After=network-online.target
+ConditionPathExists=/etc/hexu-erp-price/policy.json
+
+[Service]
+Type=oneshot
+User=hexu-preview
+Group=hexu-preview
+WorkingDirectory=__RELEASE__
+LoadCredential=app.json:__APP_CREDENTIAL__
+Environment=ERP_PRICE_POLICY=/etc/hexu-erp-price/policy.json
+Environment=ERP_DB=/var/lib/hexu-preview/official.sqlite3
+Environment=ERP_JKY_INVENTORY_FILE=__STOCK__
+Environment=PYTHONPATH=/opt/hexu-erp-training/runtime
+ExecStart=/usr/bin/python3 -B -m price_worker
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/hexu-preview
+TimeoutStartSec=120
+MemoryMax=256M

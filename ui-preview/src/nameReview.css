@@ -1,0 +1,12 @@
+.nr-panel{padding:12px 14px;border:1px solid #b8d6cd;background:#f2f9f7;border-radius:12px;font-size:14px}
+.nr-panel summary{cursor:pointer;font-weight:650;color:var(--pine)}
+.nr-panel fieldset,.nr-item{display:grid;gap:10px;min-width:0;margin:10px 0 0;padding:0;border:0}
+.nr-panel input:not([type=checkbox]),.nr-panel select{max-width:100%;min-width:0;width:100%}
+.nr-panel .row select{width:auto}
+.nr-panel p{margin:0;line-height:1.65}
+.nr-panel .nr-item{background:white;padding:12px;border:1px solid var(--line);border-radius:10px;overflow-wrap:anywhere}
+.nr-panel .nr-diff{background:#fff9ed;border-left:4px solid #c8731a}
+.nr-issue,.nr-panel [role=alert]{color:#9e4313}
+.nr-panel small{display:block;color:#486359;line-height:1.55}
+.nr-panel details button{display:block;max-width:100%;text-align:left;padding:8px;white-space:normal}
+.nr-file{max-width:100%;font-size:13px}

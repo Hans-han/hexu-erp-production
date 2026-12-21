@@ -1,0 +1,12 @@
+.four-names{padding:14px;border:1px solid #b6d9ce;border-radius:12px;background:#f6fbf9;display:grid;gap:8px;min-width:0;overflow-wrap:anywhere}
+.four-names summary{cursor:pointer;color:#125f50;font-weight:650;padding:6px 0}
+.four-names details[open]{display:grid;gap:10px}
+.four-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:12px}
+.four-names label,.four-grid>div{display:grid;gap:6px;min-width:0}
+.four-names select,.four-names input:not([type=checkbox]){width:100%;min-width:0;max-width:100%}
+.four-names label.four-confirm{display:flex;align-items:center;gap:8px;font-weight:500}
+.four-names [role=alert]{color:#a13d2d}
+.four-badge{display:grid;gap:3px;border-left:3px solid #5185cb;background:#eff5ff;color:#224e85;border-radius:6px;padding:8px;margin-top:5px;font-size:12px;white-space:normal;overflow-wrap:anywhere}
+.four-badge.same{background:#e4f6ee;color:#126549;border-color:#339e7e}
+.four-names .four-badge{grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr));gap:8px}
+.four-names .four-badge strong{grid-column:1/-1}

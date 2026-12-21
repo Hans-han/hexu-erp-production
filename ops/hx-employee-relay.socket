@@ -1,0 +1,9 @@
+[Unit]
+Description=Private ERP employee Feishu API
+[Socket]
+ListenStream=/run/hx-employee-relay.sock
+SocketUser=hexu-preview
+SocketMode=0600
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

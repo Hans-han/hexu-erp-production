@@ -1,0 +1,32 @@
+.sales-desk .sp-line{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px}
+.sales-desk .sp-search input{flex:1 1 200px;min-width:0}
+.sales-desk .sp-item{border-top:1px solid var(--line);padding-top:13px;line-height:1.65}
+.sales-desk .sp-item .sp-name{flex:1 1 300px;min-width:0}
+.sales-desk .sp-item strong{color:var(--forest);font-variant-numeric:tabular-nums}
+.sales-desk .sp-item summary{margin:6px 0 0;cursor:pointer;font-size:13px}
+.sales-desk .sp-edit,.sales-desk .sp-log{margin-top:8px;padding:10px 12px;background:var(--soft);border-radius:10px}
+.sales-desk .sp-log{font-size:13px}
+@media(max-width:540px){.sales-desk .sp-search input{font-size:16px}.sales-desk .sp-item .sp-line{gap:8px}}
+.sales-desk .sp-gateway,.sales-desk .sp-sync{padding:10px 12px;border:1px solid var(--line);border-radius:10px;font-size:13px;line-height:1.65}
+.sales-desk .sp-sync{margin-top:8px;display:grid;grid-template-columns:minmax(0,1fr);gap:6px}
+.sales-desk .sp-sync .row:empty{display:none}
+.sales-desk .sp-sync .sub{margin:0}
+.sales-desk .sp-sync.sp-armed{border-color:var(--pine);background:var(--soft)}
+.sales-desk .sp-warning{color:#8b420b}
+.sales-desk .sp-switch{display:inline-flex;align-items:center;gap:8px;min-height:40px;color:var(--ink);font-weight:600}
+.sales-desk .sp-switch span{width:44px;height:24px;padding:3px;border-radius:14px;background:#778682}
+.sales-desk .sp-switch span:before{content:'';display:block;width:18px;height:18px;border-radius:50%;background:white;box-shadow:0 1px 3px #19342f55}
+.sales-desk .sp-switch[aria-checked=true] span{background:var(--pine)}
+.sales-desk .sp-switch[aria-checked=true] span:before{margin-left:auto}
+.sales-desk .sp-confirm{max-width:390px;width:100%;margin:0 auto;display:grid;gap:8px}
+.sales-desk .sp-track{position:relative;height:48px;background:white;border-radius:24px;box-shadow:inset 0 0 0 1px #cadece;line-height:48px;text-align:center;padding-left:36px;color:var(--pine);user-select:none}
+.sales-desk .sp-track span{position:absolute;left:0;top:0;width:48px;height:48px;font-size:24px;font-weight:700;border-radius:50%;touch-action:none;cursor:grab;background:var(--pine);color:white}
+.sales-desk .sp-track span:active{cursor:grabbing}
+@media(max-width:540px){.sales-desk .sp-sync .btn,.sales-desk .sp-switch{min-height:44px}.sales-desk .sp-sync .btn{white-space:normal}}
+.sales-desk .sp-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+
+.sales-desk .sp-reference{font-size:13px;color:var(--forest);padding:8px 11px;border-radius:8px;background:var(--soft)}
+.sales-desk .sp-comparison{margin-top:8px;display:grid;grid-template-columns:1fr 1fr minmax(0,1.4fr);align-items:center;gap:8px 16px;background:#f5f8f7;border-radius:9px;padding:8px 12px;font-variant-numeric:tabular-nums}
+.sales-desk .sp-comparison small{display:block}
+.sales-desk .sp-comparison span{font-size:13px;text-align:right}
+@media(max-width:540px){.sales-desk .sp-comparison{grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 8px}.sales-desk .sp-comparison span{grid-column:1/-1;text-align:left}}

@@ -1,0 +1,10 @@
+.ea-collection form{display:grid;gap:8px;align-items:end;grid-template-columns:minmax(0,1.5fr) minmax(140px,1fr) auto}
+.ea-collection form input,.ea-collection form select,.ea-collection form label{min-width:0;width:100%}
+.ea-collection ul{padding:0;list-style:none;margin:0}
+.ea-collection li{border-top:1px solid var(--line);padding:10px 0;font-size:13px}
+.ea-collection li small{display:block;margin-top:4px;line-height:1.6}
+.ea-collection li strong{font-variant-numeric:tabular-nums}
+@media(max-width:550px){
+  .ea-collection form{grid-template-columns:minmax(0,1fr) auto}
+  .ea-collection form label:first-child{grid-column:1/-1}
+}
