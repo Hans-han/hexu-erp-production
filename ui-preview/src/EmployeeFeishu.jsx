@@ -208,9 +208,9 @@ function ReportDelivery({refresh}){
   if(!validSchedule(data))
     return <p>千川日报、周报和月报的定时推送暂不可用。<Button kind="link" onClick={reload}>重新检查</Button></p>
   const current=draft||data
-  const changed=reportOptions.some(([key])=>current[key]!==data[key])||current.daily_time!==data.daily_time
+  const changed=current.low_balance!==data.low_balance||reportOptions.some(([key])=>current[key]!==data[key])||current.daily_time!==data.daily_time
   const update=patch=>{setDraft({...current,...patch});verify(null)}
-  const subscribed=reportOptions.some(([key])=>current[key])
+  const subscribed=current.low_balance||reportOptions.some(([key])=>current[key])
   const receipts=data.receipts||(data.day&&data.daily_status?[{kind:'day',...data.daily_status}]:[])
   const action=changed&&!subscribed?'确认取消全部订阅':'确认保存个人订阅'
   async function save(){
@@ -243,7 +243,15 @@ function ReportDelivery({refresh}){
     <div className="ea-extra">{reportOptions.slice(1).map(([key,label])=>
       <label key={key}><input type="checkbox" checked={current[key]}
         onChange={e=>update({[key]:e.target.checked})}/>{label}</label>)}</div>
-    {changed&&<p className="ea-status" role="status">{current.day?'保存后将从每天 '+(current.daily_time||'09:30')+' 开始检查昨日消耗。':data.day?'保存后将停发日报。':'日报保持关闭。'}</p>}
+    {data.low_balance!==undefined&&(data.low_balance_available===true||data.low_balance)&&<>
+      <label className="ea-daily"><input type="checkbox" checked={current.low_balance}
+        onChange={e=>update({low_balance:e.target.checked})}/>接收千川低余额预警</label>
+      {data.low_balance_available===true?
+        <p>每天 09:30 至 23:45 每 15 分钟检查一次。单户余额低于近 7 个完整自然日日均消耗的两倍时，私聊提醒本人，每户每天最多一次。跳过余额过期、数据不全或归属待核的账户。</p>:
+        <p className="ea-alert">当前无广告明细权限，预警暂停。可取消勾选后保存退订。</p>}
+    </>}
+    {changed&&<p className="ea-status" role="status">{current.day?'保存后将从每天 '+(current.daily_time||'09:30')+' 开始检查昨日消耗。':data.day?'保存后将停发日报。':'日报保持关闭。'}
+      {current.low_balance!==data.low_balance&&(current.low_balance?'保存后将启用低余额预警。':'保存后将停发低余额预警。')}</p>}
     <div className="row">
       <Button kind="primary" disabled={!changed} onClick={save}>{busy?'保存中…':action}</Button>
       {changed?<Button onClick={()=>setDraft(null)}>撤销修改</Button>:<Button kind="link" onClick={reload}>刷新状态</Button>}

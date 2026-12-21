@@ -73,3 +73,18 @@ test('仅为当前站点呈现飞书扫码图，页面不显示绑定链接或�
   assert.match(confirmation,/确认绑定/)
   assert.doesNotMatch(confirmation,/private-value/)
 })
+
+test('低余额预警需单独确认，旧服务与仅汇总权限不展示开关',()=>{
+  const ready={...sample,low_balance:false,low_balance_available:true}
+  const selected={...ready,low_balance:true}
+  assert.doesNotMatch(render(personal,sample),/接收千川低余额预警/)
+  assert.doesNotMatch(render(personal,{...ready,low_balance_available:false}),/接收千川低余额预警/)
+  assert.match(render(personal,ready),/接收千川低余额预警/)
+  assert.match(render(personal,ready),/每户每天最多一次/)
+  assert.match(render(personal,{...selected,low_balance_available:false}),/预警暂停/)
+  assert.equal(saveSchedule(selected).low_balance,true)
+  assert.equal(saveSchedule(ready).low_balance,false)
+  assert.equal(validSchedule({...ready,low_balance:1}),false)
+  assert.equal(sameSchedule(ready,selected),false)
+  assert.equal(sameSchedule(sample,ready),false)
+})

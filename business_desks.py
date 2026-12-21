@@ -18,10 +18,12 @@ def init(db):
     import collection_desk
     import ad_monitor
     import period_delivery
+    import order_notes
+    import platform_fees
     if os.getenv('ERP_LOCAL_CONTEXT') in ('sample','reports'):
         import wechat_intake
         wechat_intake.init(db)
-    for mod in (sales_desk, collection_desk, ad_monitor, period_delivery):
+    for mod in (sales_desk, collection_desk, ad_monitor, period_delivery, order_notes, platform_fees):
         with db:
             mod.init(db)
 
@@ -67,6 +69,14 @@ def run(db, who, path, method, data, env):
     else:
         import period_delivery as desk
     try:
+        if path == SALES and ((method == 'GET' and data.get('view') == 'order_notes')
+                              or (method == 'POST' and action == 'order_note')):
+            import order_notes
+            return order_notes.handle(db, dict(who), method, data)
+        if path == SALES and ((method == 'GET' and data.get('view') == 'platform_fees')
+                              or (method == 'POST' and action == 'platform_fees')):
+            import platform_fees
+            return platform_fees.handle(db, dict(who), method, data)
         if path == SALES and method == 'POST' and action in ('names_match','names_ai'):
             import invoice_name_ai
             return invoice_name_ai.handle(db, who, data, env)

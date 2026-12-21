@@ -69,6 +69,13 @@ class TestClient:
 def ui_session():
     client=TestClient()
     client.login()
+    # Stage one reviewed line in this disposable fixture for the pool preflight.
+    path = '/api/sales-desk'
+    pool = client.call(path+'?view=invoice_pool&start=2000-01-01&end=2099-12-31&status=pending')
+    row = next(x['source'] for x in pool['rows'] if x['source']['order_no']=='SIM-0003')
+    client.call(path, dict(action='invoice_batch', version=pool['version'], entries=[
+        dict(line_id=row['line_id'], title_id=1, in_no='SIM-IN-003',
+             incoming=row['goods_name'], in_qty=3, in_amount=4800)]))
     for req in sys.stdin:
         print(json.dumps(client.request(**json.loads(req))),file=sys.__stdout__,flush=True)
 

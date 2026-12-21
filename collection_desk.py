@@ -674,6 +674,8 @@ def handle(db, who, method, data):
         return assistant_collection.read(db, who, data, access, _queue)
     dual = bool(db.execute('SELECT dual FROM fin_control WHERE id=1').fetchone()[0])
     if method == 'GET':
+        if data.get('view') == 'candidates':
+            return dict(sales_receivables.candidates(db, data, who, access), dual=dual)
         value = (_splits(db,who,data,access) if data.get('view') == 'split'
                  else _queue(db,data,who,access))
         return dict(value, access=access, dual=dual)

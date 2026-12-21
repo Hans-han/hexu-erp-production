@@ -26,6 +26,21 @@ def _receipts(db, item):
                          FROM cd_proofs WHERE item IN (?,?)""", (item,item,'refund:'+item)).fetchone()[0]
 
 
+def _cash_totals(db):
+    """Read both directions once even on a large worklist."""
+    paid = dict(db.execute("SELECT item,SUM(amount) FROM cd_proofs WHERE item LIKE 'S%' GROUP BY item"))
+    returned = dict(db.execute("SELECT substr(item,8),SUM(amount) FROM cd_proofs WHERE item GLOB 'refund:S*' GROUP BY item"))
+    return paid, returned
+
+
+def received_preview(db, item):
+    # Standalone sales workspaces may not have the collections module installed.
+    # Limit this fallback to the initial form, never to a payment or posting check.
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cd_proofs'").fetchone():
+        return 0
+    return _receipts(db, item)
+
+
 def return_history(db, item):
     return trade.rows(db, """SELECT p.ref,r.original,p.paid_on,p.amount,p.evidence,p.actor
                               FROM cd_proofs p JOIN cd_returns r ON r.ref=p.ref
@@ -128,6 +143,88 @@ def _external_keys(rows):
             for r in rows.values() if r['origin']!='销售对账'}
 
 
+def candidates(db, data, who, access):
+    """An unposted worklist. No admission, collection action or balance is implied."""
+    import collection_desk
+    import sales_desk
+    import staff_modules
+    from business_desks import SALES
+
+    modules = staff_modules.selection(db, who)
+    if (not access['finance'] or not access['source'] or
+            modules is not None and not {'finance', 'sales', 'collection'}.issubset(modules)):
+        raise PermissionError
+    offset = trade.integer(data.get('offset', 0), '起始位置', 0, 1_000_000)
+    query = norm(sales_desk._text(data, 'q', '关键词', False))
+    client = sales_desk._text(data, 'client', '客户', False)
+    brand = sales_desk._text(data, 'brand', '品牌', False)
+
+    # Keep external duplicates and fully written-off bills in the exclusion set.
+    # Native receipts are keyed by order, not sales SKU. Do not apportion them.
+    external = set()
+    _, info = collection_desk._source(access, external)
+    result = dict(rows=[], total=0, offset=offset, source=info, warning='')
+    if info['state'] in ('error', 'stale'):
+        return dict(result, warning='吉客云财务同步异常或已过期，请同步后再核对。')
+    external.update(norm(r[0]) for r in db.execute(
+        'SELECT order_no FROM tr_lines WHERE ar_cents!=0 OR received_cents!=0'))
+    external.update(norm(r[0]) for r in db.execute('SELECT bill FROM cd_verified'))
+    excluded = {row[0] for row in db.execute("SELECT substr(item,2) FROM cd_events WHERE kind='sales_ar'")}
+    excluded.update(row[0] for row in db.execute("SELECT line_id FROM sd_adjustments WHERE state='pending'"))
+    excluded.update(row[0] for row in db.execute("SELECT line_id FROM sd_return_evidence WHERE state='pending'"))
+    collected, returned = _cash_totals(db)
+    for r in db.execute("SELECT payload FROM fin_requests WHERE state='pending' AND path=?", (SALES,)):
+        excluded.add(json.loads(r[0]).get('line_id'))
+
+    lines = []
+    today = trade.today().isoformat()
+    for key, payload in db.execute(f"""
+            SELECT line_id,payload FROM ({sales_adjustments.effective_sql()})
+            WHERE day>(SELECT closed_through FROM fin_control WHERE id=1) AND day<=?
+            ORDER BY day,line_id""", (today,)):
+        if key in excluded:
+            continue
+        line = json.loads(payload)
+        src, price = line['source'], line.get('price_check') or {}
+        if (src['line_id'] != key or src['status'] != '9090' or src.get('gift') or
+                not src['order_no'] or norm(src['order_no']) in external or line.get('receivable') or
+                not line.get('sale') or not line.get('supply') or
+                price.get('issues') and not price.get('confirmed') or
+                client and client != line['client'] or brand and brand != line['brand']):
+            continue
+        if query and not any(query in norm(v or '') for v in (
+                src['order_no'], src.get('goods_name'), line['sku'], line['client'], line['brand'])):
+            continue
+        totals = sales_desk._totals(line)
+        if totals['net'] <= 0 or totals['pending'] or sales_desk._invoice_qty(line, totals) <= 0 or (
+                line.get('invoice') and sales_desk._invoice_flags(line, totals)):
+            continue
+        item = _item(line)
+        paid = collected.get(item, 0) - returned.get(item, 0)
+        if paid < 0 or paid >= totals['net']:
+            continue
+        # Retain only the fields needed for one consistent snapshot check and display.
+        lines.append(dict(source=src, observed_at=line['observed_at'], client=line['client'],
+                          brand=line['brand'], sku=line['sku'], net=totals['net'],
+                          refund=totals['refund'], received=paid or None))
+
+    states, _, window = sales_desk._statuses(db, lines, {'finance': True})
+    if lines and (not window or window['stale']):
+        return dict(result, warning='销售快照缺失、异常或已过期，请同步后再核对。')
+    for row in lines:
+        src = row.pop('source')
+        state = states[src['line_id']]
+        if state['closed'] or state['hold']:
+            continue
+        if offset <= result['total'] < offset + 25:
+            row.pop('observed_at')
+            row.update(line_id=src['line_id'], order_no=src['order_no'], goods_name=src.get('goods_name'),
+                       ordered_on=src['ordered_at'][:10], status='已部分核销，余款待核' if row['received'] else '回款待核')
+            result['rows'].append(row)
+        result['total'] += 1
+    return result
+
+
 def admit(db, line, totals, data, who, today, *, adjusted=False):
     import collection_desk
     import sales_desk
@@ -144,6 +241,9 @@ def admit(db, line, totals, data, who, today, *, adjusted=False):
     old = line.get('receivable')
     if old and old['net']==totals['net']:
         raise ValueError('该商品行已入应收池，不能重复登记')
+    if not old and db.execute("SELECT 1 FROM sd_return_evidence WHERE line_id=? AND state='pending'",
+                              (source['line_id'],)).fetchone():
+        raise ValueError('退货回库凭据尚在审核，请先完成复核')
     bill = sales_desk._text(data,'bill','应收明细号',size=80)
     company = sales_desk._text(data,'company','我方收款主体')
     issued = trade.date_value(data.get('issued'),'起算日')
@@ -154,6 +254,9 @@ def admit(db, line, totals, data, who, today, *, adjusted=False):
     paid = _receipts(db,item)
     if sales_desk._num(data,'received','已核销金额')!=paid:
         raise ValueError('收款已更新，请重新核对余额')
+    if not old and paid and db.execute("SELECT 1 FROM cd_proofs WHERE item=? AND payee!=?",
+                                       (item, company)).fetchone():
+        raise ValueError('收款主体与已有核销凭据不一致')
     if old and (bill,company,issued)!=(old['bill'],old['company'],old['issued']):
         raise ValueError('复核不能改变原应收编号、收款主体和起算日')
     amount = sales_desk._num(data,'amount','确认未收',0 if old else 1)
@@ -194,8 +297,7 @@ def add_rows(db, rows, access, bill_keys):
     if not lines:
         return
     states,_,_=sales_desk._statuses(db,lines,{'finance': True})
-    paid = dict(db.execute("SELECT item,SUM(amount) FROM cd_proofs WHERE item LIKE 'S%' GROUP BY item"))
-    returned = dict(db.execute("SELECT substr(item,8),SUM(amount) FROM cd_proofs WHERE item GLOB 'refund:S*' GROUP BY item"))
+    paid, returned = _cash_totals(db)
     waiting = {r[0] for r in db.execute("SELECT line_id FROM sd_adjustments WHERE state='pending'")}
     others = _external_keys(rows) | bill_keys
     claimed = {norm(name) for line in lines for name in (line['receivable']['bill'],line['source']['order_no'])}

@@ -7,16 +7,18 @@ const keys=['day','week','month']
 export function validSchedule(data){
   return data?.enabled===true&&!!data.binding&&Number.isSafeInteger(data.revision)&&data.revision>=0&&
     keys.every(k=>typeof data[k]==='boolean')&&
+    (data.low_balance===undefined||typeof data.low_balance==='boolean')&&
     (data.daily_time===undefined||dailyTimes.includes(data.daily_time))
 }
 export function sameSchedule(data,expected){
   return validSchedule(data)&&data.binding===expected.binding&&data.revision===expected.revision&&
-    keys.every(k=>data[k]===expected[k])&&data.daily_time===expected.daily_time
+    data.low_balance===expected.low_balance&&keys.every(k=>data[k]===expected[k])&&data.daily_time===expected.daily_time
 }
 export function saveSchedule(current){
   if(!validSchedule(current))throw Error('订阅状态异常，请重新核对。')
-  const {day,week,month,binding,revision,daily_time}=current
-  return {day,week,month,binding,revision,confirm:true,...(daily_time===undefined?{}:{daily_time})}
+  const {day,week,month,binding,revision,daily_time,low_balance}=current
+  return {day,week,month,binding,revision,confirm:true,...(low_balance===undefined?{}:{low_balance}),
+    ...(daily_time===undefined?{}:{daily_time})}
 }
 export function setupReason(info,canSubscribe){
   if(!info?.eligible)return '请用本人独立的 ERP 员工账号登录。共享账号不能绑定个人飞书。'

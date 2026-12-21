@@ -7,12 +7,26 @@ import invoice_totals
 import jobs
 
 
+INCOMING_COLUMNS = ('进项件数', '实际收货件数', '收货凭证号', '进项行金额（元）', '行金额差额（元）',
+                    '差异票面总额（元）', '整票金额差异说明', '差异核对人', '差异核对日期')
+
+
+def _incoming_details(inv, supply):
+    face = inv.get('in_face') or {}
+    approval = face or (inv if inv.get('in_diff_confirmed') else {})
+    amount = inv.get('in_amount')
+    return (inv.get('in_qty'), inv.get('receipt_qty'), inv.get('receipt_ref'), _yuan(amount),
+            _yuan(amount - supply) if amount is not None and supply is not None else None,
+            _yuan(face.get('amount')), face.get('reason'), approval.get('actor'), approval.get('day'))
+
+
 HEADERS = (
     '客户', '购买方抬头', '购买方税号', '票种', '申请开票品名', '数量', '申请金额（元）',
     '核对 SKU', '品牌', '订单号', '下单日期', '商品行 ID', '申请日期', '申请人',
     '开票备注', '进项票号', '进项整票状态', '进项数量差异说明',
     '财务填写·销项票号', '财务填写·开票日期', '财务填写·交接流水',
     '上游供应商','进项发票品名','吉客云库存品名','销售台账品名','下游开票品名','原单品名','库存 SKU','库存规格','品名复核人','复核日期','核对依据',
+    '供货额（元）', *INCOMING_COLUMNS,
 )
 
 
@@ -99,6 +113,7 @@ def build(db, data, rights):
         mapping = inv.get('name_map') or {}
         product = mapping.get('product') or {}
         applicant = inv.get('request') or inv
+        supply = desk._totals(line)['supply_total']
         rows.append((line['client'], title['title'], title['tax'] or '', inv['kind'], inv['name'],
                      inv['out_qty'], inv['amount']/100, str(line['sku']), line['brand'],
                      str(source['order_no']), source['ordered_at'][:10], source['line_id'],
@@ -107,7 +122,8 @@ def build(db, data, rights):
                      mapping.get('supplier',''), inv['incoming'], product.get('name',''),
                      mapping.get('ledger',source['goods_name']), inv['name'], source['goods_name'],
                      product.get('sku',''),product.get('spec',''),mapping.get('actor',''),
-                     mapping.get('day',''),mapping.get('reason','')))
+                     mapping.get('day',''),mapping.get('reason',''), _yuan(supply),
+                     *_incoming_details(inv, supply)))
     rows.sort(key=lambda row: (row[:4], row[9], row[11]))
     # jobs.xlsx stores all IDs as inline strings, preserving leading zeros.
     content = base64.b64encode(jobs.xlsx(HEADERS, rows)).decode('ascii') if rows else ''
@@ -127,7 +143,7 @@ STATEMENT_HEADERS = (
     '未收金额', '超收金额', '应收复核原因', '票种', '开票核对状态', '进项票号', '进项整票状态',
     '销项票号', '销项整票状态', '销项实开金额', '冲减后销项净额', '上游供应商', '进项票品名',
     '吉客云库存品名', '内部台账品名', '下游销项品名', '库存规格', '映射审核人', '关联团次', '归团状态',
-    '原单核对方式', '手工复核日期', '下单月状态', '跨期调整说明', '备注',
+    '原单核对方式', '手工复核日期', '下单月状态', '跨期调整说明', '备注', '进项数量差异说明', *INCOMING_COLUMNS,
 )
 
 
@@ -176,7 +192,7 @@ def _statement_row(line, groups):
         match.get('code'), match.get('status'), '历史原单凭据复核' if line['reviewed_today'] else '吉客云同步核对',
         (line.get('last_check') or {}).get('day') if line['reviewed_today'] else '',
         '已关账' if line['closed'] else '未关账', '按原月金额列示，另核跨期调整' if line.get('has_adjustment') else '',
-        line.get('note'),
+        line.get('note'), inv.get('in_diff_reason'), *_incoming_details(inv, line['supply_total']),
     )
 
 

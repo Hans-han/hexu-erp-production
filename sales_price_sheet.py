@@ -147,6 +147,11 @@ def _preview(db,entries):
                 reasons.append('已确认归属对应原单发生变化')
         if issue:
             reasons.append(issue)
+        import sales_pricing
+        contract, problems = sales_pricing.contract_check(db,client,sku,row['ordered_at'][:10],item['supply'],item['sale'])
+        record['contract'] = contract
+        if not saved:
+            reasons.extend(problems)
         rule=desk._match(db,client,sku,row['ordered_at'][:10])
         if rule and any(rule[k]!=item[k] for k in ('supply','sale')):
             reasons.append('与适用客户价目不符')

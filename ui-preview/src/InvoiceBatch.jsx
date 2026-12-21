@@ -20,10 +20,68 @@ function cents(raw){
  return value<=1e13?value:null
 }
 
-export function checkRow(row,draft,titles){
+const numberOf=d=>d.in_no.trim().toUpperCase()
+
+export function groupFaces(rows,marks){
+ const groups=new Map()
+ for(const row of rows){
+   const draft=marks[id(row)],number=numberOf(draft)
+   if(!number)continue
+   if(!groups.has(number))groups.set(number,{number,ids:[],supply:0,amount:0,missing:false,diff:false,
+      face:draft.in_face_amount||'',reason:draft.in_face_reason||'',suppliers:new Set()})
+   const group=groups.get(number),amount=cents(draft.in_amount)
+   group.ids.push(id(row))
+   if(row.name_map?.supplier)group.suppliers.add(row.name_map.supplier)
+   group.supply+=row.supply_total
+   if(amount===null)group.missing=true
+   else{
+     group.amount+=amount
+     if(amount!==row.supply_total)group.diff=true
+   }
+ }
+ for(const g of groups.values()){
+   if(!g.diff)continue
+   g.balanced=g.ids.length>1&&!g.missing&&g.suppliers.size<=1&&g.amount===g.supply&&g.amount>0
+   g.ready=g.balanced&&cents(g.face)===g.amount&&!!g.reason.trim()&&g.reason.length<=200
+   g.confirmed=g.ready&&g.ids.every(k=>marks[k].in_face_confirmed===true&&
+      marks[k].in_face_amount===g.face&&marks[k].in_face_reason===g.reason)
+ }
+ return groups
+}
+
+export const clearFaceChecks=marks=>Object.fromEntries(Object.entries(marks).map(([k,d])=>
+ [k,d.in_face_confirmed?{...d,in_face_confirmed:false}:d]))
+
+export function IncomingGroups({groups,marks,update}){
+ return Array.from(groups.values()).filter(g=>g.diff).map(g=>{
+   const change=patch=>{
+     const next={...marks}
+     for(const k of g.ids)next[k]={...marks[k],in_face_amount:g.face,in_face_reason:g.reason,in_face_confirmed:false,...patch}
+     update(next,true)
+   }
+   return <article key={g.number}>
+    <strong>进项整票核对 · {g.number} · {g.ids.length} 行</strong>
+    <p>供货合计 {money(g.supply)} · 进项合计 {g.missing?'待补齐':money(g.amount)}
+      {!g.missing&&' · 差额 '+money(g.amount-g.supply)}</p>
+    {!g.balanced&&<p className="sd-error">{g.suppliers.size>1?'不能跨供应商抵差。':'请一次选全同一张票的明细，进项合计须等于供货合计。'}</p>}
+    <div className="ib-fields">
+      <label>票面总额（元）<input autoComplete="off" inputMode="decimal" maxLength={15} value={g.face} onChange={e=>change({in_face_amount:e.target.value})}/></label>
+      <label>行金额差异说明<input maxLength={200} value={g.reason} onChange={e=>change({in_face_reason:e.target.value})}/></label>
+    </div>
+    {g.face&&cents(g.face)!==g.amount&&<small className="sd-error">票面总额与进项明细合计不一致</small>}
+    <label className="ib-check"><input type="checkbox" checked={g.confirmed} disabled={!g.ready}
+     onChange={e=>change({in_face_confirmed:e.target.checked})}/>已核实同一供应商、完整明细和整票总额，确认保留行金额差异</label>
+   </article>
+ })
+}
+
+export function checkRow(row,draft,titles,group){
  const t=titles.find(t=>t.id===Number(draft.title_id)&&t.client===row.client)
  const amount=cents(draft.in_amount)
- const diff=quantity(draft.in_qty)&&Number(draft.in_qty)!==row.source.qty
+ const receipt=!!(draft.receipt_qty||draft.receipt_ref)
+ const receiptOK=/^\d{1,9}$/.test(draft.receipt_qty)&&!!draft.receipt_ref?.trim()
+ const diff=quantity(draft.in_qty)&&(Number(draft.in_qty)!==row.source.qty||
+   (receiptOK&&Number(draft.in_qty)!==Number(draft.receipt_qty)))
  const errors=[]
  if(!eligible(row))errors.push('本行已不可申请')
  if(!t?.title)errors.push('请选择客户抬头')
@@ -31,10 +89,14 @@ export function checkRow(row,draft,titles){
  if(!/^[A-Za-z0-9][A-Za-z0-9_/-]{0,63}$/.test(draft.in_no.trim()))errors.push('请核实进项票号')
  if(draft.incoming.trim()!==(row.name_map?.incoming||row.source.goods_name))errors.push(row.name_map?'进项品名须与映射一致':'进项品名须与台账一致')
  if(!quantity(draft.in_qty))errors.push('请填正整数件数')
- if(amount===null||amount!==row.supply_total)errors.push('进项行金额须与供货额一致')
+ if(receipt&&!receiptOK)errors.push('请成对填写实际收货件数和凭证')
+ if(amount===null||(!group?.diff&&amount!==row.supply_total))errors.push('进项行金额须与供货额一致')
+ if(group?.diff&&!group.confirmed)errors.push('请完成下方整票核对')
  if(diff&&(!draft.in_diff_confirmed||!draft.in_diff_reason.trim()))errors.push('请复核并说明数量差异')
  const entry=errors.length?null:{line_id:id(row),title_id:t.id,in_no:draft.in_no.trim(),
     incoming:draft.incoming.trim(),in_qty:Number(draft.in_qty),in_amount:amount,
+    ...(receipt?{receipt_qty:Number(draft.receipt_qty),receipt_ref:draft.receipt_ref.trim()}:{}),
+    ...(group?.diff?{in_face_amount:group.amount,in_face_confirmed:true,in_face_reason:group.reason.trim()}:{}),
     in_diff_reason:diff?draft.in_diff_reason.trim():'',in_diff_confirmed:diff,note:draft.note.trim()}
  return {entry,errors,diff}
 }
@@ -42,8 +104,9 @@ export function checkRow(row,draft,titles){
 export function collectBatch(rows,marks,titles,confirmed){
  if(!confirmed||!rows.length||rows.length>maxRows||new Set(rows.map(id)).size!==rows.length)
    throw Error('请核对并确认 1 至 50 行开票申请')
+ const groups=groupFaces(rows,marks)
  const entries=rows.map(r=>{
-   const result=checkRow(r,marks[id(r)],titles)
+   const result=checkRow(r,marks[id(r)],titles,groups.get(numberOf(marks[id(r)])))
    if(!result.entry)throw Error(r.source.order_no+' · '+result.errors.join('、'))
    return result.entry
  })
@@ -68,7 +131,7 @@ export function pasteRows(text,selected,marks){
    changed.add(key)
    next[key]={...marks[key],in_no,incoming,in_qty,in_amount,in_diff_confirmed:false,in_diff_reason:''}
  })
- return next
+ return clearFaceChecks(next)
 }
 
 function Titles({titles,value,onChange}){
@@ -87,7 +150,7 @@ function Application({data,save,busy}){
  const choices=sameClient?titles.filter(t=>t.client===selected[0].client):[]
  const matches=rows.filter(r=>[r.source.order_no,r.sku,r.source.goods_name,r.client,r.brand]
    .some(s=>s?.toLowerCase().includes(q.trim().toLowerCase())))
- const update=next=>{setMarks(next);confirm(false);fail('')}
+ const update=(next,review=false)=>{setMarks(review?next:clearFaceChecks(next));confirm(false);fail('')}
  const toggle=r=>{
    const key=id(r),next={...marks}
    if(next[key])delete next[key]
@@ -98,7 +161,8 @@ function Application({data,save,busy}){
    const key=Object.keys(patch)[0]
    update(Object.fromEntries(Object.entries(marks).map(([k,d])=>[k,d[key]?d:{...d,...patch}])))
  }
- const checks=selected.map(row=>checkRow(row,marks[id(row)],titles))
+ const groups=groupFaces(selected,marks)
+ const checks=selected.map(row=>checkRow(row,marks[id(row)],titles,groups.get(numberOf(marks[id(row)]))))
  const incomplete=checks.filter(c=>!c.entry).length
  const total=k=>selected.reduce((sum,r)=>sum+r[k],0)
  const applyPaste=()=>{
@@ -140,8 +204,8 @@ function Application({data,save,busy}){
         const key=id(r),d=marks[key],check=checks[i],options=titles.filter(t=>t.client===r.client)
         const change=patch=>update({...marks,[key]:{...d,...patch}})
         const field=(name,label,size,mode='text')=><label>{label}
-         <input maxLength={size} autoComplete="off" inputMode={mode} value={d[name]} onChange={e=>change({[name]:e.target.value,
-           ...(['in_no','incoming','in_qty','in_amount'].includes(name)?{in_diff_confirmed:false}:{})})}/></label>
+         <input maxLength={size} autoComplete="off" inputMode={mode} value={d[name]??''} onChange={e=>change({[name]:e.target.value,
+           ...(['in_no','incoming','in_qty','in_amount','receipt_qty','receipt_ref','in_diff_reason'].includes(name)?{in_diff_confirmed:false}:{})})}/></label>
         return <article key={key}>
          <div className="between"><strong>{i+1} · {r.client} · {r.source.order_no} · {r.sku}</strong><Button kind="link" onClick={()=>toggle(r)}>移出申请</Button></div>
          <NameSummary mapping={r.name_map}/><p>{r.source.goods_name} · 原单 {r.source.qty} 件 · 供货 {money(r.supply_total)} · {r.invoice_kind}申请 {r.invoice_qty} 件 {money(r.net)}</p>
@@ -149,6 +213,7 @@ function Application({data,save,busy}){
           <label>客户抬头<Titles titles={options} value={d.title_id} onChange={title_id=>change({title_id})}/></label>
           {field('in_no','进项票号',64)}{field('incoming','进项品名',120)}
           {field('in_qty','进项件数',9,'numeric')}{field('in_amount','进项行金额（元）',15,'decimal')}{field('note','备注（选填）',200)}
+          {field('receipt_qty','实际收货件数（选填）',9,'numeric')}{field('receipt_ref','收货凭证号（有实收时必填）',120)}
          </div>
          {!options.length&&<p className="sd-error">请在该客户的商品行先登记发票抬头。</p>}
          {check.diff&&<>
@@ -159,6 +224,7 @@ function Application({data,save,busy}){
          <small>{check.errors.join(' · ')||'本行核对通过'}</small>
         </article>
       })}
+      <IncomingGroups {...{groups,marks,update}}/>
       {!!text.trim()&&<p role="alert">仍有未应用的粘贴内容，请先填入或清空。</p>}
       <label className="ib-check"><input type="checkbox" disabled={!!incomplete||!!text.trim()} checked={confirmed} onChange={e=>confirm(e.target.checked)}/>
        已逐行核实进项、票种及抬头，确认提交 {selected.length} 行，共 {money(total('net'))}。本操作仅提交内部申请。</label>

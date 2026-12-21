@@ -81,3 +81,14 @@ test('销售对账单按凭证列示净收、超收和负责人，待复核的�
  const empty=row(statementRows([line],false,()=>''))
  assert.deepEqual([empty.应收状态,empty.已收金额,empty.未收金额],['未核定','',''])
 })
+
+test('CSV 区分原单、实收、票面，记录整票差异的原因和确认人',()=>{
+ const invoice={...request,in_amount:3900,receipt_qty:0,receipt_ref:'0001',
+   in_face:{amount:8100,actor:'财务甲',reason:'组合拆分',day:'2026-12-01'}}
+ for(const invoices of [true,false]){
+   const r=row(statementRows([{...line,invoice}],invoices,()=>''))
+   assert.deepEqual([r.实际收货件数,r.上游开票数量,r.收货凭证号,r.进项行金额差额],[0,5,'0001','-1.00'])
+   assert.deepEqual([r['差异票面总额（整票勿累加）'],r.整票金额差异说明,r.差异核对人,r.差异核对日期],
+     ['81.00','组合拆分','财务甲','2026-12-01'])
+ }
+})

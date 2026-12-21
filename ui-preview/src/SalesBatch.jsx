@@ -4,6 +4,7 @@ import {api, post} from './liveApi.js'
 import {statuses} from '../../static/order-reader.js'
 import {assignmentCsv,needsAssignment,proposals,assignmentConflict} from './salesAssignments.js'
 import SalesPriceSheet from './SalesPriceSheet.jsx'
+import {pricingPreview} from './SalesPricingRules.jsx'
 import './salesBatch.css'
 
 const endpoint='/api/sales-desk'
@@ -13,22 +14,27 @@ const cents=raw=>{
   return Number(yuan)*100+Number(fraction.padEnd(2,'0'))
 }
 
-function resolve(row,form,plans){
+function resolve(row,form,data){
+  const plans=data.plans
   const client=row.client||form.client.trim()
   const platform=row.platform||form.platform.trim()
   const brand=row.brand||form.brand.trim()
   const day=row.ordered_at.slice(0,10)
-  const rule=plans.find(p=>p.client===client&&p.sku===row.sku&&(!p.starts||p.starts<=day&&day<=p.ends))
+  const preview=pricingPreview(data,row,{client,brand,platform,sku:row.sku,business_type:form.business_type})
+  const rule=plans.find(p=>p.client===client&&p.sku===row.sku&&(!p.starts||p.starts<=day&&day<=p.ends))||preview.contract
   const supply=rule?rule.supply:cents(form.supply)
   const sale=rule?rule.sale:cents(form.sale)
   const issue=!client||!brand||!platform?'待补归属':supply===null||sale===null?'缺价目':
-    Math.max(supply,sale)*row.qty>1e13?'金额超限':''
-  return {row,day,rule,issue,body:{line_id:row.line_id,signature:row.signature,client,brand,platform,supply,sale}}
+    Math.max(supply,sale)*row.qty>1e13?'金额超限':
+    preview.conflict?'内部成本规则冲突':preview.missing?'缺有效合同':
+    preview.contract&&(preview.contract.supply!==supply||preview.contract.sale!==sale)?'价目与合同冲突':''
+  const variance=sale!==null&&supply!==null&&(row.sale_cents!==sale*row.qty||!sale||!supply)
+  return {row,day,rule,issue,preview,variance,body:{line_id:row.line_id,signature:row.signature,client,brand,platform,supply,sale}}
 }
 
 export default function SalesBatch({data,edit,filters,search,choose,retry,pricing,report}){
   const [q,setQ]=useState(filters.q)
-  const [form,setForm]=useState({client:'',brand:'',platform:'',supply:'',sale:'',note:''})
+  const [form,setForm]=useState({client:'',brand:'',platform:'',business_type:'',supply:'',sale:'',note:''})
   const [picked,pick]=useState([])
   const [confirm,check]=useState(false),[error,fail]=useState(''),[busy,wait]=useState(false)
   const [saved,receipt]=useState(false)
@@ -39,7 +45,7 @@ export default function SalesBatch({data,edit,filters,search,choose,retry,pricin
   const {snapshot:s,plans,platforms}=data
   if(!edit)return <p>当前账号为只读状态，请联系财务核价。</p>
   if(!['ready','stale'].includes(s.state))return <p role="alert">销售快照暂不可用。<Button onClick={retry}>重试</Button></p>
-  const rows=s.rows.map(row=>resolve(row,{...form,...matched.get(row.line_id)},plans))
+  const rows=s.rows.map(row=>resolve(row,{...form,...matched.get(row.line_id)},data))
   const missing=s.rows.filter(needsAssignment)
   const available=rows.filter(({row})=>!row.block)
   const selected=available.filter(({row})=>picked.includes(row.line_id))
@@ -48,11 +54,13 @@ export default function SalesBatch({data,edit,filters,search,choose,retry,pricin
     new Set(selected.map(({body:b,row:r})=>JSON.stringify([b.client,b.platform,r.sku,r.goods_name]))).size===1
   const total=selected.reduce((v,r)=>v+r.body.sale*r.row.qty,0)
   const incomplete=selected.filter(r=>r.issue)
+  const variances=selected.filter(r=>r.variance)
   const conflict=assignmentConflict(selected)
   const readyForMap=selected.length>0&&!conflict&&selected.every(r=>r.issue!=='待补归属'&&!r.row.assignment)
   const issue=conflict||(!picked.length?'请选择要核价的商品行。':selected.some(r=>r.issue==='待补归属')?'请补全下游客户、品牌和平台。':
     manual&&!manualAllowed?'多种货号、客户或平台请先配好价目，或分开核价。':
-    incomplete.length?'请检查供货、对下单价和行金额。':manual&&!form.note.trim()?'请填写本批手动定价的依据。':'')
+    incomplete.length?'请检查供货、对下单价、合同和成本规则。':
+    variances.length&&data.contracts&&!form.note.trim()?'原单金额缺失、金额差异或零价须在核价依据中说明。':manual&&!form.note.trim()?'请填写本批手动定价的依据。':'')
   const months=new Map()
   for(const {day} of selected)if(!months.has(day.slice(0,7)))months.set(day.slice(0,7),day)
   function reset(){check(false);confirmMapping(false);fail('')}
@@ -118,7 +126,7 @@ export default function SalesBatch({data,edit,filters,search,choose,retry,pricin
     wait(true);fail('')
     try{
       const result=await post(endpoint,{action:'batch_price',version:data.version,rows:selected.map(r=>r.body),
-        note:form.note.trim(),confirmed:true})
+        note:form.note.trim(),confirmed:true,...(data.contracts?{business_type:form.business_type,confirm_variance:!!variances.length}:{})})
       const current=await api(endpoint+'?'+new URLSearchParams({view:'batch',...filters}))
       if(!result.ok||current.version!==result.version||selected.some(({body:b,row:before})=>{
         const r=current.snapshot.rows.find(v=>v.line_id===b.line_id)
@@ -172,8 +180,9 @@ export default function SalesBatch({data,edit,filters,search,choose,retry,pricin
       <p className="sub">只给缺少归属的行填值，已有匹配会保留。若不一致请单独核对。</p>
       <div className="sd-grid">
         {field('client','下游客户','sb-clients')}{field('brand','品牌')}{field('platform','销售平台','sb-platforms')}
-        {field('note','核价依据',undefined,'保存归属或手填单价时必填')}
-        <datalist id="sb-clients">{[...new Set(plans.map(p=>p.client))].map(c=><option key={c} value={c}/>)}</datalist>
+        {field('business_type','本批业务类型',undefined,'用于逐行匹配成本规则')}
+        {field('note','核价依据',undefined,'保存归属、手填单价或差异时必填')}
+        <datalist id="sb-clients">{[...new Set([...plans,...(data.contracts||[])].map(p=>p.client))].map(c=><option key={c} value={c}/>)}</datalist>
         <datalist id="sb-platforms">{platforms.map(p=><option key={p} value={p}/>)}</datalist>
         {manualAllowed&&<>
           <p className="sub sd-wide">所选行无客户价目，以下单价只用于本批同一种商品。</p>
@@ -187,12 +196,15 @@ export default function SalesBatch({data,edit,filters,search,choose,retry,pricin
           onClick={()=>select(available.filter(r=>r.rule&&!r.issue).map(r=>r.row.line_id))}>仅选已匹配价目行</Button>
         <strong>已选 {picked.length} 行{!incomplete.length&&picked.length>0?' · 对下 '+money(total):''}</strong>
       </div>
+      {!!variances.length&&<p className="sd-warn">有 {variances.length} 行销售额差异、缺原单金额或零价，请逐行核对。</p>}
       {selected.length>0&&<details className="sb-assign">
         <summary>逐单核对 · {new Set(selected.map(v=>v.row.order_no)).size} 单 · {selected.length} 行</summary>
-        {selected.map(({row:r,body:b,rule})=><div className="sd-hint" key={r.line_id}>
+        {selected.map(({row:r,body:b,preview})=><div className="sd-hint" key={r.line_id}>
           <strong>{r.order_no} · {r.sku} · {r.goods_name} × {r.qty}</strong>
           <p>{b.client||'缺客户'} · {b.brand||'缺品牌'} · {b.platform||'缺平台'}</p>
           <p>原单销售额 {money(r.sale_cents)} · 供货单价 {money(b.supply)} · 对下单价 {money(b.sale)}</p>
+          <p>对下减原单 {b.sale==null||r.sale_cents==null?'待核':money(b.sale*r.qty-r.sale_cents)} · {preview.contract?'供货合同 '+preview.contract.supply_ref+' / 对下合同 '+preview.contract.sale_ref:'未核合同'}</p>
+          <p>{preview.costs?'整行运费 '+money(preview.costs.freight)+' · 包装 '+money(preview.costs.packing)+' · 其他 '+money(preview.costs.other):preview.conflict?'内部成本规则冲突':'未匹配成本规则'}</p>
           <Button kind="link" onClick={()=>select(picked.filter(id=>id!==r.line_id))}>移出本行</Button>
         </div>)}
       </details>}
@@ -204,13 +216,13 @@ export default function SalesBatch({data,edit,filters,search,choose,retry,pricin
       </div>}
       {issue?<p className="sub">{issue}</p>:<>
         <label className="sd-ar-check"><input type="checkbox" checked={confirm} onChange={e=>{confirmMapping(false);check(e.target.checked)}}/>
-          已逐行核对归属、供货和对下单价。本次只登记核价，不入应收、不改吉客云。</label>
+          已逐行核对归属、供货和对下单价。{variances.length>0&&'已确认金额异常并填写差异说明。'}本次只登记核价，不入应收、不改吉客云。</label>
         <div><Button disabled={!confirm} kind="primary" onClick={submit}>{busy?'正在保存并回查…':'确认核价 '+picked.length+' 行'}</Button></div>
       </>}
     </section>}
     {error&&<p className="sd-error" role="alert">{error} <Button kind="link" onClick={retry}>重新读取</Button></p>}
     <div className="sb-rows" aria-label="批量核价商品行">
-      {rows.map(({row:r,rule,issue,body:b,day})=>{
+      {rows.map(({row:r,rule,issue,body:b,day,preview})=>{
         const current=r.registered||b
         const chosen=picked.includes(r.line_id)
         return <article key={r.line_id} className={chosen?'sb-chosen':''}>
@@ -235,7 +247,7 @@ export default function SalesBatch({data,edit,filters,search,choose,retry,pricin
                 <Button disabled={!undo.confirmed||!undo.note.trim()} onClick={()=>saveMapping(true)}>撤销本行归属</Button>
               </>}
             </div>}
-            <strong className={r.block||issue?'sb-muted':''}>{r.block||issue||(rule?(rule.starts?'活动价':'基础价'):'本批手填')}</strong>
+            <strong className={r.block||issue?'sb-muted':''}>{r.block||issue||(rule?(rule===preview.contract?'合同价':rule.starts?'活动价':'基础价'):'本批手填')}</strong>
             {(!r.block||r.registered)&&<p>供货 {money(current.supply)}<br/>对下 {money(current.sale)}</p>}
           </div>
         </article>

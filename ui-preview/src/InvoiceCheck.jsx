@@ -51,7 +51,7 @@ function Details({incoming=false,no,name,qty,amount}){
 function TicketFields({actual,p,change}){
  const party=actual?'下游':'上游'
  const field=(key,label,inputMode,maxLength=120)=><label>{party}{label}
-   <input value={p[key]} required autoComplete="off" maxLength={maxLength} inputMode={inputMode}
+   <input value={p[key]} required={!key.startsWith('receipt_')} autoComplete="off" maxLength={maxLength} inputMode={inputMode}
      onChange={e=>change({[key]:e.target.value})}/>
  </label>
  return <>
@@ -59,10 +59,14 @@ function TicketFields({actual,p,change}){
    {field('name','发票品名','text')}
    {field('qty','开票数量','numeric',9)}
    {field('amount','开票金额（元）','decimal',15)}
+   {!actual&&<>
+    {field('receipt_qty','实际收货件数（选填）','numeric',9)}
+    {field('receipt_ref','收货凭证号（有实收时必填）','text')}
+   </>}
  </>
 }
 
-function checkTicket(p,actual,ledger,selected,cents){
+function checkTicket(p,actual,ledger,selected,cents,retain){
  const {row,totals,line}=ledger
  const failures=[]
  if(p.kind==='专票'&&selected&&!selected.tax)failures.push('专票须使用有税号的抬头')
@@ -71,14 +75,16 @@ function checkTicket(p,actual,ledger,selected,cents){
    if(p.kind&&p.kind!==line.invoice.kind)failures.push('票种与申请不符')
    if(p.no&&p.no.trim().toUpperCase()===line.invoice.in_no.toUpperCase())failures.push('进票与销票号码相同，请核对')
  }
+ if(!actual&&(p.receipt_qty||p.receipt_ref)&&(!/^\d{1,9}$/.test(p.receipt_qty)||!p.receipt_ref.trim()))
+   failures.push('请成对填写实际收货件数和凭证')
  if(p.no&&!validNo(p.no))failures.push('票号以字母或数字开头，可包含短横线、下划线或斜杠')
  const requiredName=actual?line.invoice.name:line.name_map?.incoming||row.goods_name
  if(p.name&&p.name.trim()!==requiredName)failures.push(actual?'实际销项品名须与申请一致：'+requiredName:line.name_map?'进项品名与已审核映射不一致':'发票品名与台账不一致，请先核对四方品名')
  if(p.qty&&!validQty(p.qty))failures.push('开票数量须为正整数')
  else if(actual&&p.qty&&+p.qty!==line.invoice_qty)failures.push('销项数量应为 '+pieces(line.invoice_qty))
  if(p.amount&&cents==null)failures.push('金额请填写非负数，最多两位小数')
- else if(p.amount&&cents!==(actual?totals.net:totals.supply_total)){
-   failures.push(actual?'销项金额应等于销售净额 '+money(totals.net):'进项金额应等于供货总额 '+money(totals.supply_total))
+ else if(!retain&&p.amount&&cents!==(actual?totals.net:totals.supply_total)){
+   failures.push(actual?'销项金额应等于销售净额 '+money(totals.net):'进项金额应等于供货总额 '+money(totals.supply_total)+'，同票多行差异请使用批量审核')
  }
  return failures
 }
@@ -92,8 +98,12 @@ export default function InvoiceCheck({data,row,save,readOnly=false,value}){
  const requested=request?.status==='pending'&&!last
  const kind=requested?request.kind:line.invoice_kind||last?.kind||''
  // Actual invoice fields are always blank until keyed from the physical invoice.
+ const retain=last?.reversed&&last?.in_face
  const [p,set]=useState({title_id:actual?'':String(requested?request.title_id:last?.title?.id||''),kind:actual?'':kind,
-   no:'',name:actual?'':line.name_map?.incoming||'',qty:'',amount:'',reason:'',confirmed:false,note:requested?request.note||'':last?.note||''})
+   no:retain?last.in_no:'',name:retain?last.incoming:actual?'':line.name_map?.incoming||'',
+   qty:retain?String(last.in_qty):'',amount:retain?(last.in_amount/100).toFixed(2):'',
+   receipt_qty:retain?String(last.receipt_qty??''):'',receipt_ref:retain?last.receipt_ref||'':'',
+   reason:'',confirmed:false,note:requested?request.note||'':last?.note||''})
  if(!data.rights.finance)return null
  const locked=line.closed&&!data.invoice_follow_up
  const block=locked?'该月已关账，仅供查阅。':line.hold?'请先复核原单。':
@@ -107,10 +117,11 @@ export default function InvoiceCheck({data,row,save,readOnly=false,value}){
  const change=patch=>set({...p,confirmed:false,...patch})
  const expected={name:line.name_map?.outgoing||row.goods_name,amount:totals.net,qty:line.invoice_qty}
  const display=edit?expected:last&&{...last,qty:last.out_qty}
- const diff=!actual&&validQty(p.qty)&&Number(p.qty)!==row.qty
+ const diff=!actual&&!retain&&validQty(p.qty)&&(Number(p.qty)!==row.qty||
+   (!!p.receipt_qty&&Number(p.receipt_qty)!==Number(p.qty)))
  let cents=null
  try{cents=value(p.amount,true)}catch{/* Show bad input beside the ticket before submitting. */}
- const failures=checkTicket(p,actual,{row,totals,line},selected,cents)
+ const failures=checkTicket(p,actual,{row,totals,line},selected,cents,retain)
  const matched=filling&&selected&&p.kind&&p.no.trim()&&p.name.trim()&&p.qty&&cents!=null&&!failures.length
  const invalidMapping=!last&&line.name_map&&data.alias_options&&!data.alias_options.products.some(product=>
     Object.keys(line.name_map.product).every(k=>product[k]===line.name_map.product[k]))
@@ -122,7 +133,9 @@ export default function InvoiceCheck({data,row,save,readOnly=false,value}){
      qty:+p.qty,amount:cents,confirmed:p.confirmed}))
    else save('invoice',()=>({...shared,name:expected.name,amount:expected.amount,out_qty:expected.qty,
      in_no:p.no.trim(),incoming:p.name.trim(),in_qty:+p.qty,in_amount:cents,
-     in_diff_reason:diff?p.reason.trim():'',in_diff_confirmed:diff&&p.confirmed,note:p.note.trim()}))
+     ...(p.receipt_qty?{receipt_qty:+p.receipt_qty,receipt_ref:p.receipt_ref.trim()}:{}),
+     in_diff_reason:retain?last.in_diff_reason:diff?p.reason.trim():'',
+     in_diff_confirmed:retain?last.in_diff_confirmed:diff&&p.confirmed,note:p.note.trim()}))
  }
  return <section className="ic-check" aria-label="进销发票核对">
   <div className="between"><h3>进销发票核对</h3><Tag>{requested?'待财务审核':line.invoice_status}</Tag></div>
@@ -140,6 +153,10 @@ export default function InvoiceCheck({data,row,save,readOnly=false,value}){
   {last&&<div className="sd-hint">
     <strong>{recheck?'原申请':'开票申请'} · {last.kind} · {last.title.title} {last.title.tax}</strong>
     <div>{last.name} · {pieces(last.out_qty)} · {money(last.amount)}{last.note&&' · '+last.note}</div>
+    {last.receipt_ref&&<div>实际收货 {pieces(last.receipt_qty)} · 收货凭证 {last.receipt_ref}</div>}
+    {last.in_face&&<div>进项整票 {last.in_face.count} 行 · 总额 {money(last.in_face.amount)} · 本行差额 {money(last.in_amount-totals.supply_total)}
+     <br/>行金额差异已确认 · {last.in_face.reason} · {last.in_face.actor} · {last.in_face.day}</div>}
+    {retain&&<div>重开销票沿用已核实的整票进项和收货凭证。</div>}
     {last.in_diff_confirmed?<div>进票数量差异已确认 · {last.in_diff_reason}<br/>确认人 {last.actor} · {last.day}</div>:
      last.actor&&<small>申请人 {last.actor} · {last.day}</small>}
     {issued?<div>销项票由 {issued.actor} 于 {issued.day} 登记</div>:
@@ -155,7 +172,7 @@ export default function InvoiceCheck({data,row,save,readOnly=false,value}){
   <div className="ic-grid">
    <div className="ic-column">
     <h4>上游进项票</h4>
-    {filling&&!actual?<TicketFields {...{actual,p,change}}/>:
+    {filling&&!actual&&!retain?<TicketFields {...{actual,p,change}}/>:
       last?<Details incoming no={last.in_no} name={last.incoming} qty={last.in_qty} amount={last.in_amount}/>:<small>尚未登记</small>}
    </div>
    <div className="ic-column ic-ledger">
@@ -182,7 +199,7 @@ export default function InvoiceCheck({data,row,save,readOnly=false,value}){
   {filling&&<>
    {failures.length>0&&<p role="alert" className="sd-error">{failures.join('。')}。</p>}
    {diff&&<div className="sd-error">
-    上游开票 {pieces(+p.qty)}，原单 {pieces(row.qty)}。仅进票总额一致时可确认差异。
+    上游开票 {pieces(+p.qty)}，原单 {pieces(row.qty)}{p.receipt_qty&&'，实收 '+pieces(Number(p.receipt_qty))}。仅进票总额一致时可确认差异。
     <label>数量差异原因<input value={p.reason} maxLength={200} onChange={e=>change({reason:e.target.value})}/></label>
     <label className="ic-confirm"><input type="checkbox" checked={p.confirmed}
        disabled={!!failures.length||!p.reason.trim()||cents!==totals.supply_total}

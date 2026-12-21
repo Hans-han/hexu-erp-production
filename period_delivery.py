@@ -1,4 +1,4 @@
-"""Opt-in, private reports for completed Beijing calendar periods."""
+"""Private, opt-in reports and single-account balance alerts (Beijing time)."""
 import datetime as dt
 import os
 import uuid
@@ -25,6 +25,14 @@ def init(db):
         revision INTEGER NOT NULL, changed_at TEXT NOT NULL,
         daily INTEGER NOT NULL DEFAULT 0 CHECK(daily IN (0,1)),
         daily_time TEXT NOT NULL DEFAULT '09:30')""")
+    # No implicit enrollment for existing subscribers. Revoking a report binding
+    # or its module access also revokes its low-balance consent.
+    db.execute("""CREATE TABLE IF NOT EXISTS low_balance_subscriptions(
+        binding_id TEXT PRIMARY KEY REFERENCES period_subscriptions(binding_id) ON DELETE CASCADE)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS low_balance_notices(
+        binding_id TEXT NOT NULL REFERENCES employee_feishu_links(binding_id) ON DELETE CASCADE,
+        day TEXT NOT NULL, account_digest TEXT NOT NULL, request_id TEXT NOT NULL,
+        PRIMARY KEY(binding_id,day,account_digest))""")
     # One latest check per live subscription and frequency, without message content.
     # A monthly receipt must outlive the seven-day deduplication log for private cards.
     db.execute("""CREATE TABLE IF NOT EXISTS employee_report_checks(
@@ -49,6 +57,13 @@ def _enabled():
 def _can_report(db, who):
     return (agent_read.report_allowed(who, False)
             and staff_modules.permits(staff_modules.selection(db, who), '/api/report-delivery', {}, {}))
+
+
+def _can_alert(db, who):
+    # Aggregate-only report access never authorizes account names or balances.
+    return (os.getenv('ERP_LOCAL_CONTEXT') not in ('sample','reports')
+            and agent_read.allowed(who, os.getenv('ERP_DEMO') == '1')
+            and staff_modules.permits(staff_modules.selection(db, who), '/api/ad-monitor', {}, {}))
 
 
 def setup(db, who, result, host=""):
@@ -125,12 +140,41 @@ def _report_status(db, uid, binding, kind, daily_time):
     return dict(detail, status='waiting', message=message)
 
 
+def _alerts_on(db, binding):
+    return bool(db.execute('SELECT 1 FROM low_balance_subscriptions WHERE binding_id=?', (binding,)).fetchone())
+
+
+def _alert_receipt(db, uid, binding):
+    today = _now().date().isoformat()
+    check = db.execute("""SELECT checked_at,status FROM employee_report_checks
+        WHERE binding_id=? AND kind='low_balance' AND period_start=?""", (binding,today)).fetchone()
+    detail = dict(kind='low_balance', day=today, checked_at=check[0] if check else None)
+    hints = dict(blocked='检查暂停，请核对账号、广告明细权限和飞书绑定。',
+                 unavailable='广告数据读取异常，本次未发送预警。')
+    if check and check[1] in hints:
+        return dict(detail, status=check[1], message=hints[check[1]])
+    # Preserve ambiguous/failed handoffs even if a later batch was accepted.
+    rows = db.execute("""SELECT DISTINCT s.request_id,s.status,s.issued FROM low_balance_notices n
+        JOIN employee_sends s USING(request_id,binding_id)
+        WHERE n.binding_id=? AND n.day=? AND s.user_id=?""", (binding,today,uid))
+    statuses = {delivery._status(row)['status'] for row in rows}
+    for status in ('unknown','failed','sending','accepted'):
+        if status in statuses:
+            return dict(detail, status=status, message=delivery.MESSAGES[status])
+    msg = ('本次没有可发送的新预警，缺少有效数据的账户会跳过。' if check
+           else '等待检查，每天 09:30 至 23:45 每 15 分钟检查一次。')
+    return dict(detail, status='waiting', message=msg)
+
+
 def receipts(db, uid, binding, sub):
-    return [_report_status(db, uid, binding, kind, sub['daily_time']) for kind in TITLES if sub[kind]]
+    reports = [_report_status(db, uid, binding, kind, sub['daily_time']) for kind in TITLES if sub[kind]]
+    if _alerts_on(db, binding):
+        reports.append(_alert_receipt(db, uid, binding))
+    return reports
 
 
 def _save_check(db, sub, kind, when, status):
-    start = _period(kind, when)[0]
+    start = when.date().isoformat() if kind == 'low_balance' else _period(kind, when)[0]
     # A staff member can revoke consent while the bot is processing the request.
     # Never attribute a late response to a new binding. Prioritize delivered receipts.
     db.execute("""INSERT INTO employee_report_checks(binding_id,kind,period_start,checked_at,status)
@@ -139,7 +183,7 @@ def _save_check(db, sub, kind, when, status):
         ON CONFLICT(binding_id,kind) DO UPDATE SET period_start=excluded.period_start,
         checked_at=excluded.checked_at,status=excluded.status
         WHERE period_start<excluded.period_start OR (period_start=excluded.period_start
-        AND (excluded.status IN ('accepted','failed','unknown') OR
+        AND (excluded.kind='low_balance' OR excluded.status IN ('accepted','failed','unknown') OR
             (checked_at<=excluded.checked_at AND status NOT IN ('accepted','failed','unknown'))))""",
         (kind, start, when.strftime('%Y-%m-%d %H:%M'), status, sub['user_id'], sub['binding_id']))
 
@@ -149,7 +193,7 @@ def _subscription(db, uid, binding):
                         WHERE user_id=? AND binding_id=?''', (uid, binding)).fetchone()
     d, w, m, v, slot = row or (0, 0, 0, 0, DAY_SLOTS[0])
     return dict(enabled=True, day=bool(d), week=bool(w), month=bool(m), revision=v,
-                binding=links._digest(binding), daily_time=slot)
+                binding=links._digest(binding), daily_time=slot, low_balance=_alerts_on(db, binding))
 
 
 def handle(db, who, method, data):
@@ -161,10 +205,11 @@ def handle(db, who, method, data):
     status = _subscription(db, uid, binding)
     if method != 'GET' or data:
         # Existing clients may still submit only weekly and monthly choices.
-        fields = data.keys() - {'_actor'}
+        fields = data.keys() - {'_actor','low_balance'}
         required = {'week', 'month', 'binding', 'revision', 'confirm'}
         if (method != 'POST' or fields not in (required, required | {'day'}, required | {'day','daily_time'})
                 or data['confirm'] is not True or type(data['revision']) is not int
+                or type(data.get('low_balance', False)) is not bool
                 or any(type(data[k]) is not bool for k in TITLES.keys() & fields)):
             raise ValueError('请选择本人订阅的报表并确认')
         slot = data.get('daily_time', status['daily_time'])
@@ -172,6 +217,8 @@ def handle(db, who, method, data):
             raise ValueError('请选择北京时间 09:30 至 23:45 的整刻钟')
         if data['revision'] != status['revision'] or data['binding'] != status['binding']:
             raise server.ResponseError(409, '绑定或订阅已变化，请重新核对')
+        if data.get('low_balance') and not _can_alert(db, who):
+            raise server.ResponseError(403, '低余额预警需要千川账户明细权限')
         db.execute('''INSERT INTO period_subscriptions
                 (user_id,binding_id,daily,weekly,monthly,revision,changed_at,daily_time) VALUES (?,?,?,?,?,?,?,?)
                 ON CONFLICT(user_id) DO UPDATE SET daily=excluded.daily,weekly=excluded.weekly,
@@ -179,7 +226,13 @@ def handle(db, who, method, data):
                 daily_time=excluded.daily_time''',
                    (uid, binding, data.get('day', status['day']), data['week'], data['month'],
                     data['revision']+1, _now().isoformat(), slot))
+        if 'low_balance' in data:
+            if data['low_balance']:
+                db.execute('INSERT OR IGNORE INTO low_balance_subscriptions VALUES(?)', (binding,))
+            else:
+                db.execute('DELETE FROM low_balance_subscriptions WHERE binding_id=?', (binding,))
         status = _subscription(db, uid, binding)
+    status['low_balance_available'] = _can_alert(db, who)
     status['receipts'] = receipts(db, uid, binding, status)
     status['daily_status'] = status['receipts'][0] if status['day'] else None
     return status
@@ -221,6 +274,47 @@ def card(s):
                 note=note+'全域和竞价不可相加，赠款是对应口径的分项。未知不按零元处理。')
 
 
+def _alert_batch(db, who, binding, day):
+    """Reuse the monitor's exact seven-day comparison, freshness and ownership rules."""
+    import ad_monitor
+    report = ad_monitor.handle(db, who, 'GET', dict(kind='monitor', day=day))
+    if report['today'] != day or report['day'] != day:
+        raise ValueError('预警仅检查今天的单户余额')
+    seen = {row[0] for row in db.execute(
+        'SELECT account_digest FROM low_balance_notices WHERE binding_id=? AND day=?', (binding,day))}
+    batch = {}
+    pending = 0
+    for row in report['rows']:
+        if row['alert'] is not True:
+            continue
+        digest = links._digest(str(row['account_id']))
+        if digest in seen:
+            continue
+        if len(batch) < 10:
+            batch[digest] = row
+        else:
+            pending += 1  # Recheck freshness on the next tick before sending the next page.
+    if not batch:
+        return None
+    eid = _event_id(binding, 'low_balance', day + '/' + '/'.join(sorted(batch)))
+    # _outbound commits these reservations atomically with its send intent.
+    # If the relay times out, never replay an account as part of a different batch.
+    db.executemany('INSERT INTO low_balance_notices VALUES(?,?,?,?)',
+                   [(binding,day,digest,eid) for digest in batch])
+    columns = [('account_id','账户 ID','text'), ('name','广告账户','text'),
+               ('balance_cents','单户余额','cents'), ('avg_cents','近七日日均','cents'),
+               ('threshold_cents','两日预警线','cents'), ('observed_at','余额时间','text')]
+    note = '单户余额低于近七个完整自然日全域日均消耗的两倍。'
+    if pending:
+        note += f'另有 {pending} 户，请打开千川账户监控查看全部预警。'
+    message = dict(title='千川低余额预警', period_report=True, source=day + ' · 北京时间',
+                   query=dict(offset=0), metrics=[['本次预警账户数',len(batch)]],
+                   rows=[{key:r[key] for key,_,_ in columns} for r in batch.values()],
+                   columns=[dict(key=k,label=label,type=t) for k,label,t in columns],
+                   note=note + '请在充值前核对最新余额。')
+    return eid, message
+
+
 def _deliver(db, uid, kind, when, expected_binding=None):
     import ad_monitor
     import audit_log
@@ -239,22 +333,33 @@ def _deliver(db, uid, kind, when, expected_binding=None):
     if not requested(sub):
         return
     today = when.date()
-    start = _period(kind, when)[0]
-    eid = _event_id(binding, kind, start)
-    if db.execute('SELECT 1 FROM employee_sends WHERE request_id=?', (eid,)).fetchone():
-        return
-    s = ad_monitor.summary(db, who, kind, today.isoformat())
-    if s['start'] != start or s['kind'] != kind:
-        raise ValueError('报表周期不一致')
-    if kind == 'day' and s['total_cents'] is None:
-        return 'waiting'
+    if kind == 'low_balance':
+        if not _can_alert(db, who):
+            return 'blocked'
+        start = end = today.isoformat()
+        batch = _alert_batch(db, who, binding, start)
+        if not batch:
+            return 'clear'
+        eid, message = batch
+    else:
+        start = _period(kind, when)[0]
+        eid = _event_id(binding, kind, start)
+        if db.execute('SELECT 1 FROM employee_sends WHERE request_id=?', (eid,)).fetchone():
+            return
+        s = ad_monitor.summary(db, who, kind, today.isoformat())
+        if s['start'] != start or s['kind'] != kind:
+            raise ValueError('报表周期不一致')
+        if kind == 'day' and s['total_cents'] is None:
+            return 'waiting'
+        message, end = card(s), s['end']
 
     def still_subscribed():
         return (_enabled() and _can_report(db, who)
+                and (kind != 'low_balance' or _can_alert(db, who))
                 and requested(_subscription(db, uid, binding)))
 
-    result = delivery._outbound(db, who, target, eid, card(s), guard=still_subscribed)
-    env = {'PATH_INFO': 'feishu/period', 'erp.info': dict(kind=kind, start=start, end=s['end'])}
+    result = delivery._outbound(db, who, target, eid, message, guard=still_subscribed)
+    env = {'PATH_INFO': 'feishu/period', 'erp.info': dict(kind=kind, start=start, end=end)}
     audit_log.identify(env, who['name'])
     audit_log.event(db, env, result['status'])
     return result['status']
@@ -275,16 +380,19 @@ def run(now):
             db.execute("""INSERT INTO erp_settings(key,value) VALUES('employee_report_check',?)
                        ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
                        (when.strftime('%Y-%m-%d %H:%M'),))
-        subs = db.execute('''SELECT user_id,binding_id,daily AS day,weekly AS week,monthly AS month,daily_time
-                             FROM period_subscriptions WHERE daily OR weekly OR monthly''').fetchall()
+            db.execute('DELETE FROM low_balance_notices WHERE day<?', ((when.date()-7*ONE).isoformat(),))
+        subs = db.execute('''SELECT user_id,binding_id,daily AS day,weekly AS week,monthly AS month,daily_time,
+                                    l.binding_id IS NOT NULL AS low_balance
+                             FROM period_subscriptions LEFT JOIN low_balance_subscriptions l USING(binding_id)
+                             WHERE daily OR weekly OR monthly OR l.binding_id IS NOT NULL''').fetchall()
         for sub in subs:
-            for kind in kinds:
+            for kind in kinds + ['low_balance']:
                 if not sub[kind] or (kind == 'day' and when.strftime('%H:%M') < sub['daily_time']):
                     continue
                 try:
                     with db:
                         status = _deliver(db, sub['user_id'], kind, when, sub['binding_id'])
-                        if status:
+                        if status and status not in ('blocked','unavailable'):
                             _save_check(db, sub, kind, when, status)
                 except server.ResponseError:
                     status = 'blocked'
@@ -293,7 +401,7 @@ def run(now):
                 if status in ('blocked','unavailable'):
                     with db:
                         _save_check(db, sub, kind, when, status)
-                if status:
+                if status and status != 'clear':
                     results[status] = results.get(status, 0) + 1
     return results
 

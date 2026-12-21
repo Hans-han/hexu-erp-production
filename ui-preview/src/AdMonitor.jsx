@@ -5,6 +5,8 @@ import React,{useState} from 'react'
 import {Button,Drawer,Tag,Tabs,money} from './ui.jsx'
 import {post,useRead} from './liveApi.js'
 import {splitColumns,splitWarnings,decimal,filteredRows,nextDay,subtotal,reportCSV,downloadCSV} from './adMonitorRows.js'
+import {formatDays,monitorRunway} from './adRunway.js'
+import {shift} from './rebateMath.js'
 import './adMonitor.css'
 
 const endpoint='/api/ad-monitor'
@@ -75,7 +77,7 @@ function AccountDetail({row,monitor,report,editable,onCollection,success}){
       {d.grant_source&&<p>全域拆分来源　{d.grant_source}</p>}
       {d.bid_balance_cents!=null&&<p>方舟账户竞价可用　{money(d.bid_balance_cents)}。该字段未确认是否含共享资金，仅作参考，不参与单户预警。</p>}
       {d.monitor_observed_at&&<p className="sub">方舟采集时间　{d.monitor_observed_at.slice(0,19).replace('T',' ')}（北京）</p>}
-      <p>昨日 {money(row.yesterday_cents)}　前日 {money(row.previous_cents)}　两日预警线 {money(row.threshold_cents)}</p>
+      <p>{report.summary.end} 消耗 {money(row.yesterday_cents)}　{shift(report.summary.end,-1)} 消耗 {money(row.previous_cents)}　两日预警线 {money(row.threshold_cents)}</p>
       {row.observed_at?<p>余额来源　{row.balance_source} · {row.observed_at}（北京）</p>:<p>缺少当天可核实的单户余额，未使用共享钱包。</p>}
     </>}
     {row.missing.length>0&&<p className="am-note">缺少全域日耗　{row.missing.join('、')}</p>}
@@ -92,9 +94,13 @@ function AccountDetail({row,monitor,report,editable,onCollection,success}){
 
 function Table({rows,monitor,report,editable,onCollection,success}){
   const [opened,open]=useState('')
+  const current=report.day===report.today
+  const end=report.summary.end, previous=shift(report.summary.end,-1)
+  const endTitle=current?'昨日消耗':end.slice(5)+' 消耗'
+  const previousTitle=current?'前天':previous.slice(5)
   return <table className="am-table">
-    <thead><tr><th>账户 / 客户</th><th>{monitor?'昨日全域':'全域已报小计'}</th>
-      <th>{monitor?'昨日差额':'全域赠款'}</th><th>{monitor?'七日日均':'竞价赠款'}</th>
+    <thead><tr><th>账户 / 客户</th><th>{monitor?endTitle:'全域已报小计'}</th>
+      <th>{monitor?'消耗差额':'全域赠款'}</th><th>{monitor?'七日日均':'竞价赠款'}</th>
       <th>{monitor?'单户余额':'标准推广'}</th><th>{monitor?'状态':'全域已报'}</th></tr></thead>
     <tbody>{rows.map(r=>{
       const active=opened===r.account_id
@@ -105,13 +111,15 @@ function Table({rows,monitor,report,editable,onCollection,success}){
           {r.mismatch&&<Tag tone="amber">归属冲突</Tag>}
           {splitWarnings(r,monitor,report.summary.end)&&<Tag tone="amber">全域分项异常</Tag>}
         </button></td>
-        <td data-label={monitor?'昨日全域':'全域已报小计'}>{money(monitor?r.yesterday_cents:r.known_cents)}</td>
-        <td data-label={monitor?'昨日差额':'全域赠款'}>{monitor&&r.diff_cents>0?'+':''}{money(monitor?r.diff_cents:r.grant_cents)}</td>
+        <td data-label={monitor?endTitle:'全域已报小计'}>{money(monitor?r.yesterday_cents:r.known_cents)}
+          {monitor&&<small className="am-reference">{previousTitle} {money(r.previous_cents)}</small>}</td>
+        <td data-label={monitor?'消耗差额':'全域赠款'}>{monitor&&r.diff_cents>0?'+':''}{money(monitor?r.diff_cents:r.grant_cents)}</td>
         <td data-label={monitor?'七日日均':'竞价赠款'}>{money(monitor?r.avg_cents:r.bid_grant_cents)}</td>
         <td data-label={monitor?'单户余额':'标准推广'}>{money(monitor?r.balance_cents:r.standard_cents)}
           {monitor&&r.latest.bid_balance_cents!=null&&<small className="am-reference">竞价参考 {money(r.latest.bid_balance_cents)}</small>}</td>
         <td data-label={monitor?'状态':'全域已报'}>{monitor?
-          <Tag tone={r.alert?'red':r.alert===null?'amber':'green'}>{r.status}</Tag>:
+          <><Tag tone={r.alert?'red':r.alert===null?'amber':'green'}>{r.status}</Tag>
+            <small className="am-reference">可用天数 {formatDays(monitorRunway(r).days)}</small></>:
           <Tag tone={r.missing.length?'amber':'green'}>{r.reported_days}/{report.summary.days} 天</Tag>}</td>
       </tr>
       {active&&<tr><td colSpan={6} className="am-expand"><AccountDetail {...{row:r,monitor,report,editable,onCollection,success}}/></td></tr>}
@@ -143,7 +151,7 @@ function Results({data,session,client,account,clear,onCollection,retry,saved,cha
     </div>
     {saved?.action==='batch'&&<p role="status" className="am-positive">{saved.day} · 已回查 {saved.count} 户方舟资料</p>}
     {saved&&saved.action!=='batch'&&<p role="status" className={verified?'am-positive':'am-note'}>{verified?'已核对登记版本':'已提交，请核对当前记录，勿重复提交'} · {saved.day} · {saved.id}</p>}
-    {monitor?<p className="sub">昨日差额 = 昨日全域 − 前日全域。单户余额严格低于七日日均的两倍时预警，使用未四舍五入的日均值。缺报、归属异常或今日余额超过 4 小时不判定。</p>:
+    {monitor?<p className="sub">消耗差额 = {s.end} 全域 − {shift(s.end,-1)} 全域。单户余额严格低于七日日均的两倍时预警，使用未四舍五入的日均值。缺报、归属异常或今日余额超过 4 小时不判定。</p>:
       <p className="sub">以下合计与导出仅含当前筛选。飞书订阅在周一和每月 1 日按完整授权范围汇总，不带个人筛选。报表按期内出现的账户核对，缺报金额不计为零。</p>}
     {(s.missing_days.length>0||latest)&&<div className="am-note">
       {s.reported_days} / {s.days} 天有日报。{data.latest?'最近已报 '+data.latest+'。':'暂无已结束的日报。'}
@@ -194,7 +202,11 @@ export default function AdMonitor({session,account='',client='',day,close,onColl
   const [saved,note]=useState(null)
   const result=useRead(selected?endpoint+'?'+new URLSearchParams({kind,day:selected}):'')
   const changeDay=d=>{note(null);change(d)}
-  const retry=value=>{note(value?.action?value:null);result.retry()}
+  const retry=value=>{
+    note(value?.action?value:null)
+    if(value?.action==='balance'||value?.action==='batch') window.dispatchEvent(new Event('hexu:ad-balance'))
+    result.retry()
+  }
   return <Drawer title="千川账户监控" subtitle="按千川账户核对 · 北京时间" onClose={close} className="ad-monitor">
     <div className="stack">
       <Tabs options={tabs} value={kind} label="监控与报表" onChange={v=>{note(null);choose(v)}}/>

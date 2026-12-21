@@ -5,9 +5,10 @@ import json
 import os
 
 import order_snapshot
+import sales_pricing
 
-ACTIONS = {'batch_sheet': {'rows','confirmed','note','confirm_variance'},
-           'batch_price': {'rows','confirmed','note'},
+ACTIONS = {'batch_sheet': {'rows','confirmed','note','confirm_variance','business_type'},
+           'batch_price': {'rows','confirmed','note','confirm_variance','business_type'},
            'batch_assign': {'rows','confirmed','note'},
            'batch_unassign': {'line_id','confirmed','note'}}
 ROW_KEYS = {'line_id', 'signature', 'client', 'brand', 'platform', 'supply', 'sale'}
@@ -140,7 +141,7 @@ def read(db, data):
         row.update(signature=signature, source_signature=live[row['line_id']]['signature'],
                    block=block, registered=saved, assignment=assignment, client=client, platform=platform,
                    brand=next(iter(names)) if len(names)==1 else '')
-    return dict(snapshot=page, plans=plans, platforms=[r[0] for r in db.execute('SELECT platform FROM sd_rates ORDER BY platform')])
+    return dict(snapshot=page, plans=plans, **sales_pricing.read(db), platforms=[r[0] for r in db.execute('SELECT platform FROM sd_rates ORDER BY platform')])
 
 
 def verify_assignment(db, line, source):
@@ -209,7 +210,8 @@ def write(db, data, rights, who, today):
                       platform=desk._text(item,'platform','销售平台'))
         else:
             body = dict(item, sku=row['sku'], note=note, signature=current['signature'])
-            line = desk._save_line(db, body, None, rights, batch_source=current)
+            body.update({k:data[k] for k in ('business_type','confirm_variance') if k in data})
+            line = desk._save_line(db, body, None, rights, actor=who['name'], batch_source=current)
         pairs = clients[(row['order_no'],row['ordered_at'])]
         names = brands[(row['sku'],row['goods_name'])]
         pairs.add((line['client'],line['platform']))

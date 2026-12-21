@@ -11,6 +11,7 @@ def _parts(line):
     inv=line.get('invoice') or {}
     if inv.get('in_no'):
         detail={k:inv.get(k) for k in ('in_no','incoming','in_qty','in_amount','in_diff_reason')}
+        detail.update({k:inv[k] for k in ('receipt_qty','receipt_ref','in_face') if k in inv})
         yield ('in',inv['in_no'].upper()), inv['in_amount'], detail
     for request in invoice_corrections.issued_records(line):
         issued=request['issued']
@@ -65,6 +66,17 @@ def _groups(db,keys,rights):
         fingerprint=hashlib.sha256(desk._json(evidence).encode()).hexdigest()
         prior,actor=saved.get(key,({},''))
         verified=not issue and prior.get('fingerprint')==fingerprint and prior.get('amount')==amount
+        if side=='in' and any(d.get('in_face') for _,_,d in parts):
+            # A single approval records the face evidence for the whole batch.
+            # Verify membership and allocation again across all periods and filters.
+            face=parts[0][2].get('in_face')
+            if (not isinstance(face,dict) or any(d.get('in_face')!=face for _,_,d in parts)
+                    or face.get('amount')!=amount or face.get('count')!=len(parts)
+                    or face.get('allocation')!=_allocation([line for line,_,_ in parts])
+                    or sum(desk._totals(line)['supply_total'] for line,_,_ in parts)!=amount):
+                issue='进项整票明细有变，需重新核对整票'
+            verified=not issue
+            actor=face.get('actor','') if verified else ''
         result.append(dict(side=side,number=no,count=len(parts),amount=amount if valid else None,
                            fingerprint=fingerprint,issue=issue,verified=verified,
                            actor=actor if verified else '',changed=bool(prior and not verified),
@@ -90,3 +102,78 @@ def verify(db,data,rights):
         raise ValueError('整票已经核对')
     if desk._num(data,'amount','票面总额',0,2**53-1)!=current['amount']:
         raise ValueError('票面总额与全部关联行合计不符')
+
+
+FACE_FIELDS = {'in_face_amount', 'in_face_confirmed', 'in_face_reason'}
+
+
+def _allocation(lines):
+    """Bind approved amounts to immutable ledger keys, independent of sort order."""
+    import sales_desk as desk
+    values = sorted([line['source']['line_id'], desk._totals(line)['supply_total'],
+                     line['invoice']['in_amount']] for line in lines)
+    return hashlib.sha256(desk._json(values).encode()).hexdigest()
+
+
+def prepare_faces(entries, lines, actor, day):
+    """Accept per-line allocation differences only inside one balanced invoice."""
+    import sales_desk as desk
+    grouped = {}
+    for entry in entries:
+        number = desk._invoice_number(entry, 'in_no', '进票号码').upper()
+        line = lines[entry['line_id']]
+        amount = desk._num(entry, 'in_amount', '进票金额')
+        supply = desk._totals(line)['supply_total']
+        grouped.setdefault(number, []).append((entry, line, amount, supply))
+
+    faces = {}
+    for number, rows in grouped.items():
+        if all(amount == supply for _, _, amount, supply in rows):
+            if any(FACE_FIELDS.intersection(entry) for entry, *_ in rows):
+                raise ValueError('进项行金额一致，请清除整票差异说明及确认')
+            continue
+        amount_sum = sum(amount for _, _, amount, _ in rows)
+        if len(rows)<2 or amount_sum != sum(supply for _, _, _, supply in rows):
+            raise ValueError(f'进项票 {number} 行金额与供货额不符，请按同一票号核对整票总额')
+        suppliers = {(l.get('name_map') or {}).get('supplier') for _, l, _, _ in rows}
+        if len(suppliers - {None, ''}) > 1:
+            raise ValueError('同一张进项发票不能跨供应商抵差')
+        reason = None
+        allocation = []
+        for entry, line, amount, _ in rows:
+            total = desk._num(entry, 'in_face_amount', '进项票面总额', 1, 2**53 - 1)
+            if total != amount_sum or entry.get('in_face_confirmed') is not True:
+                raise ValueError('请核对并确认进项整票总额与供货额合计一致')
+            note = desk._text(entry, 'in_face_reason', '进项整票金额差异说明', size=200)
+            if reason is not None and note != reason:
+                raise ValueError('同一进项票的整票金额差异说明应一致')
+            reason = note
+            allocation.append(dict(line, invoice=dict(in_amount=amount)))
+        face = dict(amount=amount_sum, count=len(rows), reason=reason, actor=actor,
+                    day=day, allocation=_allocation(allocation))
+        for entry, *_ in rows:
+            faces[entry['line_id']] = face
+    return faces
+
+
+def ensure_unsealed(db, number, face):
+    for other in invoice_corrections.matching(db, number):
+        prior = other.get('invoice') or {}
+        if prior.get('in_no', '').upper() == number.upper() and (face or prior.get('in_face')):
+            raise ValueError('进项票号已有其他明细，整票差异必须一次提交，不能重复或追加')
+
+
+def check_face_action(db, action, line):
+    inv = line.get('invoice') or {}
+    if not inv.get('in_face'):
+        return
+    number = inv['in_no'].upper()
+    if action in ('invoice_handoff', 'invoice_issued'):
+        groups = _groups(db, {('in', number)}, dict(finance=True, edit=True, source=True))
+        if not groups or not groups[0]['verified']:
+            raise ValueError('进项整票异常，请复核同票全部明细')
+    if action == 'invoice_withdraw':
+        for other in invoice_corrections.matching(db, number):
+            peer = other.get('invoice') or {}
+            if peer.get('in_no', '').upper() == number and peer.get('issued'):
+                raise ValueError('同一进项整票已有销项实票，请保留原进项依据')

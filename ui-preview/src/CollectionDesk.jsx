@@ -1,6 +1,7 @@
 import React,{useState} from 'react'
 import {Button,Drawer,Tag,Tabs,money} from './ui.jsx'
 import {api,post,useRead} from './liveApi.js'
+import {canUseFinance} from './moduleAccess.js'
 import './collectionDesk.css'
 
 const path='/api/collection-desk'
@@ -292,6 +293,41 @@ function Queue({data,filters:values,set,clear,onSales,...rest}){
   </>
 }
 
+function Candidates({data,open,query,set,retry}){
+  const {rows,total,offset,source,warning}=data
+  return <section className="stack" aria-label="销售待核回款">
+    <div className="cd-note">
+      <div className="between"><b>待核回款 · {total} 个商品行</b><Button kind="link" onClick={retry}>刷新</Button></div>
+      <p>仅列已完成且已核价的销售行。净额已扣除已确认的退款，不能直接当作欠款。请核对到账凭据，确认未收后销售才能认领。</p>
+      <small>吉客云财务单 · {states[source.state]} {source.observed_at} {source.state==='unconfigured'&&' · 请另查外部回款及重复单据'}</small>
+    </div>
+    {(query.client||query.brand)&&<div className="row">
+      <span>当前范围 · {[query.client,query.brand].filter(Boolean).join(' / ')}</span>
+      <Button kind="link" onClick={()=>set({client:'',brand:''})}>查看全部客户和品牌</Button>
+    </div>}
+    {warning?<p role="alert">{warning}</p>:!rows.length?<p>当前范围没有符合条件的待核商品行。</p>:
+      <div>{rows.map(r=><article key={r.line_id} className="cd-candidate">
+        <div>
+          <Button kind="link" onClick={()=>set({client:r.client,brand:r.brand})}>{r.client} · {r.brand}</Button>
+          <p>{r.order_no} · {r.ordered_on}</p>
+          <small>{r.sku} {r.goods_name}</small>
+        </div>
+        <div>
+          <b>{r.status}</b>
+          <p>销售净额 {yuan(r.net)}</p>
+          {r.refund>0&&<small>已扣退款 {yuan(r.refund)}</small>}
+          {r.received!=null&&<small>已核销 {yuan(r.received)}</small>}
+        </div>
+        <Button kind="soft" onClick={()=>open(r.line_id,'receivable')}>核对应收</Button>
+      </article>)}</div>}
+    {(offset>0||total>25)&&<div className="between">
+      <Button disabled={!offset} onClick={()=>set({offset:offset-25})}>上一页</Button>
+      <small>第 {offset/25+1} 页 · 共 {total} 行</small>
+      <Button disabled={offset+25>=total} onClick={()=>set({offset:offset+25})}>下一页</Button>
+    </div>}
+  </section>
+}
+
 function Split({data,client,account,clear,setDay,submit,busy,canWrite,pageHistory}){
   const {accounts,history,access,date,days}=data
   const [lines,change]=useState([{id:account||'',v:''}])
@@ -388,7 +424,12 @@ function CollectionPanel({session,account='',client='',initial,initialBill='',in
   const [notice,inform]=useState('')
   const [draft,preserve]=useState(null)
   const split=tab==='split'
-  const query=split?{view:'split',date:day,account:acct,client:values.client,...history}:values
+  const canReview=onSales&&canUseFinance(session)&&session.desk_writes?.includes('/api/sales-desk')&&['admin','finance'].includes(session.role)
+  const candidates=tab==='candidates'&&canReview
+  const [scope,setScope]=useState({view:'candidates',q:'',client,brand:'',offset:0})
+  const [term,changeTerm]=useState('')
+  const narrow=patch=>setScope(prev=>({...prev,offset:0,...patch}))
+  const query=candidates?scope:split?{view:'split',date:day,account:acct,client:values.client,...history}:values
   const url=path+'?'+new URLSearchParams(query)
   const {data:loaded,loading,error,retry}=useRead(url)
   // Keep the page and unrelated drafts in place while re-reading the saved bill.
@@ -437,13 +478,17 @@ function CollectionPanel({session,account='',client='',initial,initialBill='',in
   return <Drawer className="cd-drawer" title="应收与回款" subtitle="按客户、品牌和账期跟进 · 仅在 ERP 内登记" onClose={close}>
     <div className="stack">
       <Tabs label="回款功能" value={tab} onChange={v=>{if(!busy){inform('');switchTab(v)}}}
-        options={[['queue','应收催收'],...((session.agent_feed||session.role==='admin'||split)?[['split','千川回款分账']]:[])]}/>
-      {!split&&<form className="row" onSubmit={e=>{e.preventDefault();update({q:q.trim()})}}>
+        options={[['queue','应收催收'],...(canReview?[['candidates','待核回款']]:[]),...((session.agent_feed||session.role==='admin'||split)?[['split','千川回款分账']]:[])]}/>
+      {candidates?<form className="row" onSubmit={e=>{e.preventDefault();narrow({q:term.trim()})}}>
+        <input type="search" aria-label="搜索待核回款" value={term} onChange={e=>changeTerm(e.target.value)} maxLength={120} placeholder="客户、品牌、单号、SKU 或商品名称"/>
+        <Button type="submit" kind="primary">查询</Button>
+        <Button onClick={()=>{changeTerm('');narrow({q:'',client:'',brand:''})}}>清除筛选</Button>
+      </form>:!split&&<form className="row" onSubmit={e=>{e.preventDefault();update({q:q.trim()})}}>
         <input type="search" aria-label="搜索应收" value={q} onChange={e=>search(e.target.value)} maxLength={120} placeholder="客户、品牌、单号、SKU、标签或负责人" disabled={busy}/>
         <Button type="submit" kind="primary" disabled={busy}>查询</Button><Button onClick={clear} disabled={busy}>清除筛选</Button>
       </form>}
       {notice&&<p className="cd-note" role="status">{notice}</p>}
-      {!split&&draft&&data?.access.sales&&canWrite&&<section className="cd-draft">
+      {!split&&!candidates&&draft&&data?.access.sales&&canWrite&&<section className="cd-draft">
         <div className="between"><b>未提交的跟进草稿 · {draft.bill}</b>
           <Button kind="link" disabled={busy} onClick={()=>preserve(null)}>丢弃草稿</Button></div>
         <textarea aria-label="未提交的跟进草稿" readOnly value={draft.note}/>
@@ -454,7 +499,7 @@ function CollectionPanel({session,account='',client='',initial,initialBill='',in
       {error&&<p role="alert">{error}<Button kind="link" onClick={retry}>重新读取</Button></p>}
       {data&&<>
         {data.dual&&<p className="cd-note">双人审批已开启。确认应收、凭证核销、跨月复核与分账须由另一位有权限的员工复核后生效。</p>}
-        {split?<Split key={JSON.stringify([day,acct,values.client])} {...{data,account:acct,client:values.client,clear,setDay,submit,busy,canWrite,pageHistory}}/>:
+        {candidates?<Candidates data={data} open={onSales} query={scope} set={narrow} retry={retry}/>:split?<Split key={JSON.stringify([day,acct,values.client])} {...{data,account:acct,client:values.client,clear,setDay,submit,busy,canWrite,pageHistory}}/>:
           <fieldset className="stack cd-pool" disabled={busy}>
             <Queue {...{data,session,filters:values,set:update,clear,submit,busy,onSales,draft}}/>
           </fieldset>}

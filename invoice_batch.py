@@ -3,9 +3,10 @@ import json
 import trade
 import finance_control
 import sales_adjustments
+import invoice_totals
 
 FIELDS = {'line_id', 'title_id', 'in_no', 'incoming', 'in_qty', 'in_amount',
-          'in_diff_reason', 'in_diff_confirmed', 'note'}
+          'in_diff_reason', 'in_diff_confirmed', 'receipt_qty', 'receipt_ref', 'note'} | invoice_totals.FACE_FIELDS
 
 
 def mark_duplicates(db, lines):
@@ -83,6 +84,8 @@ def submit(db, who, data, version):
                         raise ValueError(f'第 {index} 行订单号和 SKU 对应多条待回录申请，请逐行核对')
             titles = {row['id']: dict(row) for row in db.execute('SELECT * FROM sd_titles')}
             issues, _ = invoice_export.review_candidates(db, list(lines.values()), rights, states, titles)
+        faces = (invoice_totals.prepare_faces(entries, lines, who['name'], today)
+                 if transition == 'invoice' else {})
         applications = []
         for index, (entry, (key, line)) in enumerate(zip(entries, lines.items()), 1):
             state = states[key]
@@ -99,7 +102,7 @@ def submit(db, who, data, version):
                 application = dict(entry, kind=line['invoice_kind'], name=(line.get('name_map') or {}).get('outgoing',line['source']['goods_name']),
                                    amount=totals['net'], out_qty=desk._invoice_qty(line, totals))
             try:
-                desk._invoice(db, transition, application, line, who['name'], today)
+                desk._invoice(db, transition, application, line, who['name'], today, face=faces.get(key))
                 if recording or handing_off:
                     # Make earlier rows visible to invoice and handoff reference checks.
                     # A later conflict rolls back every row and the journal together.

@@ -2,7 +2,7 @@ import {NameSummary} from './FourNames.jsx'
 import React,{useState} from 'react'
 import {api,post,useRead} from './liveApi.js'
 import {Button,Tag,money,number} from './ui.jsx'
-import {eligible,checkRow,collectBatch,pasteRows} from './InvoiceBatch.jsx'
+import {eligible,checkRow,collectBatch,pasteRows,groupFaces,IncomingGroups,clearFaceChecks} from './InvoiceBatch.jsx'
 import {previewIssued,issuedEntries} from './issuedPaste.js'
 import {InvoiceCards} from './InvoiceOverview.jsx'
 import './invoicePool.css'
@@ -54,9 +54,10 @@ function ReviewBatch({rows,titles,cancel,commit}){
    title_id:r.invoice_request.title_id,note:r.invoice_request.note||'',in_no:'',incoming:r.name_map?.incoming||'',in_qty:'',in_amount:'',in_diff_reason:'',in_diff_confirmed:false
  }])))
  const [text,paste]=useState(''),[confirmed,confirm]=useState(false),[error,fail]=useState('')
- const checks=rows.map(r=>checkRow(r,marks[keyOf(r)],titles))
+ const groups=groupFaces(rows,marks)
+ const checks=rows.map(r=>checkRow(r,marks[keyOf(r)],titles,groups.get(marks[keyOf(r)].in_no.trim().toUpperCase())))
  const valid=checks.every(c=>c.entry)&&!text.trim()
- function update(next){setMarks(next);confirm(false);fail('')}
+ function update(next,review=false){setMarks(review?next:clearFaceChecks(next));confirm(false);fail('')}
  function fill(){
    try{update(pasteRows(text,rows,marks));paste('')}catch(e){fail(e.message)}
  }
@@ -77,7 +78,7 @@ function ReviewBatch({rows,titles,cancel,commit}){
     const key=keyOf(r),d=marks[key],check=checks[i]
     const change=patch=>update({...marks,[key]:{...d,...patch}})
     const field=(name,label,size,mode='text')=><label>{label}
-     <input value={d[name]} maxLength={size} inputMode={mode} autoComplete="off" onChange={e=>change({[name]:e.target.value,in_diff_confirmed:false})}/>
+     <input value={d[name]??''} maxLength={size} inputMode={mode} autoComplete="off" onChange={e=>change({[name]:e.target.value,in_diff_confirmed:false})}/>
     </label>
     return <article key={key}>
      <strong>{i+1}. {r.client} · {r.source.order_no} · {r.sku}</strong>
@@ -87,6 +88,7 @@ function ReviewBatch({rows,titles,cancel,commit}){
      <div className="ip-entry">
       {field('in_no','进项票号',64)}{field('incoming','进项品名',120)}
       {field('in_qty','进项件数',9,'numeric')}{field('in_amount','进项行金额（元）',15,'decimal')}
+      {field('receipt_qty','实际收货件数（选填）',9,'numeric')}{field('receipt_ref','收货凭证号（有实收时必填）',120)}
      </div>
      {check.diff&&<>
       {field('in_diff_reason','数量差异说明',200)}
@@ -95,6 +97,7 @@ function ReviewBatch({rows,titles,cancel,commit}){
      <small>{check.errors.join(' · ')||'核对通过'}</small>
     </article>
   })}
+  <IncomingGroups {...{groups,marks,update}}/>
   {text.trim()&&<p role="alert">请先填入粘贴的明细或清空文本。</p>}
   <label className="ip-tick"><input type="checkbox" disabled={!valid} checked={confirmed} onChange={e=>confirm(e.target.checked)}/>已逐行核实进项、票种和抬头，确认 {rows.length} 行，共 {money(sum(rows))}</label>
   <div className="row"><Button kind="primary" disabled={!confirmed||!valid} onClick={submit}>审核通过并转待开票</Button><Button onClick={cancel}>取消</Button></div>
@@ -219,7 +222,7 @@ function IssuedBatch({rows,cancel,commit}){
  </section>
 }
 
-function PoolPage({data,edit,choose,range,navigate,commit,download}){
+function PoolPage({data,edit,choose,range,navigate,commit,download,preflight}){
  const {rows,total,offset,limit,counts}=data
  const [keys,select]=useState([]),[action,act]=useState(null)
  const handing=range.status==='ready'
@@ -250,6 +253,10 @@ function PoolPage({data,edit,choose,range,navigate,commit,download}){
     <Button kind="primary" disabled={!counts.ready.count} onClick={()=>download(data)}>导出待开票 Excel（{number(counts.ready.count)} 行）</Button>:
     <Button kind="soft" disabled={!counts.ready.count} onClick={()=>navigate({status:'ready',offset:0})}>查看待开票并导出（{number(counts.ready.count)}）</Button>}
   </div>
+  {handing&&<div className="row">
+    <Button disabled={!counts.ready.count} onClick={preflight}>检查开票资料</Button>
+    <span className="sub">开票服务商未接入。请导出 Excel 交给财务，外部开票后回录实票。</span>
+  </div>}
   {!!selected.length&&<div className="ip-bulk between">
    <strong>本页已选 {selected.length} 行 · {money(sum(selected))}</strong>
    <div className="row">
@@ -327,6 +334,15 @@ export default function InvoicePool({edit,choose,range,setRange}){
    wait(true);fail('');say('')
    try{say(await task())}catch(e){fail(e.message)}finally{wait(false)}
  }
+ function preflight(){
+   run(async()=>{
+     const {start,end,q}=range
+     const result=await api(path+'?'+new URLSearchParams({view:'invoice_preflight',start,end,q:q||''}))
+     if(result.version!==data.version||result.count+result.unchecked!==data.counts.ready.count)
+       throw Error('可开票明细已变化，请刷新开票池后重新核对。')
+     return '已核对 '+number(result.count)+' 行，合计 '+money(result.total_cents)+'。另有 '+number(result.unchecked)+' 行待核对进项整票。本次仅检查资料，未提交开票。'
+   })
+ }
  function commit(action,entries){
    run(async()=>{
      const result=await post(path,{action,entries,version:data.version})
@@ -352,6 +368,6 @@ export default function InvoicePool({edit,choose,range,setRange}){
   {busy&&<p role="status">正在处理，请稍候…</p>}
   {dirty?<p className="sub">筛选条件已变更，请点击查询。</p>:loading?<p role="status">正在读取开票池…</p>:
    error||!data?<div role="alert" className="sd-error">{error||'无法读取开票池'} <Button onClick={()=>navigate({offset:0})}>重新查询</Button></div>:
-   <PoolPage key={url+'-'+data.version} {...{data,edit,choose,range,navigate,commit}} download={d=>run(()=>exportReady(range,d.version,d.counts.ready))}/>}
+   <PoolPage key={url+'-'+data.version} {...{data,edit,choose,range,navigate,commit,preflight}} download={d=>run(()=>exportReady(range,d.version,d.counts.ready))}/>}
  </fieldset>
 }

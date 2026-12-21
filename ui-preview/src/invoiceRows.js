@@ -23,6 +23,8 @@ export function statementRows(rows, invoices, label, groups=[]) {
  if(invoices)fields.push('外部交接流水','交接登记人','交接日期','红字票及冲减金额（本行）','红字票整票核对','冲减后销项净额','冲减后销项件数','历史申请及原票（不累加）')
  fields.push('下单月状态','跨期调整说明','关联团次','归团状态','实物应退件数','回库凭证已核件数','回库凭证未核件数','拦截件数')
  fields.push('原单品名','上游供应商','进项票品名','吉客云库存品名','内部台账品名','下游销项品名','库存规格','映射审核人')
+ if(!invoices)fields.push('上游开票数量','上游开票金额','进项数量差异说明')
+ fields.push('实际收货件数','收货凭证号','进项行金额差额','差异票面总额（整票勿累加）','整票金额差异说明','差异核对人','差异核对日期')
  const records=[fields]
  for(const r of rows){
    const s=r.source,i=r.invoice,a=i?.issued
@@ -58,6 +60,10 @@ export function statementRows(rows, invoices, label, groups=[]) {
      r.group_match?.code||'',r.group_match?.status||'',r.expected_return,r.verified_return,r.unverified_return,r.intercepted)
    const m=i?.name_map||r.name_map
    record.push(s.goods_name,m?.supplier,i?.incoming||m?.incoming,m?.product.name,m?.ledger||s.goods_name,i?.name||m?.outgoing,m?.product.spec,m?.actor)
+   if(!invoices)record.push(i?.in_qty,yuan(i?.in_amount),i?.in_diff_reason)
+   const face=i?.in_face,approval=face||(i?.in_diff_confirmed?i:null)
+   record.push(i?.receipt_qty,i?.receipt_ref,Number.isSafeInteger(i?.in_amount)?yuan(i.in_amount-r.supply_total):'',
+      yuan(face?.amount),face?.reason,approval?.actor,approval?.day)
    records.push(record)
  }
  return records

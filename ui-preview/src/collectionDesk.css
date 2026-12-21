@@ -94,3 +94,12 @@
 .cd-line,.cd-form{grid-template-columns:minmax(0,1fr)}
 .cd-line{border-top:1px solid var(--line);padding-top:9px}
 }
+
+.cd-candidate{display:grid;grid-template-columns:minmax(0,1fr) minmax(145px,auto) auto;align-items:center;gap:14px;border-top:1px solid var(--line);padding:14px 0;font-size:14px}
+.cd-candidate b{color:var(--pine)}
+.cd-candidate small{margin-top:3px}
+.cd-candidate button{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+@media(max-width:580px){
+  .cd-candidate{grid-template-columns:minmax(0,1fr) auto;gap:8px}
+  .cd-candidate>div:first-child{grid-column:1/-1}
+}

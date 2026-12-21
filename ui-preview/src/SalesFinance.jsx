@@ -92,7 +92,7 @@ export function Receivable({data,today,open,save,value}){
  return <section className="sd-section">
   <div className="between"><h3>{line.client} · {line.brand}</h3>{old&&open&&<Button kind="soft" onClick={()=>open(line.client,old.bill)}>在应收池查看</Button>}</div>
   {data.dual&&<p className="sd-hint">已启用双人审批。应收与退回凭证由另一位财务或管理员核准后生效。</p>}
-  <p>退款后净额 <strong>{money(totals.net)}</strong>{old&&<> · 本池已核销 {money(received)}</>}</p>
+  <p>退款后净额 <strong>{money(totals.net)}</strong>{(old||received>0)&&<> · 本池已核销 {money(received)}</>}</p>
   {old&&<div className="sd-hint">{old.bill} · {old.company} · {old.actor} 于 {old.registered} 核定
     <p>{changed?'调整前余额':'未收余额'} {money(old.principal-received)}</p></div>}
   {!!data.cash_returns?.length&&<details><summary>退回凭证 · {data.cash_returns.length} 笔</summary>
@@ -105,7 +105,7 @@ export function Receivable({data,today,open,save,value}){
   </div>}
   {adjustment?.excess>0&&!totals.pending&&line.source.status==='9090'&&!line.invoice?.review?
    <ReturnProof {...{data,today,save,value}}/>:block?<p className="sd-error">{block}</p>:(!old||changed)&&<>
-   <p className="sub">{changed?'售后已改变应收依据，原单暂停催收，请复核剩余未收金额。':'仅对有欠款凭据的明细建单。已在吉客云财务单或 ERP 应收中登记过的，请直接认领原单。'}</p>
+   <p className="sub">{changed?'售后已改变应收依据，原单暂停催收，请复核剩余未收金额。':'请先核对到账及退回记录，销售净额不代表实际欠款。仅对有欠款凭据的明细建单。已在吉客云财务单或 ERP 应收中登记过的，请直接认领原单。'}</p>
    <form className="sd-grid" onSubmit={submit}>
      {field('bill','应收明细号',{maxLength:80,readOnly:!!old,placeholder:'每个商品行使用唯一明细号'})}
      {field('company','我方收款主体',{maxLength:120,readOnly:!!old})}

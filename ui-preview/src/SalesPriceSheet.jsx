@@ -35,6 +35,7 @@ export function PriceChecks({items}){
         {r.qty!=null&&r.qty!==v.qty?'（原单 '+r.qty+' 件）':''}</strong>
       <p>{v.client||'缺客户'} · {v.brand||'缺品牌'} · {v.platform||'缺平台'} ｜ {rate(v)}</p>
       <small>吉客云商品销售额 {money(r.amount)} · 对下减原单 {money(r.delta)} · {r.rule?(r.rule.starts?'活动价':'基础价')+' '+rate(r.rule):'无适用客户价目'}</small>
+      <p>{r.contract?'下单日合同 · '+rate(r.contract)+' · '+r.contract.supply_ref+' / '+r.contract.sale_ref:'未核合同'}</p>
       {r.saved&&<p>已核 {r.saved.client} · {r.saved.brand} · {r.saved.platform} · {r.saved.sku} ｜ {rate(r.saved)}</p>}
       <p className={r.issues.length?'sd-error':r.variance?'sd-warn':'sub'}>{r.issues.join('、')||(r.registered?'与已核价记录一致，跳过写入':'可新增核价')}{r.variance?' · 金额差异、原单销售额缺失或零价须复核':''}</p>
     </article>
@@ -43,6 +44,7 @@ export function PriceChecks({items}){
 
 export default function SalesPriceSheet({filters,retry,wait}){
   const [message,say]=useState(''),[sheet,setSheet]=useState(null),[notice,alert]=useState('')
+  const [business,changeBusiness]=useState('')
   const [note,record]=useState(''),[confirmed,agree]=useState(false),[variance,accept]=useState(false)
   const items=sheet?.items||[]
   const fresh=items.filter(r=>!r.registered)
@@ -77,7 +79,7 @@ export default function SalesPriceSheet({filters,retry,wait}){
     if(!canSave)return
     run(async()=>{
       const result=await post(endpoint,{action:'batch_sheet',version:sheet.version,rows:fresh.map(r=>r.values),
-        confirmed,confirm_variance:variance,note:note.trim()})
+        confirmed,confirm_variance:variance,note:note.trim(),...(business.trim()?{business_type:business.trim()}:{})})
       setSheet(null)
       const after=await post(endpoint,sheet.input)
       if(!result.ok||result.version!==after.version||digest(items)!==digest(after.items)||after.items.some(r=>r.issues.length||!r.registered))
@@ -99,6 +101,7 @@ export default function SalesPriceSheet({filters,retry,wait}){
       <PriceChecks items={items}/>
       {issues.length>0?<p className="sd-error">本批未写入，请按提示核对后重新上传。已核价行需单独复核，不能批量覆盖。</p>:fresh.length>0&&<>
         <p>新增对下销售额 {money(fresh.reduce((total,{values:v})=>total+v.sale*v.qty,0))}。仅登记订单核价，不改客户价目、吉客云原单或应收。</p>
+        <label>价表业务类型<input maxLength={120} value={business} onChange={e=>{changeBusiness(e.target.value);agree(false)}} placeholder="可选，按每行客户、品牌和平台匹配成本"/></label>
         <label>定价依据<input maxLength={200} value={note} onChange={e=>{record(e.target.value);agree(false)}} placeholder="合同编号或客户确认记录"/></label>
         {needCheck&&<label className="sd-ar-check"><input type="checkbox" checked={variance} onChange={e=>{accept(e.target.checked);agree(false)}}/>已逐行复核零价、原单金额缺失或差额，并在依据中说明</label>}
         <label className="sd-ar-check"><input type="checkbox" checked={confirmed} onChange={e=>agree(e.target.checked)}/>已核对客户、品牌、SKU、平台、数量和价格</label>

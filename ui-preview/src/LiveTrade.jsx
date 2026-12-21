@@ -230,6 +230,7 @@ function InvoiceOrderRows({data,openDesk,setDetail,session,memory}){
                 <div className="sub">{meta?(item?.client||'客户待核对'):'—'}</div>
                 <button type="button" onClick={()=>setDetail(source)}>{r.goods_name||'商品名未提供'}</button>
                 <NameSummary mapping={item?.name_map}/>
+                <Button kind="link" onClick={()=>openDesk('sales-desk',{order:source,initial:'notes'})}>订单备注</Button>
                 {finance&&item&&<Button kind="link" onClick={()=>openDesk('sales-desk',{order:source,initial:'invoice'})}>四方品名</Button>}
                 <div className="sub">{r.sku||'—'} {r.gift===1&&<Tag>赠品</Tag>}</div>
               </div>
