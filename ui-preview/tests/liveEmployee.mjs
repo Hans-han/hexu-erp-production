@@ -948,7 +948,8 @@ async function reportDialog(t,delivery,{mobile=false,info=boundEmployee}={}){
   await click(page,'业务助手')
   const dialog=page.getByRole('dialog',{name:'业务助手'})
   await click(dialog,'我的飞书')
-  return dialog
+  // Switching tabs also changes the drawer's accessible name.
+  return page.getByRole('dialog',{name:'我的飞书',exact:true})
 }
 
 for(const mobile of [false,true])test('正式包 · 飞书日报订阅'+(mobile?'手机':'桌面')+'确认保存、核对回执和取消，不改周月选项',async t=>{
@@ -1045,7 +1046,7 @@ test('正式包 · 飞书二维码在本机生成，核对码仅用于当前确�
   }})
   await click(page,'设置')
   await click(page.getByRole('dialog'),'我的飞书')
-  const dialog=page.getByRole('dialog',{name:'业务助手'})
+  const dialog=page.getByRole('dialog',{name:'我的飞书',exact:true})
   await dialog.getByText(/默认关闭，需本人勾选并保存/).waitFor()
   assert.deepEqual(reports,[])
   await click(dialog,'扫码绑定飞书')
