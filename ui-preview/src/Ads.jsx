@@ -11,6 +11,8 @@ import {fixedCompany} from './liveReporting.js'
 import {monthlyCSV,downloadCSV} from './adMonitorRows.js'
 import {useRead} from './liveApi.js'
 import {accountRunway,clientRunway,comparisonWindow,completeSum,formatDays,monitorIndex,spendDifference} from './adRunway.js'
+import {prioritizeDirectory} from './adPriority.js'
+import AdPriorityButton from './AdPriorityButton.jsx'
 import './ads.css'
 
 const views=[['daily','日耗明细'],['rebate','返点试算'],['month','月度核对']]
@@ -36,9 +38,9 @@ function Runway({value,group}){
  </div>
 }
 
-function AdDirectory({monitor,today,day,setDay,go,route,directory,update}){
+function AdDirectory({monitor,today,day,setDay,go,route,directory,update,adPriority,setAdPriority}){
  const {q,open,activeOnly}=directory, accounts=route.view==='accounts'
- const {rows,companies}=adDirectory(day,q,activeOnly)
+ const matches=adDirectory(day,q,activeOnly)
  const windowDays=comparisonWindow(day,today)
  const {observation,end,previous,current}=windowDays
  const watch=Boolean(monitor&&today&&observation)
@@ -61,6 +63,10 @@ function AdDirectory({monitor,today,day,setDay,go,route,directory,update}){
   }
   return snapshots.get(a.id)
  }
+ const {rows,companies}=watch&&adPriority?prioritizeDirectory(matches,a=>{
+  const {daily,runway}=snapshot(a,a.client)
+  return {spend:daily[6],balance:runway?.balance}
+ }):matches
  function numbers(c,group,stats,account=null){
   const ids=group===c.accounts?idsOf(c):group?.map(a=>a.id)
   const daily=account?snapshot(account,c).daily:recent.map(date=>cost(ids,date))
@@ -135,6 +141,7 @@ function AdDirectory({monitor,today,day,setDay,go,route,directory,update}){
   <Tabs options={[['clients','客户清单'],['accounts','投放账户']]} value={accounts?'accounts':'clients'} onChange={view=>go({page:'ads',view})}/>
   <section className="panel">
    <div className="panel-head ax-filter"><label className="ax-query"><IconSearch size={17}/><input type="search" placeholder="筛选客户、投放名称或账户 ID" aria-label="筛选客户与账户" value={q} onChange={e=>update({q:e.target.value})} onKeyDown={selectMatch}/></label>
+   {watch&&<AdPriorityButton active={adPriority} onChange={setAdPriority} date={end}/>}
    <label className="ax-active"><input type="checkbox" checked={activeOnly} onChange={e=>update({activeOnly:e.target.checked})}/>仅看当日有消耗</label>
    <span className="ax-meta">{(q||activeOnly)?'匹配 ':''}{companies.length} 家客户 · {rows.length} 个账户</span>
    {(q||activeOnly)&&<Button kind="link" onClick={clear}>查看全部 {accountList.length} 户</Button>}</div>
@@ -191,14 +198,14 @@ function Daily({day,setDay,trialIds,c,goView,account,monthly,fixed,range}){
  {monthly&&<p className="sub">{account&&'仅统计所选账户归属当前客户的日期。'}缺报时不补零，此页仅核对，不执行月结。</p>}
  </>
 }
-export function Ads({openDesk,session,route,day,setDay,go,directory,update,rates,setRates,range,setRange}){
+export function Ads({openDesk,session,route,day,setDay,go,directory,update,rates,setRates,range,setRange,adPriority,setAdPriority}){
  const c=clients.find(c=>c.id===route.client)
  if(route.client&&(!c||route.account&&!c.accounts.some(a=>a.id===route.account)))return <section className="stack">
    <div className="page-heading"><h1>客户与广告</h1><DayPick day={day} setDay={setDay}/></div>
    <div className="panel empty">所选日期没有该客户或账户的归属记录，请选择其他日期。<Button kind="link" onClick={()=>go({page:'ads'})}>返回客户清单</Button></div>
  </section>
  const monitor=session?.desk_access?.includes('/api/ad-monitor')?context=>openDesk('ad-monitor',{through:day,...context}):null
- if(!c)return <AdDirectory today={session?.today} {...{monitor,route,day,setDay,go,directory,update}}/>
+ if(!c)return <AdDirectory today={session?.today} {...{monitor,route,day,setDay,go,directory,update,adPriority,setAdPriority}}/>
  const {account='',view='daily'}=route
  const ids=account?[account]:idsOf(c)
  const fixed=!account&&ids.companyId&&route.fixedDay&&view!=='rebate'?fixedCompany(c.id,route.fixedDay):null

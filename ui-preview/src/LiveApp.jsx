@@ -235,6 +235,7 @@ export function App({session,adsError}){
  const start=canVisit(session,shortcut)?shortcut:initial
  const [scope,setScope]=useState({route:start,day:LAST_DAY,range:null,last:null})
  const [tradeDay,setTradeDay]=useState(session.today)
+ const [adPriority,setAdPriority]=useState(true)
  const {route,day,range}=scope, page=route.page
  selectAdsDay(day)
  const selected=adTarget(route,scope.last)
@@ -415,11 +416,11 @@ export function App({session,adsError}){
       </>}{session.desk_access?.includes('/api/collection-desk')&&<Button onClick={()=>openDesk('collection-desk')}>{deskLabels(session).collection}</Button>}</div>
       {!custom&&!sales&&
       <p className="sub">当前岗位未授权查看千川日报和吉客云销售明细。</p>}</section>
-   </div>):scopeWarning&&(page==='ads'||page==='finance')?scopeWarning:page==='ads'?<Ads {...props} directory={directory} update={vals=>setDirectory(old=>({...old,...vals}))} rates={rates} setRates={setRates} range={range} setRange={setRange}/>:page==='trade'?<Trade key={index.current} {...business} memory={memory.current}/>:<Finance {...business} openSettings={()=>open('settings')}/>}</React.Suspense></main>
+   </div>):scopeWarning&&(page==='ads'||page==='finance')?scopeWarning:page==='ads'?<Ads {...props} {...{adPriority,setAdPriority}} directory={directory} update={vals=>setDirectory(old=>({...old,...vals}))} rates={rates} setRates={setRates} range={range} setRange={setRange}/>:page==='trade'?<Trade key={index.current} {...business} memory={memory.current}/>:<Finance {...business} openSettings={()=>open('settings')}/>}</React.Suspense></main>
   </div>
   <nav className="nav-mobile" aria-label="主导航">{menu}</nav>
   {(overlay==='find'||overlay.startsWith('pick-'))&&<Finder key={overlay} pick={overlay.startsWith('pick-')?overlay.slice(5):''} {...{go,close,last,day,adAccess,stock,session}}/>}
-  {overlay==='desk'&&desk&&<DeskHost {...{desk,session,close,openDesk,day}}/>}
+  {overlay==='desk'&&desk&&<DeskHost {...{desk,session,close,openDesk,day,adPriority,setAdPriority}}/>}
   {overlay==='contracts'&&session.can_manage_contracts&&hasModule(session,'ads')&&<ContractPanel close={()=>open('settings')}/>}
   {overlay==='staff'&&session.role==='admin'&&<React.Suspense fallback={<p role="status">正在读取员工账号…</p>}><StaffAdmin session={session} close={close} onHandoff={name=>openDesk('collection-desk',{initialBill:'负责人='+name})}/></React.Suspense>}
   {overlay==='feishu-setup'&&<Preferences shortcut {...{close,session,open}}/>}

@@ -69,6 +69,12 @@ class TestClient:
 def ui_session():
     client=TestClient()
     client.login()
+    # Put a verified individual balance on the lowest-spend sample account.
+    import ad_monitor
+    now = ad_monitor._now()
+    client.call('/api/ad-monitor', dict(action='balance', day=now.date().isoformat(),
+        time=now.strftime('%H:%M'), account_id='190000000000987652', company_id='36',
+        reference='演练余额凭据', balance='200000', version=0))
     # Stage one reviewed line in this disposable fixture for the pool preflight.
     path = '/api/sales-desk'
     pool = client.call(path+'?view=invoice_pool&start=2000-01-01&end=2099-12-31&status=pending')

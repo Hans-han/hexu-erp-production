@@ -7,6 +7,8 @@ import {post,useRead} from './liveApi.js'
 import {splitColumns,splitWarnings,decimal,filteredRows,nextDay,subtotal,reportCSV,downloadCSV} from './adMonitorRows.js'
 import {formatDays,monitorRunway} from './adRunway.js'
 import {shift} from './rebateMath.js'
+import {prioritizeAccounts} from './adPriority.js'
+import AdPriorityButton from './AdPriorityButton.jsx'
 import './adMonitor.css'
 
 const endpoint='/api/ad-monitor'
@@ -128,7 +130,7 @@ function Table({rows,monitor,report,editable,onCollection,success}){
   </table>
 }
 
-function Results({data,session,client,account,clear,onCollection,retry,saved,changeDay}){
+function Results({data,session,client,account,clear,onCollection,retry,saved,changeDay,adPriority,setAdPriority}){
   const [q,query]=useState('')
   const [status,filter]=useState('')
   const [page,go]=useState(0)
@@ -136,7 +138,10 @@ function Results({data,session,client,account,clear,onCollection,retry,saved,cha
   const monitor=s.kind==='monitor'
   const editable=data.editable&&session.desk_writes?.includes(endpoint)
   const all=filteredRows(data.rows,client,account,q,'')
-  const rows=filteredRows(all,'','','',status)
+  const filtered=filteredRows(all,'','','',status)
+  const rows=monitor&&adPriority?prioritizeAccounts(filtered,r=>({
+    spend:r.yesterday_cents, balance:monitorRunway(r).balance
+  })):filtered
   const offset=Math.min(page,Math.max(0,Math.ceil(rows.length/PAGE)-1))
   const verified=saved&&data.rows.find(r=>r.account_id===saved.id)?.[saved.action+'_version']===saved.version
   const missing=rows.filter(r=>r.missing.length).length
@@ -169,6 +174,7 @@ function Results({data,session,client,account,clear,onCollection,retry,saved,cha
         <option value="">全部状态（{all.length}）</option><option value="low">不足两日（{low}）</option>
         <option value="pending">无法判定（{unknown}）</option><option value="ok">未触发（{all.length-low-unknown}）</option>
       </select>}
+      {monitor&&<AdPriorityButton active={adPriority} date={s.end} onChange={active=>{go(0);setAdPriority(active)}}/>}
       <Button kind="soft" disabled={!rows.length} onClick={()=>download(rows,s,data.day)}>导出筛选结果</Button>
     </div>
     {monitor&&<QcMonthlyReview upload={editable}/>}
@@ -195,7 +201,7 @@ function Results({data,session,client,account,clear,onCollection,retry,saved,cha
   </>
 }
 
-export default function AdMonitor({session,account='',client='',day,close,onCollection}){
+export default function AdMonitor({session,account='',client='',day,close,onCollection,adPriority,setAdPriority}){
   const [kind,choose]=useState('monitor')
   const [scoped,keep]=useState(true)
   const [selected,change]=useState(day||session.today)
@@ -217,7 +223,7 @@ export default function AdMonitor({session,account='',client='',day,close,onColl
       {!selected?<p>请选择观察日。</p>:result.loading?<p role="status">正在核对日报…</p>:
         result.error||!Array.isArray(result.data?.rows)?<div role="alert">{result.error||'暂时无法读取日报'} <Button onClick={result.retry}>重试</Button></div>:
         <Results key={selected+kind+scoped} data={result.data} client={scoped?client:''} account={scoped?account:''} clear={()=>keep(false)}
-          {...{session,onCollection,retry,saved,changeDay}}/>}
+          {...{session,onCollection,retry,saved,changeDay,adPriority,setAdPriority}}/>}
     </div>
   </Drawer>
 }

@@ -19,7 +19,7 @@ class DeskBoundary extends React.Component {
   }
 }
 
-export function DeskHost({desk,session,close,openDesk,day}){
+export function DeskHost({desk,session,close,openDesk,day,adPriority,setAdPriority}){
   const {name,account='',client='',order=null,initial}=desk
   if(!session.desk_access?.includes('/api/'+name))return null
   const props={session,close}
@@ -32,7 +32,7 @@ export function DeskHost({desk,session,close,openDesk,day}){
          onCollection={collection?(client,initialBill)=>openDesk('collection-desk',{client,initialBill}):null}/>:
        name==='collection-desk'?<Collections {...props} account={account} client={client} initial={initial} initialDay={desk.initialDay} initialBill={desk.initialBill}
          onSales={session.desk_access.includes('/api/sales-desk')?(line_id,initial)=>openDesk('sales-desk',line_id?{order:{line_id},initial}:{initial:'report'}):null}/>:
-       <Monitor {...props} account={account} client={client} day={desk.through?observation:session.today}
+       <Monitor {...props} {...{adPriority,setAdPriority}} account={account} client={client} day={desk.through?observation:session.today}
         onCollection={collection?(id,initialDay,client)=>openDesk('collection-desk',{account:id,initialDay,client,initial:'split'}):null}/>}
     </Suspense>
   </DeskBoundary>
