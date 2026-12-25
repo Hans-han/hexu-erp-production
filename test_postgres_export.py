@@ -37,6 +37,8 @@ class ExportTests(unittest.TestCase):
         self.assertIn(b'"erp_users" ("id") ON DELETE CASCADE;', sql)
         self.assertIn(b'"daily" bigint DEFAULT 0 NOT NULL', sql)
         self.assertIn(b'CHECK (daily IN (0,1))', sql)
+        self.assertIn(b"CHECK (job IN ('operations','finance','sales'))", sql)
+        self.assertIn(b'CREATE TABLE hexu_restore."staff_sales_scopes"', sql)
         self.assertIn(b"CHECK (need IN ('none','normal','special','pending'))", sql)
         self.assertIn(b'CHECK (eligible BETWEEN 0 AND spend)', sql)
         self.assertIn(b'CREATE UNIQUE INDEX "fin_pending"', sql)

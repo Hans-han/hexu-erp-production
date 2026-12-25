@@ -2,6 +2,7 @@
 import unittest
 
 import sales_desk as desk
+import sales_pricing
 import test_sales_batch as batch
 import test_sales_desk as fx
 import test_sales_price_sheet as sheet
@@ -179,3 +180,22 @@ class PricingHttp(unittest.TestCase):
         self.assertTrue(line['price_check']['confirmed'])
         self.assertNotIn('price_check',f.line(who=f.ops)['line'])
         self.assertNotIn('contracts',f.ops.call(path))
+
+class PromotionalGiftNote(unittest.TestCase):
+    def test_keeps_gift_note_separate_from_main_item_and_all_other_audits(self):
+        row = dict(goods_name='（限时多送小样）精华组合', spec='组合',
+                   trade_spec='颜色:共到手45ml+眼油1g;尺码:如图',
+                   gift=0, barcode='BAR-1', trade_sku='BAR-1', sku='SKU-1',
+                   sale_cents=8200, source_sale_unit_cents=8200, qty=1, unit='个')
+        issue = '交易规格与商品规格不一致'
+        self.assertTrue(sales_pricing.promotional_gift_note(row))
+        self.assertEqual(sales_pricing.source_issues(row), [])
+        for changes in (dict(trade_sku='OTHER'), dict(spec='30ml'), dict(goods_name='普通精华'),
+                        dict(trade_spec='颜色:白色;尺码:45ml'), dict(gift=1)):
+            changed=dict(row, **changes)
+            self.assertFalse(sales_pricing.promotional_gift_note(changed))
+            self.assertIn(issue, sales_pricing.source_issues(changed))
+        problems=sales_pricing.source_issues(dict(row, trade_unit='盒', source_sale_unit_cents=8100,
+                                                  combo_sku='PARENT'))
+        self.assertEqual(len(problems),3)
+        self.assertNotIn(issue,problems)

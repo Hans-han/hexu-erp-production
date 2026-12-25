@@ -13,7 +13,7 @@ const pageSize=5
 const available=r=>number(parseUseQty(r.useQuantity))+' '+(stockUnit(r)||'单位未提供')
 
 function InventoryPicker({groups,fields,trial,selection,setSelection,choose}){
-  const {data,error,loading,retry}=useRead('/api/trade/stock?include_jackyun=1')
+  const {data,error,loading,retry}=useRead('/api/trade/stock?include_jackyun=1',{auto:true})
   const [query,setQuery]=useState('')
   const [warehouse,setWarehouse]=useState('')
   const [page,setPage]=useState(0)
@@ -27,7 +27,7 @@ function InventoryPicker({groups,fields,trial,selection,setSelection,choose}){
   },[data,query,warehouse])
   if(loading)return <p role="status">正在读取吉客云库存…</p>
   if(error||view.state!=='ready'||view.partial||data.jackyun.report_error)return <p role="alert">
-    暂无完整库存快照。{!trial&&'可手动登记商品。'} <Button kind="link" onClick={retry}>重新读取</Button>
+    暂无完整库存快照。{!trial&&'可手动登记商品。'} <Button kind="link" onClick={retry}>重试</Button>
   </p>
   const report=data.jackyun
   const asOf=Date.parse((report.end||'').replace(' ','T')+'+08:00')
@@ -151,7 +151,7 @@ function useGuard(dirty,busy,onClose){
   return {prompt,setPrompt,requestClose,remember,resume}
 }
 
-export function GroupEditor({mode,group,groups,day,onClose,onSaved}){
+export function GroupEditor({mode,group,groups,day,onClose,onSaved,historical=false}){
   const [fields,setFields]=useState(()=>initialFields(group,day,mode))
   const initial=useRef(fields)
   const [selection,setSelection]=useState(null)
@@ -205,9 +205,9 @@ export function GroupEditor({mode,group,groups,day,onClose,onSaved}){
       <section className="stack">
         <h2>{manual?'商品未关联吉客云库存':'要放弃尚未保存的更改吗？'}</h2>
         <p>{manual?<>「{fields.item_name}」 · {fields.sku} · {fields.warehouse}<br/>
-          仅登记到 ERP 将无法按库存 ID 核对。需要关联时，请返回选用吉客云库存。</>:'放弃后，本次填写的内容无法恢复。'}</p>
+          {historical?'本机只保存商品资料，不绑定或预占库存。':'仅登记到 ERP 将无法按库存 ID 核对。需要关联时，请返回选用吉客云库存。'}</>:'放弃后，本次填写的内容无法恢复。'}</p>
         <div className="row">
-          <Button data-focus onClick={resume}>{manual?'返回选库存':'继续填写'}</Button>
+          <Button data-focus onClick={resume}>{manual&&!historical?'返回选库存':'继续填写'}</Button>
           {manual?<Button kind="primary" onClick={()=>save(true)}>仅登记 ERP</Button>:
             <Button className="ge-discard" onClick={onClose}>放弃更改</Button>}
         </div>
@@ -244,7 +244,7 @@ export function GroupEditor({mode,group,groups,day,onClose,onSaved}){
             onChange={e=>change('with_item',e.target.checked)}/>同时添加首个商品</label>
         </>}
         {fields.with_item&&<>
-          <InventoryPicker groups={groups} fields={fields} selection={selection} setSelection={setSelection} choose={choose}/>
+          {!historical&&<InventoryPicker groups={groups} fields={fields} selection={selection} setSelection={setSelection} choose={choose}/>}
           {prior&&fields.sku&&!fields.supply&&!fields.cost&&!fields.retail&&<div className="ge-prior">
             <b>商品或履约仓已变更，价格已清空</b>
             <small>上次报价 · {prior.item_name} · {prior.sku} · {prior.warehouse}</small>
@@ -261,7 +261,7 @@ export function GroupEditor({mode,group,groups,day,onClose,onSaved}){
             {input('retail','开团标价（元，选填）',{inputMode:'decimal',required:false})}
           </div>
           {fields.item_name.trim().length>120&&<p className="ge-warn">商品名称与规格合计超过 120 字，请精简。</p>}
-          <p className={selection?'sub':'ge-warn'}>{selection?'已绑定吉客云库存。手改 SKU 或履约仓会解除绑定并清空报价。':
+          <p className={selection?'sub':'ge-warn'}>{historical?'本地快照不支持库存绑定，仅登记商品。':selection?'已绑定吉客云库存。手改 SKU 或履约仓会解除绑定并清空报价。':
             '当前未绑定库存。手填商品仅登记到 ERP，如需绑定请从吉客云库存选用。'}</p>
         </>}
       </fieldset>

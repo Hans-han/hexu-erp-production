@@ -6,8 +6,21 @@
 .fs-setup a {color:#1262bc;text-decoration:underline;text-underline-offset:3px}
 .fs-address {background:#f2f6fc;border-radius:10px;padding:8px 12px 12px}
 .fs-address code {display:block;user-select:all;white-space:normal;font-size:13px;color:#17487e}
-.fs-connect {border-block:1px solid #e0e6ef;display:grid;gap:12px;padding:16px 0}
+.fs-connect {border-block:1px solid #e0e6ef;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;padding:16px 0}
 .fs-connect label {display:grid;gap:4px;font-weight:550}
 .fs-connect input:not([type=checkbox]) {box-sizing:border-box;width:100%;border:1px solid #cdd6e4;padding:10px;border-radius:8px;color:#152a42;font-size:14px}
 .fs-connect .fs-check {display:flex;align-items:baseline;gap:8px;font-weight:400}
-.fs-check input {flex-shrink:0}
+.fs-check input {flex-shrink:0;width:16px;height:16px;accent-color:var(--pine)}
+.fs-setup [role=alert] {padding:10px 12px;border-radius:8px;color:#75410b;background:#fff4e5}
+.fs-provider,.fs-scan {display:grid;grid-template-columns:minmax(0,1fr);gap:8px;border:1px solid var(--line);border-radius:12px;padding:14px;background:#f6faf8}
+.fs-provider .between,.fs-setup .between {flex-wrap:wrap;gap:6px}
+.fs-provider [role=status] .between+.between {margin-top:8px}
+.fs-scan {text-align:center}
+.fs-scan svg {display:block;justify-self:center;width:min(100%,252px);aspect-ratio:1;background:white;fill:#112c25}
+.fs-scan [role=timer] {font-variant-numeric:tabular-nums;font-weight:600;color:var(--pine)}
+.fs-scan .fs-instructions {text-align:left}
+@media(max-width:480px){
+ .fs-connect input:not([type=checkbox]) {font-size:16px}
+ .fs-connect button {min-height:42px;white-space:normal}
+ .fs-scan {padding:10px}
+}

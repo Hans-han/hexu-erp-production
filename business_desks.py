@@ -5,6 +5,7 @@ from urllib.parse import parse_qs
 
 import employee_feishu
 import agent_read
+from access import can_finance, SALES_MAINTENANCE_ACTIONS
 
 SALES = '/api/sales-desk'
 COLLECTION = '/api/collection-desk'
@@ -35,6 +36,9 @@ def allowed(who, path, writing=False):
     shared = who['name'].casefold() == 'preview'
     if not shared and not employee_feishu._personal(who['name']):
         return False
+    if who['role'] == 'sales':
+        return (path in (SALES,COLLECTION) and not shared and
+                (not writing or os.getenv('ERP_DESK_WRITES', 'staff') != 'admin'))
     if path == MONITOR and not agent_read.allowed(who, False):
         return False
     if path == SUBSCRIPTIONS:
@@ -61,6 +65,8 @@ def run(db, who, path, method, data, env):
     if method == 'POST' and isinstance(action,str) and re.fullmatch('[A-Za-z_]{1,40}', action):
         env['erp.info'] = dict(action=action)
     if path == SALES:
+        if (data.get('view') == 'maintenance' or action in SALES_MAINTENANCE_ACTIONS) and not can_finance(who['role']):
+            raise server.ResponseError(403, '资料维护仅对财务与管理员开放')
         import sales_desk as desk
     elif path == COLLECTION:
         import collection_desk as desk
@@ -69,6 +75,16 @@ def run(db, who, path, method, data, env):
     else:
         import period_delivery as desk
     try:
+        if who['role'] == 'sales':
+            if path == COLLECTION:
+                if method == 'GET':
+                    if data.get('view','') not in ('','reminders'):
+                        raise PermissionError
+                elif method != 'POST' or action not in ('claim','follow','reminder','cancel_reminder','release'):
+                    raise PermissionError
+            # The sales handlers have their own restricted views and field projections.
+            # Do not attach group costs or run finance / AI side handlers here.
+            return desk.handle(db, dict(who), method, data)
         if path == SALES and ((method == 'GET' and data.get('view') == 'order_notes')
                               or (method == 'POST' and action == 'order_note')):
             import order_notes

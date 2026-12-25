@@ -42,6 +42,7 @@ class IncomingInvoices(unittest.TestCase):
         self.assertTrue(f.groups()['in']['verified'])
         header, _, first = rows(self.api.pool(view='period_excel'))
         report = dict(zip(header, first))
+        self.assertEqual((report['票种'], report['开票核对状态']), ('无需开票', '无需开票'))
         self.assertEqual([report[k] for k in ('上游供应商','进项票品名','进项票号','进项件数','实际收货件数','收货凭证号',
                           '进项整票状态','进项品名核对依据','进项登记人')],
                          ['独立供方','原厂品名','IN-1','4','5','仓库A','整票金额一致','凭装箱单核准','employee4'])
@@ -156,6 +157,16 @@ class IncomingInvoices(unittest.TestCase):
         self.save(expected=400,in_no='OUT-2',correction_reason='与实票冲突')
         f.sale('invoice_correct',1,expected=400,mode='full',confirmed=True,evidence='冲红凭证',
                out_no='OUT-2',credit_no='out-1',amount=7800,qty=3)
+
+    def test_receipt_pack_is_distinct_from_invoiced_and_received_counts(self):
+        product = dict(sku='JKY:1:12',code='SKU1',barcode='1001',name='精华',owner='供方',spec='30ml×2')
+        with patch('invoice_match.catalog', return_value=[product]):
+            for name in ('精华30ml×3','精华30毫升 * 03','精华 4 x 0.03L'):
+                self.save(expected=400, incoming=name,reason='核对实票')
+            self.save(incoming='精华 0.03L × 2', reason='核对实票', in_qty=4, receipt_qty=5,
+                      receipt_ref='凭证001', in_diff_confirmed=True, in_diff_reason='记录数量差异')
+            saved = self.f.line()['line']['incoming_invoice']
+            self.assertEqual((saved['in_qty'],saved['receipt_qty']),(4,5))
 
     def test_mapping_supplier_and_spec_must_match(self):
         f = self.f

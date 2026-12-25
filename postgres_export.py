@@ -31,6 +31,7 @@ CHECKS = {
     'checker IS NULL OR checker != maker',
 }
 TABLE_CHECKS = {
+    'erp_job_roles': {"job IN ('operations','finance','sales')"},
     'sd_invoice_needs': {"need IN ('none','normal','special','pending')"},
     'cd_returns': {'ref<>original'},
     'inv_parts': {'capacity>0'},

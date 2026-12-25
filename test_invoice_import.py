@@ -53,3 +53,13 @@ class ImportNames(unittest.TestCase):
             excel(b'no workbook')
         with self.assertRaisesRegex(ValueError,'仅支持'):
             parse_file('1.xls',b'x')
+
+    def test_headerless_or_labelled_ab_and_legacy(self):
+        x=jobs.xlsx(['别名1','全称1'],[['别名2','全称2']])
+        self.assertEqual([(r['name'],r['stock_name']) for r in parse_file('ab.xlsx',x,no_header=True)],
+                         [('别名1','全称1'),('别名2','全称2')])
+        text='上家发票品名,吉客云商品名称\n代号,清洁乳'.encode()
+        self.assertEqual(parse_file('t.csv',text)[0]['stock_name'],'清洁乳')
+        self.assertEqual(excel(jobs.xlsx(['发票品名','商品名称'],[['代号','乳液']]))[0]['stock_name'],'乳液')
+        with self.assertRaisesRegex(ValueError,'多个'):
+            excel(jobs.xlsx(['发票品名','吉客云库存名称','库存全称'],[['别名','甲','乙']]))

@@ -1,0 +1,78 @@
+/* Local module filters: native selects retain their managed keyboard semantics. */
+:is(.hx-suite,.hx-picker) :is(.lop-filters,.lw-search,.ls-bar,.la-bar,.hx-picktop) {
+  --hf-border:#c3d6ce;
+  --hf-active:#287663;
+  --hf-ring:#b9dfd1;
+  --hf-hover:#f3faf6;
+}
+:is(.hx-suite,.hx-picker) :is(.lop-filters,.lw-search,.ls-bar,.la-bar,.hx-picktop) :is(select,input[type=search],.he-date-trigger) {
+  box-sizing:border-box;
+  min-block-size:36px;
+  border:1px solid var(--hf-border);
+  border-radius:8px;
+  color:var(--ink,#192f2b);
+  background-color:#fff;
+  transition:border-color .14s ease,background-color .14s ease,box-shadow .14s ease;
+}
+:is(.hx-suite,.hx-picker) :is(.lop-filters,.lw-search,.ls-bar,.la-bar,.hx-picktop) select {
+  cursor:pointer;
+  padding-inline-end:28px;
+}
+:is(.hx-suite,.hx-picker) :is(.lop-filters,.lw-search,.ls-bar,.la-bar,.hx-picktop) :is(select,input[type=search],.he-date-trigger):not(:disabled):hover {
+  border-color:var(--hf-active);
+  background-color:var(--hf-hover);
+}
+:is(.hx-suite,.hx-picker) :is(.lop-filters,.lw-search,.ls-bar,.la-bar,.hx-picktop) :is(select,input[type=search],.he-date-trigger):focus-visible,
+.hx-picker :is(button,input):focus-visible,.he-date-pop button:focus-visible {
+  outline:2px solid #226d5e;
+  outline-offset:2px;
+}
+:is(.hx-suite,.hx-picker) :is(.lop-filters,.lw-search,.ls-bar,.la-bar,.hx-picktop) :is(select,input[type=search],.he-date-trigger):disabled {
+  cursor:not-allowed;
+  color:#65766f;
+  background-color:#f4f7f5;
+}
+.hx-picker .hx-mgroup>div>:is(button,label) {
+  border-color:#cfded7;
+  border-radius:9px;
+}
+.hx-picker .hx-mgroup>div>label:focus-within {
+  box-shadow:0 0 0 2px #b9dfd1;
+}
+.he-date-pop {
+  border-color:#c3d6ce;
+  border-radius:12px;
+}
+@supports (appearance:base-select) and selector(::picker(select)) {
+  .hx-suite :is(.lop-filters,.lw-search,.ls-bar,.la-bar) select,
+  .hx-suite :is(.lop-filters,.lw-search,.ls-bar,.la-bar) select::picker(select) {
+    appearance:base-select;
+  }
+  .hx-suite :is(.lop-filters,.lw-search,.ls-bar,.la-bar) select {
+    align-items:center;
+    gap:.45rem;
+    padding-inline-end:.6rem;
+  }
+  .hx-suite :is(.lop-filters,.lw-search,.ls-bar,.la-bar) select::picker(select) {
+    margin-block-start:4px;
+    border:1px solid #c3d6ce;
+    border-radius:9px;
+    padding:4px;
+    box-shadow:0 8px 22px #172f2626;
+    max-block-size:min(19rem,55dvh);
+    overflow:auto;
+  }
+  .hx-suite :is(.lop-filters,.lw-search,.ls-bar,.la-bar) select option {
+    padding:.42em .62em;
+    border-radius:6px;
+  }
+  .hx-suite :is(.lop-filters,.lw-search,.ls-bar,.la-bar) select option:is(:hover,:focus-visible,:checked) {
+    background:#e9f5ee;
+    color:#114e40;
+  }
+}
+@media (prefers-reduced-motion:reduce) {
+  :is(.hx-suite,.hx-picker) :is(.lop-filters,.lw-search,.ls-bar,.la-bar,.hx-picktop) :is(select,input[type=search],.he-date-trigger) {
+    transition:none;
+  }
+}

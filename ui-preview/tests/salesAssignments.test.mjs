@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {assignmentCsv,proposals} from '../src/salesAssignments.js'
+import {assignmentCsv,proposals,assignmentConflict} from '../src/salesAssignments.js'
 
 const row={line_id:'a',order_no:'12345678901234567',sku:'003',goods_name:'A',ordered_at:'2026-12-01'}
 const tsv=(r,client='甲',brand='牌')=>[r.order_no,r.sku,client,brand,'渠道'].join('\t')
@@ -37,4 +37,13 @@ test('带签名 CSV 可区分重复货号，保留逗号、引号和前导零，
  assert.throws(()=>proposals([a,b],csv.slice(0,-1)),/引号/)
  assert.throws(()=>proposals([a,b],csv.replace('甲,乙','甲\u200B')),/每列/)
  assert.throws(()=>proposals([a,b],csv.repeat(60)),/50 行/)
+})
+
+test('同一合单内不同的网店订单能分属两家客户，双号相同仍校验客户',()=>{
+ const a={...row,web_order_no:'0001'},b={...row,sku:'004',line_id:'b',web_order_no:'0002'}
+ const assigned=proposals([a,b],[tsv(a),tsv(b,'乙')].join('\n'))
+ const check=other=>assignmentConflict([a,other].map(row=>({row,body:assigned.get(row.line_id)})))
+ assert.equal(assigned.size,2)
+ assert.equal(check(b),'')
+ assert.match(check({...b,web_order_no:'0001'}),/冲突/)
 })

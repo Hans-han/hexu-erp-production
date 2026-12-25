@@ -33,11 +33,13 @@ export function groupFaces(rows,marks){
  for(const row of rows){
    const draft=marks[id(row)],number=numberOf(draft)
    if(!number)continue
-   if(!groups.has(number))groups.set(number,{number,ids:[],supply:0,amount:0,missing:false,diff:false,
+   if(!groups.has(number))groups.set(number,{number,ids:[],supply:0,amount:0,missing:false,missingSupplier:false,diff:false,
       face:draft.in_face_amount||'',reason:draft.in_face_reason||'',suppliers:new Set()})
    const group=groups.get(number),amount=cents(draft.in_amount)
    group.ids.push(id(row))
-   if(row.name_map?.supplier)group.suppliers.add(row.name_map.supplier)
+   const supplier=row.name_map?.supplier?.trim()
+   if(supplier)group.suppliers.add(supplier)
+   else group.missingSupplier=true
    group.supply+=row.supply_total
    if(amount===null)group.missing=true
    else{
@@ -47,7 +49,7 @@ export function groupFaces(rows,marks){
  }
  for(const g of groups.values()){
    if(!g.diff)continue
-   g.balanced=g.ids.length>1&&!g.missing&&g.suppliers.size<=1&&g.amount===g.supply&&g.amount>0
+   g.balanced=g.ids.length>1&&!g.missing&&!g.missingSupplier&&g.suppliers.size===1&&g.amount===g.supply&&g.amount>0
    g.ready=g.balanced&&cents(g.face)===g.amount&&!!g.reason.trim()&&g.reason.length<=200
    g.confirmed=g.ready&&g.ids.every(k=>marks[k].in_face_confirmed===true&&
       marks[k].in_face_amount===g.face&&marks[k].in_face_reason===g.reason)
@@ -69,7 +71,7 @@ export function IncomingGroups({groups,marks,update}){
     <strong>进项整票核对 · {g.number} · {g.ids.length} 行</strong>
     <p>供货合计 {money(g.supply)} · 进项合计 {g.missing?'待补齐':money(g.amount)}
       {!g.missing&&' · 差额 '+money(g.amount-g.supply)}</p>
-    {!g.balanced&&<p className="sd-error">{g.suppliers.size>1?'不能跨供应商抵差。':'请一次选全同一张票的明细，进项合计须等于供货合计。'}</p>}
+    {!g.balanced&&<p className="sd-error">{g.suppliers.size>1?'不能跨供应商抵差。':g.missingSupplier?'请先在四方品名映射中核对每行的供应商，再做整票抵差。':'请一次选全同一张票的明细，进项合计须等于供货合计。'}</p>}
     <div className="ib-fields">
       <label>票面总额（元）<input autoComplete="off" inputMode="decimal" maxLength={15} value={g.face} onChange={e=>change({in_face_amount:e.target.value})}/></label>
       <label>行金额差异说明<input maxLength={200} value={g.reason} onChange={e=>change({in_face_reason:e.target.value})}/></label>

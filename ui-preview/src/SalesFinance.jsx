@@ -72,7 +72,7 @@ export function Receivable({data,today,open,save,value}){
  const {line,totals,received=0,adjustment}=data
  const old=line.receivable
  const [draft,set]=useState({bill:old?.bill||'',company:old?.company||'',issued:old?.issued||line.source.ordered_at.slice(0,10),
-    days:data.term_days??'',amount:adjustment&&!adjustment.excess?(adjustment.suggested/100).toFixed(2):'',evidence:'',confirmed:false})
+    days:data.term_days??'',amount:adjustment&&!adjustment.excess?(adjustment.suggested/100).toFixed(2):!old&&totals.net>received?((totals.net-received)/100).toFixed(2):'',evidence:'',confirmed:false})
  const field=(key,title,props={})=><label>{title}
   <input value={draft[key]} required onChange={e=>set({...draft,[key]:e.target.value,confirmed:false})} {...props}/>
  </label>
@@ -93,6 +93,7 @@ export function Receivable({data,today,open,save,value}){
   <div className="between"><h3>{line.client} · {line.brand}</h3>{old&&open&&<Button kind="soft" onClick={()=>open(line.client,old.bill)}>在应收池查看</Button>}</div>
   {data.dual&&<p className="sd-hint">已启用双人审批。应收与退回凭证由另一位财务或管理员核准后生效。</p>}
   <p>退款后净额 <strong>{money(totals.net)}</strong>{(old||received>0)&&<> · 本池已核销 {money(received)}</>}</p>
+  {!old&&totals.net>received&&<small>按销售净额减已核销金额预填，提交前请按实际未收凭据核实。</small>}
   {old&&<div className="sd-hint">{old.bill} · {old.company} · {old.actor} 于 {old.registered} 核定
     <p>{changed?'调整前余额':'未收余额'} {money(old.principal-received)}</p></div>}
   {!!data.cash_returns?.length&&<details><summary>退回凭证 · {data.cash_returns.length} 笔</summary>

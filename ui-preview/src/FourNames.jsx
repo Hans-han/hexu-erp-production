@@ -1,8 +1,9 @@
 import React,{useState} from 'react'
 import {Button} from './ui.jsx'
+import {mappingSuggestions} from './nameReview.js'
 import './fourNames.css'
 
-const label=p=>[p.name,p.spec,p.owner,p.code,p.sku].filter(Boolean).join(' · ')
+const label=p=>[p.name,p.spec,p.owner,p.code,p.barcode,p.sku].filter(Boolean).join(' · ')
 const same=m=>new Set([m.incoming,m.product.name,m.ledger,m.outgoing]).size===1
 export function NameSummary({mapping:m}){
  if(!m)return null
@@ -13,21 +14,24 @@ export function NameSummary({mapping:m}){
  </div>
 }
 
-export default function FourNames({line,options,save,edit}){
+export default function FourNames({line,options,save,edit,draftInvoice}){
  const current=line.invoice?.name_map||line.name_map
- const {products=[],templates=[],imports=[],exact=[],suggested=[],error}=options||{}
+ const {products=[],templates=[],exact=[],suggested=[],error}=options||{}
  const original=line.source.goods_name
  const incoming=line.incoming_invoice
- const compatible=incoming?templates.filter(t=>t.incoming===incoming.incoming&&t.supplier===incoming.supplier):templates
+ const evidence=incoming||(!current&&draftInvoice)
+ const compatible=evidence?templates.filter(t=>t.incoming===evidence.incoming&&t.supplier===evidence.supplier):templates
  const initial=current||(compatible.length===1?compatible[0]:null)
- const [draft,set]=useState({supplier:incoming?.supplier||initial?.supplier||'',incoming:incoming?.incoming||initial?.incoming||'',
+ const suggestedNames=mappingSuggestions(options,exact.length===1?exact[0]:'')
+ const preset=!initial&&!evidence&&suggestedNames.length===1?suggestedNames[0]:null
+ const [draft,set]=useState({supplier:evidence?.supplier||initial?.supplier||preset?.supplier||'',incoming:evidence?.incoming||initial?.incoming||preset?.incoming||'',
     ledger:initial?.ledger||original,outgoing:initial?.outgoing||original,reason:'',
     sku:initial?.product.sku||(exact.length===1?exact[0]:'')})
  const [q,search]=useState(''),[ok,confirm]=useState(false),[remove,clear]=useState(false)
  const change=patch=>{set(old=>({...old,...patch}));confirm(false);clear(false)}
  const product=products.find(p=>p.sku===draft.sku)
  const matches=products.filter(p=>(!exact.length||exact.includes(p.sku))&&label(p).toLowerCase().includes(q.trim().toLowerCase()))
- const previous=incoming?[]:imports.filter(t=>t.sku===draft.sku)
+ const previous=incoming?[]:mappingSuggestions(options,draft.sku)
  const field=(key,title,placeholder)=><label>{title}<input readOnly={!!incoming&&['supplier','incoming'].includes(key)} value={draft[key]} maxLength={120} placeholder={placeholder}
     onChange={e=>change({[key]:e.target.value})}/></label>
  const ready=ok&&!!product&&Object.values(draft).every(v=>v.trim())
@@ -42,8 +46,12 @@ export default function FourNames({line,options,save,edit}){
   {!current&&!incoming&&<small>原单「{original}」保留不变。四方同名可直接核票，品名有差异请先审核。</small>}
   {edit&&options&&<details open={!current||!!stale}>
    <summary>{current?'修改或解除映射':compatible.length?'有历史映射待确认':'核对四方品名'}</summary>
-   {!error&&!product&&<p role="alert">{exact.length>1?'同一货号有多个库存规格，请选择对应货主和规格。':'未唯一匹配库存，请人工选择商品并核对规格。'}</p>}
+   {options.conflict?<p role="alert">{options.conflict}</p>:options.issue&&!current&&<p role="alert">{options.issue}，请复核原单及库存。</p>}
+   {!current&&!incoming&&draftInvoice&&<small>供方与品名来自进项草稿，请对照原票确认。</small>}
+   {product&&options.via&&product.sku===exact[0]&&<small>已按 {options.via} 对应吉客云库存，条码 {product.barcode||'未提供'}。</small>}
+   {!error&&!options.issue&&!product&&<p role="alert">{exact.length>1?'同一货号有多个库存规格，请选择对应货主和规格。':'未唯一匹配库存，请人工选择商品并核对规格。'}</p>}
    {error&&<p role="alert">{error}</p>}
+   {preset&&draft.supplier===preset.supplier&&draft.incoming===preset.incoming&&<small>已按库存规格预填已审映射「{preset.supplier} · {preset.incoming}」，请对照实票确认。</small>}
    {compatible.length>0&&<label>同客户、品牌及 SKU 的历史方案
     <select value="" onChange={e=>{if(e.target.value){const t=compatible.find(v=>String(v.id)===e.target.value)
        change({supplier:t.supplier,incoming:t.incoming,ledger:t.ledger,outgoing:t.outgoing,sku:t.product.sku,reason:''});search('')}}}>
@@ -53,7 +61,7 @@ export default function FourNames({line,options,save,edit}){
    <div className="four-grid">
     <label>吉客云库存 · {exact.length?'货号命中 '+exact.length+' 个规格':'请核对推荐结果'}
      <input type="search" value={q} onChange={e=>search(e.target.value)} placeholder="查库存名称、规格、条码或货主"/>
-     <select value={draft.sku} aria-label="选择吉客云库存" onChange={e=>change({sku:e.target.value})}>
+     <select value={draft.sku} aria-label="选择吉客云库存" onChange={e=>change({sku:e.target.value,...(!incoming?{supplier:'',incoming:'',reason:''}:{})})}>
       <option value="">选择库存商品与规格</option>
       {[...new Set([product,...matches.slice(0,100)].filter(Boolean))].map(p=><option key={p.sku} value={p.sku}>{suggested.includes(p.sku)?'推荐 · ':''}{label(p)}</option>)}
      </select>

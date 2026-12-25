@@ -5,20 +5,25 @@ import './syncRenewal.css'
 
 function Task({row,selected,toggle}){
  const finance=row.channel==='supplier'
+ const failed=row.categories?.filter(c=>c.state==='失败').map(c=>c.name)||[]
  return <div className="renewal-item">
    <label><input type="checkbox" checked={selected} onChange={toggle}/><b>{row.name}</b>
     <span className={row.deadline.state==='scheduled'?'':'renewal-warn'}>{row.deadline.label}</span></label>
    <div>{row.state}{row.issue&&' · '+row.issue}</div>
+   {failed.length>0&&<div className="renewal-warn">{failed.join('、')}未更新。{failed.some(name=>name.includes('余额'))&&'缺失余额不能按零处理。'}续采只延长计划，仍需核对接口返回。</div>}
    <div>{finance?'已读财务资料的基准时间':'上次成功'}　{row.last_success_at||'暂无成功时间'}</div>
-   {row.as_of&&row.as_of!==row.last_success_at&&<div>已发布数据截至　{row.as_of}</div>}
-   {row.attempted_at&&<div>本轮尝试　{row.attempted_at}</div>}
    {row.resume_at&&<div>保存进度　{row.resume_at}，当前仍展示上次完整窗口。</div>}
-   {row.categories?.map(c=><div key={c.name}>{c.name} · {c.state} · {c.last_success_at||'暂无成功时间'}</div>)}
-   <small>{row.tip}</small>
+   <details open={failed.length>0||undefined}>
+    <summary>{finance?'查看各类资料与采集时间':'查看采集详情'}</summary>
+    {row.as_of&&row.as_of!==row.last_success_at&&<div>已发布数据截至　{row.as_of}</div>}
+    {row.attempted_at&&<div>本轮尝试　{row.attempted_at}</div>}
+    {row.categories?.map(c=><div key={c.name} className={c.state==='失败'?'renewal-warn':''}>{c.name} · {c.state} · {c.last_success_at||'暂无成功时间'}</div>)}
+    <small>{row.tip}</small>
+   </details>
  </div>
 }
 
-export default function SyncRenewal({plan,retry}){
+export default function SyncRenewal({plan}){
  const [selected,pick]=useState([]),[day,change]=useState(''),[failure,fail]=useState('')
  const draft=renewalDraft(plan,selected,day)
  function toggle(key){
@@ -32,7 +37,7 @@ export default function SyncRenewal({plan,retry}){
  }
  return <details className="jky-renewal">
   <summary>吉客云续采预检</summary>
-  <div className="between"><small>北京时间 {plan.checked_at}</small><Button kind="link" onClick={retry}>刷新计划</Button></div>
+  <small>上次检查 {plan.checked_at}（北京时间）</small>
   <p>请选择需要延长的任务。采集截止日期与平台授权期限分别核对。未接入快照时，请先核实该任务是否启用。</p>
   {plan.channels.map(row=><Task key={row.channel} row={row} selected={selected.includes(row.channel)} toggle={()=>toggle(row.channel)}/>)}
   <label className="renewal-date">续采截止日期（北京时间，当天结束）
@@ -50,6 +55,6 @@ export default function SyncRenewal({plan,retry}){
   </div>}
   {failure&&<div role="alert">{failure}</div>}
   <Button kind="primary" onClick={save} disabled={!!draft.error}>下载续采预检清单</Button>
-  <p>仅生成参数清单，尚未更新任务。请技术人员核对定时器日期、采集器参数与网页配置。执行续采后要刷新并复查上次成功时间。</p>
+  <p>下载清单不会修改任务。请技术人员核对定时器日期、采集器参数与网页配置。续采后请核对上次成功时间。</p>
  </details>
 }

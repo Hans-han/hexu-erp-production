@@ -58,6 +58,39 @@ class FourNames(unittest.TestCase):
         self.assertFalse(self.f.line()['alias_options']['templates'])
         self.assertNotIn('name_map',self.f.line()['line'])
 
+    def test_explicit_pack_counts_protect_supplier_sales_and_ledger(self):
+        product = self.catalog[0] = dict(self.p, spec='30ml×2')
+        self.fields.update(product=product,incoming='上游 0.03L x 2支', ledger='台账 30 毫升 * 2',
+                           outgoing='销项 2×30ml')
+        for key,value in [('incoming','上游 30ml×3'), ('ledger','台账 30 ML x 3'), ('outgoing','销项 4×30毫升')]:
+            self.review(expected=400, **{key:value})
+        self.assertNotIn('name_map', self.f.line()['line'])
+        self.review()
+        verified = self.f.line()['line']
+        invoice_aliases.verify(verified,self.fields['incoming'],self.fields['outgoing'])
+        # Old mappings with explicit conflicts also need re-review.
+        mapped = dict(verified['name_map'],ledger='台账 30ml×4')
+        with self.assertRaisesRegex(ValueError,'包装倍数'):
+            invoice_aliases.verify(dict(verified,name_map=mapped),self.fields['incoming'],self.fields['outgoing'])
+
+    def test_legacy_pack_conflicts_cannot_enter_batch_or_history(self):
+        import json
+        self.catalog[0]=dict(self.p,spec='30ml×2')
+        self.fields.update(product=self.catalog[0],incoming='进项 30ml×2')
+        self.write(entries=self.entries[:1])
+        self.review()
+        f=self.f
+        with f.db:
+            key=f.source[0]['line_id']
+            saved=json.loads(f.db.execute('SELECT payload FROM sd_lines WHERE line_id=?',(key,)).fetchone()[0])
+            saved['name_map']['outgoing']='销项 30ml×3'
+            f.db.execute('UPDATE sd_lines SET payload=? WHERE line_id=?',(json.dumps(saved),key))
+            f.db.execute('UPDATE sd_name_rules SET snapshot=? WHERE id=?',
+                         (json.dumps(saved['name_map']),saved['name_map']['id']))
+        self.assertFalse(f.line()['alias_options']['templates'])
+        self.write('invoice_batch',[dict(self.approvals[0],incoming=self.fields['incoming'])],f.fin,400)
+        self.assertFalse(f.line()['line']['invoice'])
+
     def test_single_and_stale(self):
         self.review()
         payload=dict(kind='专票',title_id=1,amount=7800,out_qty=3,in_no='I1',in_amount=4800,
@@ -68,6 +101,21 @@ class FourNames(unittest.TestCase):
         self.catalog[0]=self.p
         self.f.sale('invoice',**payload)
         self.assertEqual(self.f.line()['line']['invoice']['name'],'保湿精华液')
+
+    def test_legacy_conflict_preserved_but_never_suggested(self):
+        import json
+        import invoice_names
+        db=self.f.db
+        row=dict(name='精华90ml')
+        with db:
+            db.execute("""INSERT INTO invoice_name_log
+                        (source_key,scope,source_name,source_sku,owner,source_spec,product,actor)
+                        VALUES(?,?,?,'','','',?,'旧版')""",
+                       (invoice_names._key(row),'上家甲',row['name'],json.dumps(self.p)))
+        self.assertFalse(self.f.line()['alias_options']['imports'])
+        result=invoice_names.run(db,dict(action='names_list',scope='上家甲'),{})
+        self.assertTrue(result['mappings'][0]['conflict'])
+        self.assertEqual(result['mappings'][0]['product'],self.p)
 
     def test_uploaded_alias_and_scoped_history(self):
         from business_desks import SALES
@@ -90,3 +138,12 @@ class FourNames(unittest.TestCase):
         url=SALES+'?'+urlencode(dict(view='invoice_meta',ids=json.dumps([f.source[0]['line_id']])))
         self.assertEqual(f.fin.call(url)['items'][0]['name_map']['outgoing'],self.fields['outgoing'])
         self.assertNotIn('name_map',f.ops.call(url)['items'][0])
+        before=f.line()
+        self.assertTrue(before['alias_options']['templates'])
+        current=f.fin.call(SALES,dict(scope,action='names_list'))
+        f.fin.call(SALES,dict(scope,action='names_revoke',id=current['mappings'][0]['id'],
+                             confirmed=True,revision=current['revision']))
+        after=f.line()
+        self.assertFalse(after['alias_options']['templates'])
+        self.assertFalse(after['alias_options']['imports'])
+        self.assertEqual(after['line']['name_map'],before['line']['name_map'])

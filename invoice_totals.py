@@ -93,6 +93,8 @@ def _groups(db,keys,rights):
                     or face.get('allocation')!=_allocation([line for line,_,_ in parts])
                     or sum(desk._totals(line)['supply_total'] for line,_,_ in parts)!=amount):
                 issue='进项整票明细有变，需重新核对整票'
+            elif any(not face_supplier_matches(line, face) for line, _, _ in parts):
+                issue='整票抵差缺少同一供应商的确认依据，需重新核对'
             verified=not issue
             actor=face.get('actor','') if verified else ''
         result.append(dict(side=side,number=no,count=len(parts),amount=amount if valid else None,
@@ -153,6 +155,9 @@ def prepare_faces(entries, lines, actor, day):
             if any(FACE_FIELDS.intersection(entry) for entry, *_ in rows):
                 raise ValueError('进项行金额一致，请清除整票差异说明及确认')
             continue
+        if None in suppliers:
+            raise ValueError('整票抵差要求每行先核对供应商，再一次提交')
+        supplier = next(iter(suppliers))
         amount_sum = sum(amount for _, _, amount, _ in rows)
         if len(rows)<2 or amount_sum != sum(supply for _, _, _, supply in rows):
             raise ValueError(f'进项票 {number} 行金额与供货额不符，请按同一票号核对整票总额')
@@ -168,15 +173,21 @@ def prepare_faces(entries, lines, actor, day):
             reason = note
             allocation.append(dict(line, invoice=dict(in_amount=amount)))
         face = dict(amount=amount_sum, count=len(rows), reason=reason, actor=actor,
-                    day=day, allocation=_allocation(allocation))
+                    day=day, supplier=supplier, allocation=_allocation(allocation))
         for entry, *_ in rows:
             faces[entry['line_id']] = face
     return faces
 
 
 def _supplier(line):
-    return (line.get('incoming_invoice') or (line.get('invoice') or {}).get('name_map')
-            or line.get('name_map') or {}).get('supplier')
+    value = (line.get('incoming_invoice') or (line.get('invoice') or {}).get('name_map')
+             or line.get('name_map') or {}).get('supplier')
+    return (value.strip() or None) if isinstance(value, str) else None
+
+
+def face_supplier_matches(line, face):
+    supplier = _supplier(line)
+    return bool(supplier and isinstance(face, dict) and face.get('supplier') == supplier)
 
 
 def ensure_unsealed(db, number, face, *, line=None):

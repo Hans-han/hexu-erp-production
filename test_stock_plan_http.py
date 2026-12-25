@@ -158,6 +158,36 @@ class PlanHTTPTests(unittest.TestCase):
         self.assertEqual(self.client.call(API+'?group_code=A')['state'], 'idle')
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM tr_limits').fetchone()[0], 0)
 
+    def test_partial_split_replay_does_not_deduct_twice(self):
+        import inventory_plan as plan
+        sku=self.group('B',start=0)
+        self.group('C',start=0)
+        parts=[dict(sku=sku,capacity=10,parts=[dict(quantity_id='2',capacity=10)])]
+        plan.confirm(self.db,'B',parts,actor_id=self.uid,
+                     revision=plan.preview(self.db,'B',parts,actor_id=self.uid)['revision'])
+        def event(source,qty,status):
+            return plan.dispatch(self.db,'B',sku,'2',source_id=source,qty=qty,status=status,actor_id=self.uid)
+        event('DEMO-FULFIL-1',4,'待发货')
+        event('DEMO-FULFIL-2',3,'待发货')
+        event('DEMO-FULFIL-1',4,'已发货')
+        initial=plan.preview(self.db,'B',parts,actor_id=self.uid)['items'][0]
+        self.assertEqual((initial['shipped'],initial['pending'],initial['consumed'],initial['remaining']),(4,3,7,3))
+        self.assertEqual(initial['available'],None)  # still requires exact stock evidence
+        other=[dict(sku=sku,capacity=1)]
+        command=dict(action='review',group_code='C',items=other)
+        displayed=self.client.call(API,command)['items'][0]
+        self.assertEqual((displayed['shipped'],displayed['pending'],displayed['available']),(4,3,None))
+        for evidence in plan.preview(self.db,'C',other,actor_id=self.uid)['items'][0]['unresolved']:
+            plan.reconcile(self.db,'C',other,actor_id=self.ids['owner'],token=evidence['token'],
+                           included=False,reference='SYNTHETIC-OUTBOUND')
+        before=self.client.call(API,command)['items'][0]
+        self.assertEqual((before['unreflected'],before['reserved_other'],before['available']),(7,3,0))
+        for source,qty,status in [('DEMO-FULFIL-1',4,'已发货'),('DEMO-FULFIL-2',3,'待发货')]:
+            replay=event(source,qty,status)
+            self.assertEqual((replay['duplicate'],replay['count']),(True,0))
+        self.assertEqual(self.client.call(API,command)['items'][0],before)
+        self.assertEqual(self.db.execute('SELECT count(*),sum(qty) FROM inv_dispatch').fetchone()[:],(2,7))
+
     def test_postgres_export_after_hold(self):
         self.client.call(API, self.command())
         dst = self.path.with_name('restore')

@@ -42,3 +42,18 @@
   .lt-trade .stock-refresh .row{justify-content:flex-start}
   .lt-trade .stock-refresh{text-align:left}
 }
+
+.lt-trade .sales-list .panel-head{padding-block:15px 12px}
+.sales-list .panel-head p{margin:4px 0 0}
+.sales-list .order-read{min-height:36vh;padding:12px 20px}
+.lt-trade .sales-list .lt-tools,.lt-trade .sales-list .lt-window{padding-bottom:10px}
+.lt-trade .sales-list .sales-count{flex-wrap:wrap;gap:6px 12px;font-size:13px;scroll-margin-top:74px}
+.lt-trade .sales-footer{border-top:1px solid var(--line)}
+@media(max-width:760px){
+  .lt-trade .sales-list .sales-footer{justify-content:center;padding:12px 8px}
+  .lt-trade .sales-list nav .btn{min-height:40px;padding-inline:8px}
+}
+.lt-trade .sales-count details.lt-tools{padding:0;min-width:0}
+.sales-count summary{cursor:pointer}
+.sales-list .ow-product .btn-link{display:inline-flex;font-size:12px;font-weight:500;min-height:26px;margin:1px 12px 1px 0;color:var(--pine)}
+@media(max-width:760px){.lt-trade .page-heading{flex-wrap:wrap;gap:8px}.sales-list .ow-toolbar .row{justify-content:flex-start}}

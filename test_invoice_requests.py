@@ -49,6 +49,40 @@ class Requests(unittest.TestCase):
         self.assertEqual(self.pool(status='pending')['total'], 2)
         self.assertEqual(f.line()['line']['invoice_kind'], '普票')
 
+    def test_return_preserves_confirmed_customer_type_and_finance_preselection(self):
+        f = self.f
+        f.sale('invoice_need', invoice_need='special')
+        f.sale('invoice_kind', 1, kind='专票')
+        self.write()
+        for index, line in enumerate(f.source):
+            entry = dict(line_id=line['line_id'],reason='请补开票备注')
+            self.write('invoice_return', [entry], f.fin)
+            saved = f.line(index)['line']
+            self.assertEqual(saved['invoice_request']['status'], 'returned')
+            self.assertEqual(saved['invoice_request']['reason'], '请补开票备注')
+            self.assertEqual(saved['invoice_need'], 'special')
+            self.assertEqual(saved['invoice_kind'], '专票')
+            self.assertIsNone(saved['invoice'])
+            request = dict(self.entries[index],note='按要求补齐备注')
+            self.write(entries=[dict(request,kind='普票')],expected=400)
+            self.write(entries=[request])
+            self.assertEqual(f.line(index)['line']['invoice_request']['kind'], '专票')
+        # A deliberate change is possible after return, not a side effect of return.
+        self.write('invoice_return', self.reject, f.fin)
+        f.sale('invoice_need', invoice_need='normal')
+        self.write(entries=[dict(self.entries[0],kind='普票')])
+        self.assertEqual(f.line()['line']['invoice_need'], 'normal')
+
+    def test_legacy_requests_keep_ticket_type_until_explicit_change(self):
+        self.write(entries=self.entries[:1])
+        key = self.f.source[0]['line_id']
+        with self.f.db:
+            old = json.loads(self.f.db.execute('SELECT payload FROM sd_lines WHERE line_id=?',(key,)).fetchone()[0])
+            old['invoice_request'].pop('preselected_kind')
+            self.f.db.execute('UPDATE sd_lines SET payload=? WHERE line_id=?',(json.dumps(old,ensure_ascii=False),key))
+        self.write('invoice_return',self.reject,self.f.fin)
+        self.assertEqual(self.f.line()['line']['invoice_need'],'special')
+
     def test_atomic_sales_and_three_way_finance(self):
         f = self.f
         f.sale('title', title='另一个抬头')

@@ -171,6 +171,37 @@ def submit(db, path, data, who):
     return {'pending_approval': rid, 'duplicate': False}
 
 
+def _reviewers(db):
+    """Resolve live rights, never a browser role or an account's preset job alone."""
+    import server
+    if server.compact_site():
+        import desk_approval
+        import staff_modules
+        result = {}
+        for uid, name in db.execute('SELECT id,name FROM erp_users'):
+            current = desk_approval.employee(db, uid)
+            if current and staff_modules.permits(staff_modules.selection(db, current), '/api/finance-control', {}, {}):
+                result[uid] = name.casefold()
+        return result
+    return {uid:name for uid, name in db.execute("""SELECT u.id,u.name FROM erp_users u
+        LEFT JOIN erp_job_roles j ON j.user_id=u.id
+        WHERE COALESCE(j.job,u.role) IN ('admin','finance')
+        AND NOT EXISTS(SELECT 1 FROM staff_ad_scopes WHERE user_id=u.id AND restricted=1)
+        AND NOT EXISTS(SELECT 1 FROM erp_disabled_users WHERE user_id=u.id)""")}
+
+
+def reviewer_ids(db):
+    return set(_reviewers(db))
+
+
+def ensure_can_remove_reviewer(db, uid):
+    """Run before restricting an existing reviewer, inside the same transaction."""
+    if db.execute('SELECT dual FROM fin_control WHERE id=1').fetchone()[0]:
+        members = _reviewers(db)
+        if uid in members and len({name for key,name in members.items() if key!=uid}) < 2:
+            raise ValueError('已开启双人审批，请先保留两位可复核的财务或管理员')
+
+
 def _post(db, row, modules, checker):
     data = json.loads(row['payload'])
     path = row['path']
@@ -180,11 +211,23 @@ def _post(db, row, modules, checker):
     import compact_finance_guard
     if not compact_finance_guard.permits(db,row['maker'],path,data):
         raise ValueError('送审人已无财务权限，请驳回重提')
-    author = db.execute("""SELECT COALESCE(j.job,u.role) FROM erp_users u
-        LEFT JOIN erp_job_roles j ON j.user_id=u.id WHERE u.id=? AND
-        NOT EXISTS(SELECT 1 FROM staff_ad_scopes WHERE user_id=u.id AND restricted=1) AND
-        NOT EXISTS(SELECT 1 FROM erp_disabled_users WHERE user_id=u.id)""",(row['maker'],)).fetchone()
-    if not author or not access.permits(author[0],path,data) or not requires_review(db,path,data):
+    import server
+    if server.compact_site():
+        # Re-evaluate the maker at posting time, including scope and any role rollback.
+        import staff_modules
+        author = desk_approval.employee(db, row['maker'])
+        if (not author or author['name'] != data.get('_actor')
+                or author['name'].casefold() == checker['name'].casefold()
+                or not staff_modules.permits(staff_modules.selection(db, author), path, {}, data)):
+            raise ValueError('送审人已停用或岗位权限已失效，请驳回后重提')
+        role = author['role']
+    else:
+        author = db.execute("""SELECT COALESCE(j.job,u.role) FROM erp_users u
+            LEFT JOIN erp_job_roles j ON j.user_id=u.id WHERE u.id=? AND
+            NOT EXISTS(SELECT 1 FROM staff_ad_scopes WHERE user_id=u.id AND restricted=1) AND
+            NOT EXISTS(SELECT 1 FROM erp_disabled_users WHERE user_id=u.id)""",(row['maker'],)).fetchone()
+        role = author[0] if author else None
+    if not role or not access.permits(role,path,data) or not requires_review(db,path,data):
         raise ValueError('送审人已停用或岗位权限已失效，请驳回后重提')
     if data.get('_funds_proof') and path in ('/api/credit','/api/ads/advances','/api/ads/repayments',
                                             '/api/ads/deposits','/api/ads/deposit-applications','/api/ads/confirmations'):
@@ -307,13 +350,10 @@ def api(db, method, data, who, modules):
         if who['role'] != 'admin':
             raise ValueError('仅管理员可启用复核或关账')
         if action == 'enable':
-            if compact and not desk_approval.has_checker(db, who):
-                raise ValueError('请先配置另一位有复核权限的财务或管理员个人账号')
-            if not db.execute("""SELECT 1 FROM erp_users u LEFT JOIN erp_job_roles j ON j.user_id=u.id
-                WHERE u.id!=? AND COALESCE(j.job,u.role) IN ('admin','finance')
-                AND NOT EXISTS(SELECT 1 FROM staff_ad_scopes WHERE user_id=u.id AND restricted=1)
-                AND NOT EXISTS(SELECT 1 FROM erp_disabled_users WHERE user_id=u.id)""",(who['id'],)).fetchone():
-                raise ValueError('请先配置另一位可用的财务或管理员')
+            reviewers = _reviewers(db)
+            if not any(uid != who['id'] and (not compact or name != who['name'].casefold())
+                       for uid, name in reviewers.items()):
+                raise ValueError('请先配置另一位有复核权限的财务或管理员')
             db.execute('UPDATE fin_control SET dual=1 WHERE id=1')
             audit(db,who,'启用双人审批 '+reason)
         else:

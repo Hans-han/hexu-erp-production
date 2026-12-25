@@ -8,8 +8,8 @@ const messages={
   complete:'已更新库存并复核活跃条码。', partial:'已更新库存，部分锁定量未复核，请查看下方记录。',
   unverified:'已读取增量，锁定量复核失败，请检查快照时间。',
   recent:'最近一轮已读取，当前展示已有快照。', pending:'增量尚未读完，暂用上一份快照。',
-  failed:'刷新未完成，请核对快照时间，稍后重试。', expired:'吉客云查询授权已到期，请联系管理员。',
-  unavailable:'暂时无法确认刷新结果，请稍后重新读取。'
+  failed:'采集未完成，请核对快照时间，稍后重试。', expired:'吉客云查询授权已到期，请联系管理员。',
+  unavailable:'暂时无法确认采集结果，请稍后核对快照时间。'
 }
 const working=s=>s==='queued'||s==='running'
 const refreshable=new Set(['complete','partial','recent','unverified'])
@@ -34,7 +34,7 @@ export function useStockRefresh(active,reload) {
       if(!submit&&!watch)return
       const cached=submit&&state.retry_after>0
       const label=cached&&state.state==='complete'?'已读取最近一次结果。':messages[state.state]
-      setNote((label||messages.unavailable)+(cached?' '+state.retry_after+' 秒后可再次刷新。':''))
+      setNote((label||messages.unavailable)+(cached?' '+state.retry_after+' 秒后可再次采集。':''))
       if(refreshable.has(state.state))retry.current()
     } catch {
       if(id!==current.current)return
@@ -47,16 +47,18 @@ export function useStockRefresh(active,reload) {
   },[active])
   useEffect(()=>()=>{++current.current;clearTimeout(timer.current)},[])
   return {busy,note,submit(){
-    setBusy(true);setNote('正在提交刷新请求…');check(++current.current,true)
+    if(busy)return
+    setBusy(true);setNote('正在提交采集请求…');check(++current.current,true)
   }}
 }
 
-export function StockRefresh({reload,job:{busy,note,submit}}) {
+export function StockRefresh({job:{busy,note,submit}}) {
   return <div className="stock-refresh">
-    <div className="row">
-      <Button kind="link" onClick={reload} disabled={busy}>重新读取快照</Button>
-      <Button kind="primary" disabled={busy} onClick={submit}>{busy?'刷新中…':'刷新吉客云'}</Button>
-    </div>
+    <details>
+      <summary>按需采集</summary>
+      <p className="sub">页面自动更新已同步的库存。额外采集会调用吉客云接口，可能消耗套餐额度。</p>
+      <Button disabled={busy} onClick={submit}>{busy?'采集中…':'立即采集吉客云库存'}</Button>
+    </details>
     {note&&<div className="sub" role="status">{note}</div>}
   </div>
 }

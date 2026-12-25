@@ -9,6 +9,7 @@ let browser,js,css
 const base='https://erp.invalid',url=base+'/api/sales-desk'
 const button=(root,name)=>root.getByRole('button',{name,exact:true})
 const exact=(root,text)=>root.getByText(text,{exact:true}).first().waitFor()
+const tick=p=>p.clock.fastForward(61000)
 before(async()=>{
  const result=await build({bundle:true,write:false,format:'iife',outdir:'test-output',
    define:{'process.env.NODE_ENV':'"production"'},
@@ -17,8 +18,9 @@ before(async()=>{
     "import {bindSession,useRead} from './src/liveApi.js'",
     "import './src/styles.css';import './src/salesDesk.css';import SkuPrice from './src/SkuPrice.jsx'",
     "bindSession('test-only');function Fixture(){",
-    " const {data,retry}=useRead('/api/sales-desk?view=retail')",
-    " return data&&<SkuPrice data={data} edit query={{q:''}} session={data.user} retry={retry}/>}",
+    " const [paused,onPause]=React.useState(false)",
+    " const {data,retry}=useRead('/api/sales-desk?view=retail',{auto:true,paused})",
+    " return data&&<SkuPrice data={data} edit query={{q:''}} session={data.user} retry={retry} onPause={onPause}/>}",
     "createRoot(document.querySelector('main')).render(<Fixture/>)"
    ].join('\n')}})
  js=result.outputFiles.find(f=>f.path.endsWith('.js')).text
@@ -72,10 +74,13 @@ async function fixture(t,config={}){
    if(req.action==='price_reject')Object.assign(sync,{state:'rejected',can_reject:false})
    return route.fulfill({json:{ok:true}})
  })
+ await p.clock.install()
  await p.goto(base)
  await p.addStyleTag({content:css})
  await p.addScriptTag({content:js})
  await exact(p,'统一零售价')
+ assert.equal(await button(p,'刷新调价状态').count(),0)
+ assert.equal(await button(p,'刷新进度').count(),0)
  return {p,calls,reads,sync,sw:p.getByRole('switch').last()}
 }
 async function slide(p,fraction=1){
@@ -100,7 +105,8 @@ test('请求、批准、驳回与仅回读分别按授权触发，提交后重�
     ['pending','reject','驳回申请'],['review','check','仅重新回读']]){
    const {p,sync,calls,reads}=await fixture(t,{state,role:'finance'})
    sync['can_'+verb]=true
-   await button(p,'刷新调价状态').click()
+   await tick(p)
+   if(verb==='check')await p.getByText('更多操作',{exact:true}).click()
    await button(p,name).click()
    await p.waitForFunction(()=>!!document.querySelector('.sp-sync'))
    await exact(p,({request:'正在读取原价',approve:'已批准 · 待回写',reject:'已驳回或撤回',check:'正在回读'})[verb])
@@ -135,16 +141,37 @@ test('手机滑至终点仅发送一次，排队和回读价格不一致均不�
  assert.equal(await sw.count(),0)
  assert.equal(await p.getByText('已回读一致').count(),0)
  Object.assign(sync,{state:'verified',observed:1599})
- await button(p,'刷新进度').click()
+ await tick(p)
  await exact(p,'需复核')
  sync.observed=1600
- await button(p,'刷新调价状态').click()
+ await tick(p)
  await exact(p,'已回读一致')
+ assert.deepEqual(reads,['approved','queued','verified','verified'])
  assert.equal(calls.length,2)
+})
+test('编辑、开启本次回写期间不替换表单，也不自动写入',async t=>{
+ const edit=await fixture(t,{state:'idle'})
+ await button(edit.p,'修改售价').click()
+ const field=edit.p.getByLabel('统一零售价（元）')
+ await field.fill('31.80')
+ await field.blur()
+ await tick(edit.p)
+ assert.equal(await field.inputValue(),'31.80')
+ assert.deepEqual(edit.reads,['idle'])
+ assert.deepEqual(edit.calls,[])
+ const {p,sw,calls,reads}=await fixture(t)
+ await sw.click()
+ await p.locator('.sp-track').waitFor()
+ await tick(p)
+ assert.equal(await sw.getAttribute('aria-checked'),'true')
+ assert.deepEqual(reads,['approved'])
+ assert.deepEqual(calls.map(req=>req.action),['price_arm'])
+ await button(p,'取消回写').click()
+ await p.waitForLoadState('networkidle')
+ assert.deepEqual(calls.map(req=>req.action),['price_arm','price_disarm'])
 })
 test('取消、失焦或过期均清除单次授权',async t=>{
  const {p,sw,calls}=await fixture(t,{width:320})
- await p.clock.install()
  for(const mode of ['cancel','blur','expiry']){
    await sw.click()
    await p.locator('.sp-track').waitFor()
@@ -157,7 +184,7 @@ test('取消、失焦或过期均清除单次授权',async t=>{
  await p.waitForLoadState('networkidle')
  assert.deepEqual(calls.map(r=>r.action),Array(3).fill(['price_arm','price_disarm']).flat())
 })
-test('键盘可分步确认，提交结果未知时先刷新，禁止再滑一次',async t=>{
+test('键盘可分步确认，提交结果未知时先核对进度，禁止再滑一次',async t=>{
  const {p,sw,calls}=await fixture(t,{width:390,reply:(req,s,route)=>req.action==='price_send'?
        route.abort():route.fulfill({json:{ok:true,token:'tmp',ttl:90}})})
  await sw.press('Space')
@@ -173,7 +200,7 @@ test('键盘可分步确认，提交结果未知时先刷新，禁止再滑一�
  assert(await sw.isDisabled())
  assert.equal(await p.locator('.sp-track').count(),0)
  assert.deepEqual(calls.map(s=>s.action),['price_arm','price_send'])
- await button(p,'刷新进度').click()
+ await button(p,'重试读取进度').click()
  await p.getByRole('alert').waitFor({state:'detached'})
  assert(await sw.isEnabled())
  assert.equal(await sw.getAttribute('aria-checked'),'false')
@@ -186,7 +213,7 @@ test('保留分且不自动取整，审批人可查看定价人，申请人可�
  await exact(fine.p,'仅支持整元回写，ERP 保留原价不取整。')
  const {p,sync,calls}=await fixture(t,{username:'销售财务',signature:'original',state:'pending'})
  sync.can_reject=true
- await button(p,'刷新调价状态').click()
+ await tick(p)
  await p.getByText('定价人 定价财务',{exact:false}).waitFor()
  await button(p,'撤回申请').click()
  await exact(p,'已驳回或撤回')
@@ -229,7 +256,7 @@ test('吉客云只读时财务按规格内部申请，复核人核准后没有�
     return route.fulfill({json:{ok:true}})
   }})
   sync.internal={['can_'+action]:true}
-  await button(p,'刷新调价状态').click()
+  await tick(p)
   await button(p,label).click()
   await exact(p,action==='review'?'待内部审批':'内部已批准')
   assert.deepEqual(calls,[{action:'price_'+action,key:'sku-version',version:18,...(action==='review'?{original:1199}:{request_id:71})}])

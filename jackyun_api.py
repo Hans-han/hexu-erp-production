@@ -15,6 +15,9 @@ import http.client
 import json
 from urllib.parse import urlencode
 
+from jky_packages import METHOD as PACKAGES
+import jky_channels
+
 
 HOST = 'open.jackyun.com'
 PATH = '/open/openapi/do'
@@ -22,13 +25,17 @@ BEIJING = timezone(timedelta(hours=8))
 STOCK = 'erp.stockquantity.get'
 SALES = 'oms.trade.fullinfoget'
 CONTACTS = 'fin.contact.listcontactunits'
+COMPANIES = 'erp.company.query'
 SETTLEMENT = 'oms-settle.settle.listWithScrollId'
 # Maximum records and bytes per page, matching the existing collection jobs.
 LIMITS = {
+    jky_channels.METHOD: (50, 4_000_000),
+    PACKAGES: (30, 4_000_000),
     STOCK: (100, 24_000_000),
     SALES: (200, 24_000_000),
     SETTLEMENT: (200, 8_000_000),
     CONTACTS: (50, 8_000_000),
+    COMPANIES: (20, 1_000_000),
     'fin-fbs.unitbalance.get': (50, 8_000_000),
     'fin-fbs.billinfo.allpayablelist': (50, 8_000_000),
     'fin-fbs.billtranssale.listreceivablespay': (50, 8_000_000),
@@ -54,7 +61,18 @@ def _check_scope(method, params):
     size, index = params.get('pageSize'), params.get('pageIndex')
     if type(index) is not int or index < 0 or type(size) is not int or not 1 <= size <= LIMITS[method][0]:
         raise ValueError('吉客云分页范围无效')
-    if method == CONTACTS:
+    if method == jky_channels.METHOD:
+        if not jky_channels.validate(params):
+            raise ValueError('销售渠道查询必须限定原单店铺编码')
+    elif method == PACKAGES:
+        from jky_packages import _key
+        if (index!=0 or set(params)!={'goodsNo','pageIndex','pageSize'}
+                or not params.get('goodsNo') or _key(params['goodsNo'])!=params['goodsNo']):
+            raise ValueError('组合装查询必须限定单个母件货号')
+    elif method == COMPANIES:
+        if params != {'pageIndex': 0, 'pageSize': 20}:
+            raise ValueError('仅允许用首屏核实财务主体')
+    elif method == CONTACTS:
         if set(params) != {'pageSize', 'pageIndex', 'role'} or params['role'] not in ('1', '2'):
             raise ValueError('往来单位仅允许按客户或供应商角色匹配')
     elif method == STOCK:
@@ -64,10 +82,10 @@ def _check_scope(method, params):
             if not isinstance(codes, str) or not all(x.strip() for x in codes.split(',')) or codes.count(',') >= 15:
                 raise ValueError('库存仅可按修改时间或指定条码查询')
     elif method == SALES:
-        from order_snapshot import FIELDS
+        from order_snapshot import requested_fields
         # The sales endpoint can also return recipient, phone and address data.
         fields = params.get('fields')
-        allowed = FIELDS + (('shopId',) if params.get('shopIds') else ())
+        allowed = requested_fields()
         if (not params.get('startModified') or not params.get('endModified') or
                 not isinstance(fields, str) or not set(fields.split(',')) <= set(allowed)):
             raise ValueError('销售单查询必须限定修改时间和授权字段')
@@ -107,13 +125,25 @@ def _unique(pairs):
 def call(method, params, app, timeout=35):
     """Send one request. No redirects, environment proxies, retries or CLI fallback."""
     _check_scope(method, params)
+    return _send_read(method, params, app, timeout, LIMITS[method][1])
+
+
+def _send_read(method, params, app, timeout, limit):
+    # This low-level transport is also used by the isolated workstation sampler.
+    # Keep its additional *read* methods out of the ordinary collector's LIMITS.
+    if type(method) is not str or method not in (*LIMITS, 'erp.storage.goodsdocout.v2',
+                                                   'erp.goodssource.getbycol', 'erp.purch.get',
+                                                   'erp-goods.pricelist.get', 'erp.pricetype.get',
+                                                   'erp-goods.goods.getforqimen'):
+        raise ValueError('只允许吉客云查询接口')
+    if type(limit) is not int or not 0 < limit <= 24_000_000:
+        raise ValueError('吉客云响应上限无效')
     if type(timeout) not in (int, float) or not 0 < timeout <= 60:
         raise ValueError('吉客云请求超时参数无效')
     try:
         body = _body(method, params, app)
     except (ValueError, TypeError, RecursionError, OverflowError):
         raise ValueError('吉客云请求参数或应用凭证无效') from None
-    limit = LIMITS[method][1]
     headers = {'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
                'Accept': 'application/json', 'Accept-Encoding': 'identity'}
     try:
@@ -139,6 +169,8 @@ def call(method, params, app, timeout=35):
     if type(payload) is not dict:
         raise ValueError('吉客云响应结构无效')
     if payload.get('code') not in (200, '200'):
+        if method not in LIMITS and payload.get('subCode') == '0130020310':
+            raise UnitsUnsubscribedError('应用未订阅此查询')
         if method == CONTACTS and payload.get('subCode') == '0130020310':
             raise UnitsUnsubscribedError('吉客云往来单位查询未订阅')
         if (len(raw) <= 65_536 and payload.get('subCode') == '0030099009'

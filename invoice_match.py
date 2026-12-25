@@ -32,20 +32,39 @@ def _name(value):
     return re.sub(r'[\W_]+', '', s)
 
 
+_AMOUNT = r'(\d+(?:\.\d+)?)\s*'
+_UNIT = r'(毫升|毫克|千克|公斤|升|克|kg|mg|ml|g|l)'
+_NUMBER = re.compile(_AMOUNT + r'(?:' + _UNIT + r'|(%?))')
+_PACK_COUNT = r'(\d+)(?![\d.])'
+_TIMES = r'\s*[×x*]\s*'
+_PACK_AFTER = re.compile(_AMOUNT + _UNIT + _TIMES + _PACK_COUNT)
+_PACK_BEFORE = re.compile(r'(?<![\da-z.])' + _PACK_COUNT + _TIMES + _AMOUNT + _UNIT)
+
+
+def _measure(n, unit):
+    value = Decimal(n)
+    unit = {'毫升':'ml','千克':'kg','公斤':'kg','升':'l','克':'g','毫克':'mg'}.get(unit,unit)
+    if unit in ('l','kg'):
+        return value * 1000, 'ml' if unit == 'l' else 'g'
+    if unit == 'mg':
+        return value / 1000, 'g'
+    return value, unit
+
+
 def _numbers(value):
-    # Do not equate a volume with a weight. Keep model numbers and pack counts.
+    # A multiplier belongs to its dose (30ml×2 and 60ml are not interchangeable).
+    # Keep the dose itself for abbreviated names; never infer packs from invoice
+    # quantities, SKU digits, or receipt counts.
     s = _text(value)
-    numbers = set()
-    for n, unit in re.findall(r'(\d+(?:\.\d+)?)\s*(毫升|毫克|千克|公斤|升|克|kg|mg|ml|g|l|%|)', s):
-        unit = {'毫升':'ml','千克':'kg','公斤':'kg','升':'l','克':'g','毫克':'mg'}.get(unit,unit)
-        number = Decimal(n)
-        if unit in ('l','kg'):
-            number *= 1000
-            unit = 'ml' if unit == 'l' else 'g'
-        if unit == 'mg':
-            number /= 1000
-            unit = 'g'
-        numbers.add((number, unit))
+    numbers = {_measure(n, unit or percent) for n, unit, percent in _NUMBER.findall(s)}
+    if not any(mark in s for mark in ('×','x','*')):
+        return numbers
+    for n, unit, count in _PACK_AFTER.findall(s):
+        dose, normalized = _measure(n, unit)
+        numbers.add((dose, normalized + '×' + str(int(count))))
+    for count, n, unit in _PACK_BEFORE.findall(s):
+        dose, normalized = _measure(n, unit)
+        numbers.add((dose, normalized + '×' + str(int(count))))
     return numbers
 
 

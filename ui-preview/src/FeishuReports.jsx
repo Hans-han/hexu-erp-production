@@ -1,6 +1,6 @@
 import React from 'react'
 
-const names={day:'日报',week:'周报',month:'月报',low_balance:'低余额预警'}
+const names={day:'日报',excel:'日报 Excel 明细',week:'周报',month:'月报',low_balance:'低余额预警'}
 const accepted=new Set(['accepted','waiting','sending'])
 export function ReportReceipts({rows=[]}){
   return rows.map(r=><p key={r.kind} className={accepted.has(r.status)?'ea-status':'ea-alert'} role="status">
@@ -12,7 +12,7 @@ export function ReportReceipts({rows=[]}){
 export function StaffReportCheck({account}){
   const state=account?.delivery
   if(!state)return null
-  const titles=[account.daily&&'日报 '+account.daily_time,state.weekly&&'周报',state.monthly&&'月报',
+  const titles=[account.daily&&'日报 '+account.daily_time,state.receipts?.some(r=>r.kind==='excel')&&'Excel 明细',state.weekly&&'周报',state.monthly&&'月报',
     state.receipts?.some(r=>r.kind==='low_balance')&&'低余额预警'].filter(Boolean)
   return <details className="staff-reports">
     <summary>飞书推送检查 · {state.label}</summary>

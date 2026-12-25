@@ -25,6 +25,8 @@ def init(db):
         revision INTEGER NOT NULL, changed_at TEXT NOT NULL,
         daily INTEGER NOT NULL DEFAULT 0 CHECK(daily IN (0,1)),
         daily_time TEXT NOT NULL DEFAULT '09:30')""")
+    db.execute('''CREATE TABLE IF NOT EXISTS daily_excel_subscriptions(
+        binding_id TEXT PRIMARY KEY REFERENCES period_subscriptions(binding_id) ON DELETE CASCADE)''')
     # No implicit enrollment for existing subscribers. Revoking a report binding
     # or its module access also revokes its low-balance consent.
     db.execute("""CREATE TABLE IF NOT EXISTS low_balance_subscriptions(
@@ -59,11 +61,16 @@ def _can_report(db, who):
             and staff_modules.permits(staff_modules.selection(db, who), '/api/report-delivery', {}, {}))
 
 
-def _can_alert(db, who):
+def _can_details(db, who):
     # Aggregate-only report access never authorizes account names or balances.
     return (os.getenv('ERP_LOCAL_CONTEXT') not in ('sample','reports')
             and agent_read.allowed(who, os.getenv('ERP_DEMO') == '1')
             and staff_modules.permits(staff_modules.selection(db, who), '/api/ad-monitor', {}, {}))
+
+
+def _can_excel(db, who):
+    # Only the managed bot implements file upload. A summary grant alone is insufficient.
+    return os.getenv('ERP_EMPLOYEE_MANAGED') == '1' and _can_details(db, who)
 
 
 def setup(db, who, result, host=""):
@@ -95,6 +102,8 @@ def _event_id(binding, kind, start):
 
 
 def _period(kind, when):
+    if kind == 'excel':
+        kind = 'day'
     today = when.date()
     due_date = {'day': today, 'week': today - today.weekday() * ONE,
                 'month': today.replace(day=1)}[kind]
@@ -106,7 +115,7 @@ def _period(kind, when):
 def _report_status(db, uid, binding, kind, daily_time):
     now = _now()
     start, end, due_date = _period(kind, now)
-    slot = daily_time if kind == 'day' else DAY_SLOTS[0]
+    slot = daily_time if kind in ('day','excel') else DAY_SLOTS[0]
     checked = db.execute("""SELECT checked_at,status FROM employee_report_checks
         WHERE binding_id=? AND kind=? AND period_start=?""", (binding,kind,start)).fetchone()
     detail = dict(kind=kind, day=start, end=end, due=due_date.isoformat(),
@@ -132,7 +141,8 @@ def _report_status(db, uid, binding, kind, daily_time):
                 return dict(detail, status='waiting', message='当前订阅设置保存于本期检查结束后，等待下期检查。')
         return dict(detail, status='closed', message='本期自动检查已结束，未查到发送回执，请在 ERP 核对。')
     if checked:
-        hints = dict(waiting='昨日消耗尚未报齐，等待下次检查。', unavailable='报表读取异常，请核对数据同步。',
+        hints = dict(changed='数据已更新，与已发日报不一致，暂缓发送 Excel，请在 ERP 核对。',
+                     waiting='昨日消耗尚未报齐，等待下次检查。', unavailable='报表读取异常，请核对数据同步。',
                      blocked='本次未发送，请核对账号、权限、绑定和推送配置。')
         if checked[1] in hints:
             return dict(detail, status=checked[1], message=hints[checked[1]])
@@ -168,6 +178,11 @@ def _alert_receipt(db, uid, binding):
 
 def receipts(db, uid, binding, sub):
     reports = [_report_status(db, uid, binding, kind, sub['daily_time']) for kind in TITLES if sub[kind]]
+    if sub['day'] and _excel_on(db, binding):
+        report = _report_status(db, uid, binding, 'excel', sub['daily_time'])
+        if report['status'] == 'failed':
+            report['message'] = 'Excel 未发出，请核对飞书应用的文件上传和机器人发消息权限。'
+        reports.append(report)
     if _alerts_on(db, binding):
         reports.append(_alert_receipt(db, uid, binding))
     return reports
@@ -188,11 +203,15 @@ def _save_check(db, sub, kind, when, status):
         (kind, start, when.strftime('%Y-%m-%d %H:%M'), status, sub['user_id'], sub['binding_id']))
 
 
+def _excel_on(db, binding):
+    return bool(db.execute('SELECT 1 FROM daily_excel_subscriptions WHERE binding_id=?', (binding,)).fetchone())
+
+
 def _subscription(db, uid, binding):
     row = db.execute('''SELECT daily,weekly,monthly,revision,daily_time FROM period_subscriptions
                         WHERE user_id=? AND binding_id=?''', (uid, binding)).fetchone()
     d, w, m, v, slot = row or (0, 0, 0, 0, DAY_SLOTS[0])
-    return dict(enabled=True, day=bool(d), week=bool(w), month=bool(m), revision=v,
+    return dict(enabled=True, day=bool(d), excel=bool(d) and _excel_on(db, binding), week=bool(w), month=bool(m), revision=v,
                 binding=links._digest(binding), daily_time=slot, low_balance=_alerts_on(db, binding))
 
 
@@ -205,10 +224,12 @@ def handle(db, who, method, data):
     status = _subscription(db, uid, binding)
     if method != 'GET' or data:
         # Existing clients may still submit only weekly and monthly choices.
-        fields = data.keys() - {'_actor','low_balance'}
+        fields = data.keys() - {'_actor','low_balance','excel'}
         required = {'week', 'month', 'binding', 'revision', 'confirm'}
         if (method != 'POST' or fields not in (required, required | {'day'}, required | {'day','daily_time'})
                 or data['confirm'] is not True or type(data['revision']) is not int
+                or type(data.get('excel', False)) is not bool
+                or (data.get('excel') and data.get('day') is not True)
                 or type(data.get('low_balance', False)) is not bool
                 or any(type(data[k]) is not bool for k in TITLES.keys() & fields)):
             raise ValueError('请选择本人订阅的报表并确认')
@@ -217,7 +238,9 @@ def handle(db, who, method, data):
             raise ValueError('请选择北京时间 09:30 至 23:45 的整刻钟')
         if data['revision'] != status['revision'] or data['binding'] != status['binding']:
             raise server.ResponseError(409, '绑定或订阅已变化，请重新核对')
-        if data.get('low_balance') and not _can_alert(db, who):
+        if data.get('excel') and not _can_excel(db, who):
+            raise server.ResponseError(403, 'Excel 明细需要千川账户明细权限和飞书应用接入')
+        if data.get('low_balance') and not _can_details(db, who):
             raise server.ResponseError(403, '低余额预警需要千川账户明细权限')
         db.execute('''INSERT INTO period_subscriptions
                 (user_id,binding_id,daily,weekly,monthly,revision,changed_at,daily_time) VALUES (?,?,?,?,?,?,?,?)
@@ -226,13 +249,18 @@ def handle(db, who, method, data):
                 daily_time=excluded.daily_time''',
                    (uid, binding, data.get('day', status['day']), data['week'], data['month'],
                     data['revision']+1, _now().isoformat(), slot))
+        if data.get('excel'):
+            db.execute('INSERT OR IGNORE INTO daily_excel_subscriptions VALUES(?)', (binding,))
+        elif data.get('excel') is False or data.get('day') is False:
+            db.execute('DELETE FROM daily_excel_subscriptions WHERE binding_id=?', (binding,))
         if 'low_balance' in data:
             if data['low_balance']:
                 db.execute('INSERT OR IGNORE INTO low_balance_subscriptions VALUES(?)', (binding,))
             else:
                 db.execute('DELETE FROM low_balance_subscriptions WHERE binding_id=?', (binding,))
         status = _subscription(db, uid, binding)
-    status['low_balance_available'] = _can_alert(db, who)
+    status['excel_available'] = _can_excel(db, who)
+    status['low_balance_available'] = _can_details(db, who)
     status['receipts'] = receipts(db, uid, binding, status)
     status['daily_status'] = status['receipts'][0] if status['day'] else None
     return status
@@ -247,31 +275,42 @@ def due(now):
     return ['day'] + (['week'] if when.weekday() == 0 else []) + (['month'] if when.day == 1 else [])
 
 
-def card(s):
+def card(s, *, legacy_day_comparison=False):
     daily = s['kind'] == 'day'
     full = s['total_cents'] is not None
-    amounts = [('total_cents', '全域合计')]
+    amounts = [('total_cents', '全域合计'), ('grant_cents', '全域赠款'), ('non_grant_cents', '全域非赠款')]
     metrics = [['账户数', s['accounts']]]
     source = s['start'] + ' 至 ' + s['end']
     note = ''
     if daily:
         source = s['start'] + ' · 北京时间'
         metrics += [['全域有消耗', s['active_accounts']], ['归属待核', s['mismatch_accounts']]]
-        amounts += [('previous_cents', '前日全域'), ('diff_cents', '较前日增减')]
-        if s['diff_cents'] is None:
-            note = '前日数据或账户归属不具可比性，暂不计算差额。'
+        if legacy_day_comparison:  # Compare an existing receipt; never used for new sends.
+            amounts += [('previous_cents', '前日全域'), ('diff_cents', '较前日增减')]
+            if s['diff_cents'] is None:
+                note = '前日数据或账户归属不具可比性，暂不计算差额。'
     else:
         metrics.insert(0, ['已报天数', f"{s['reported_days']}/{s['days']}"])
         if not full:
             amounts.append(('known_cents', '全域已报小计'))
             note = '本期数据不完整，已报小计仅供核对。'
     metrics.append(['全域分项异常户数', s['split_issue_accounts']])
-    amounts += [('non_grant_cents', '全域非赠款'), ('grant_cents', '全域赠款'),
-                ('standard_cents', '标准推广'), ('bid_cents', '竞价消耗'), ('bid_grant_cents', '竞价赠款')]
+    amounts += [('standard_cents', '标准推广'), ('standard_grant_cents', '标准赠款'),
+                ('standard_non_grant_cents', '标准非赠款')]
+    total = s.get('promotion_cents')
+    metrics.append(['推广总消耗', delivery._cell(total, 'cents')])
+    for key, label in (('first','首发素材'), ('quality','优质素材')):
+        bps = s.get(key+'_bps')
+        pct = '无消耗' if total == 0 else '占比待核' if bps is None else f'{bps//100}.{bps%100:02d}%'
+        amounts.append((key+'_cents', label+' · '+pct))
+    if s.get('first_cents') is None and s.get('full_first_cents') is not None:
+        note += ('仅全域可核对，首发 '+delivery._cell(s['full_first_cents'], 'cents')+
+                 '，优质 '+delivery._cell(s['full_quality_cents'], 'cents')+'。')
     return dict(title=TITLES[s['kind']], period_report=True, source=source, query=dict(offset=0),
                 metrics=metrics, rows=[dict(item=label, amount=s.get(k)) for k, label in amounts],
-                columns=[dict(key='item', label='项目', type='text'), dict(key='amount', label='金额（元）', type='cents')],
-                note=note+'全域和竞价不可相加，赠款是对应口径的分项。未知不按零元处理。')
+                columns=[dict(key='item', label='指标' if daily and not legacy_day_comparison else '项目', type='text'),
+                         dict(key='amount', label='金额（元）', type='cents')],
+                note=note+'素材占比按标准推广与全域推广的总消耗计算。双标签分别统计，未知不按零元处理。')
 
 
 def _alert_batch(db, who, binding, day):
@@ -315,7 +354,7 @@ def _alert_batch(db, who, binding, day):
     return eid, message
 
 
-def _deliver(db, uid, kind, when, expected_binding=None):
+def _deliver(db, uid, kind, when, expected_binding=None, daily=None):
     import ad_monitor
     import audit_log
     db.execute('BEGIN IMMEDIATE')
@@ -328,13 +367,14 @@ def _deliver(db, uid, kind, when, expected_binding=None):
         return
     sub = _subscription(db, uid, binding)
     def requested(options):
-        return options[kind] and (kind != 'day' or
+        return options[kind] and (kind not in ('day','excel') or
                  (options['daily_time'] in DAY_SLOTS and when.strftime('%H:%M') >= options['daily_time']))
     if not requested(sub):
         return
     today = when.date()
+    snapshot = None
     if kind == 'low_balance':
-        if not _can_alert(db, who):
+        if not _can_details(db, who):
             return 'blocked'
         start = end = today.isoformat()
         batch = _alert_batch(db, who, binding, start)
@@ -346,19 +386,55 @@ def _deliver(db, uid, kind, when, expected_binding=None):
         eid = _event_id(binding, kind, start)
         if db.execute('SELECT 1 FROM employee_sends WHERE request_id=?', (eid,)).fetchone():
             return
-        s = ad_monitor.summary(db, who, kind, today.isoformat())
-        if s['start'] != start or s['kind'] != kind:
-            raise ValueError('报表周期不一致')
-        if kind == 'day' and s['total_cents'] is None:
-            return 'waiting'
-        message, end = card(s), s['end']
+        if kind == 'excel':
+            if not _can_excel(db, who):
+                return 'blocked'
+            import qc_daily_excel
+            snapshot = daily.get('snapshot') if daily is not None else None
+            if snapshot is None:
+                # A restarted worker (or a newly added attachment) must not silently
+                # deliver figures different from the already issued card.
+                prior = db.execute('''SELECT fingerprint FROM employee_sends
+                    WHERE request_id=? AND binding_id=? AND user_id=?''',
+                    (_event_id(binding, 'day', start), binding, uid)).fetchone()
+                if not prior:
+                    return 'waiting'
+                snapshot = ad_monitor._day_snapshot(db, who, today - ONE, when)
+                summary = ad_monitor._day_totals(today - ONE, when, snapshot)
+                if summary['total_cents'] is None:
+                    return 'waiting'
+                hashes = {delivery._fingerprint(delivery.render(card(summary,legacy_day_comparison=legacy)))
+                          for legacy in (False,True)}
+                if prior[0] not in hashes:
+                    return 'changed'
+            message = qc_daily_excel.from_snapshot(when, snapshot)
+            if message is None:
+                return 'waiting'
+            end = start
+        else:
+            if kind == 'day' and daily is not None and sub['excel'] and _can_excel(db, who):
+                snapshot = ad_monitor._day_snapshot(db, who, today - ONE, when)
+                s = ad_monitor._day_totals(today - ONE, when, snapshot)
+            else:
+                s = ad_monitor.summary(db, who, kind, today.isoformat())
+            if s['start'] != start or s['kind'] != kind:
+                raise ValueError('报表周期不一致')
+            if kind == 'day' and s['total_cents'] is None:
+                return 'waiting'
+            message, end = card(s), s['end']
 
     def still_subscribed():
         return (_enabled() and _can_report(db, who)
-                and (kind != 'low_balance' or _can_alert(db, who))
+                and (kind != 'excel' or _can_excel(db, who))
+                and (kind != 'low_balance' or _can_details(db, who))
                 and requested(_subscription(db, uid, binding)))
 
-    result = delivery._outbound(db, who, target, eid, message, guard=still_subscribed)
+    if kind == 'excel':
+        result = delivery._daily_file(db, who, target, eid, start, message, guard=still_subscribed)
+    else:
+        result = delivery._outbound(db, who, target, eid, message, guard=still_subscribed)
+        if kind == 'day' and daily is not None and snapshot is not None:
+            daily['snapshot'] = snapshot
     env = {'PATH_INFO': 'feishu/period', 'erp.info': dict(kind=kind, start=start, end=end)}
     audit_log.identify(env, who['name'])
     audit_log.event(db, env, result['status'])
@@ -382,16 +458,19 @@ def run(now):
                        (when.strftime('%Y-%m-%d %H:%M'),))
             db.execute('DELETE FROM low_balance_notices WHERE day<?', ((when.date()-7*ONE).isoformat(),))
         subs = db.execute('''SELECT user_id,binding_id,daily AS day,weekly AS week,monthly AS month,daily_time,
-                                    l.binding_id IS NOT NULL AS low_balance
+                                    x.binding_id IS NOT NULL AS excel, l.binding_id IS NOT NULL AS low_balance
                              FROM period_subscriptions LEFT JOIN low_balance_subscriptions l USING(binding_id)
+                             LEFT JOIN daily_excel_subscriptions x USING(binding_id)
                              WHERE daily OR weekly OR monthly OR l.binding_id IS NOT NULL''').fetchall()
         for sub in subs:
-            for kind in kinds + ['low_balance']:
-                if not sub[kind] or (kind == 'day' and when.strftime('%H:%M') < sub['daily_time']):
+            # One in-memory snapshot per recipient, never persisted or reused across users.
+            daily = {} if sub['excel'] else None
+            for kind in ['day', 'excel', *kinds[1:], 'low_balance']:
+                if not sub[kind] or (kind in ('day','excel') and when.strftime('%H:%M') < sub['daily_time']):
                     continue
                 try:
                     with db:
-                        status = _deliver(db, sub['user_id'], kind, when, sub['binding_id'])
+                        status = _deliver(db, sub['user_id'], kind, when, sub['binding_id'], daily)
                         if status and status not in ('blocked','unavailable'):
                             _save_check(db, sub, kind, when, status)
                 except server.ResponseError:

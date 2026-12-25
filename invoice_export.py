@@ -26,7 +26,7 @@ HEADERS = (
     '开票备注', '进项票号', '进项整票状态', '进项数量差异说明',
     '财务填写·销项票号', '财务填写·开票日期', '财务填写·交接流水',
     '上游供应商','进项发票品名','吉客云库存品名','销售台账品名','下游开票品名','原单品名','库存 SKU','库存规格','品名复核人','复核日期','核对依据',
-    '供货额（元）', *INCOMING_COLUMNS,
+    '供货额（元）', *INCOMING_COLUMNS, '网店订单号',
 )
 
 
@@ -56,7 +56,7 @@ def _pending(db, start, end, q, excluded):
     return selected
 
 
-def review_candidates(db, selected, rights, states, titles):
+def review_candidates(db, selected, rights, states, titles, *, check_platform=True):
     """Provide identical line and whole-document checks for pool and workbook."""
     import sales_desk as desk
     issues = {}
@@ -69,6 +69,8 @@ def review_candidates(db, selected, rights, states, titles):
             issues[key] = '已关账'
         elif state['hold']:
             issues[key] = '待核原单'
+        elif check_platform and (platform_hold:=desk.invoice_need.platform_hold(line)):
+            issues[key] = platform_hold
         elif (desk._invoice_flags(line, desk._totals(line))
               or inv.get('credits') or titles.get(inv['title']['id']) != inv['title']):
             issues[key] = '申请需复核'
@@ -90,7 +92,7 @@ def build(db, data, rights):
         raise PermissionError('请由财务或管理员导出待开票明细')
     start, end = data.get('start'), data.get('end')
     desk._period(start, end)
-    q = desk._text(data, 'q', '搜索条件', False, 100).casefold()
+    q = desk.snapshot.search_query(data.get('q',''))
     excluded = Counter()
     selected = _pending(db, start, end, q, excluded)
     states, _, _ = desk._statuses(db, selected, rights)
@@ -124,7 +126,7 @@ def build(db, data, rights):
                      mapping.get('ledger',source['goods_name']), inv['name'], source['goods_name'],
                      product.get('sku',''),product.get('spec',''),mapping.get('actor',''),
                      mapping.get('day',''),mapping.get('reason',''), _yuan(supply),
-                     *_incoming_details(saved or inv, supply)))
+                     *_incoming_details(saved or inv, supply), source.get('web_order_no','')))
     rows.sort(key=lambda row: (row[:4], row[9], row[11]))
     # jobs.xlsx stores all IDs as inline strings, preserving leading zeros.
     content = base64.b64encode(jobs.xlsx(HEADERS, rows)).decode('ascii') if rows else ''
@@ -188,7 +190,8 @@ def _statement_row(line, groups):
         line['intercepted'], line['out_qty'], ar.get('bill'), cash.get('status') or ('待复核' if ar else '未核定'),
         cash.get('due'), cash.get('owner'), _yuan(cash.get('gross_received')), _yuan(cash.get('returned')),
         _yuan(cash.get('received')), _yuan(cash.get('balance')), _yuan(cash.get('excess')), cash.get('issue'),
-        line['invoice_kind'] or '未选', line['invoice_status'], receipt.get('in_no'), checked('in', receipt.get('in_no')),
+        '无需开票' if line.get('invoice_need') == 'none' else line['invoice_kind'] or '未选',
+        line['invoice_status'], receipt.get('in_no'), checked('in', receipt.get('in_no')),
         issued.get('out_no'), checked('out', issued.get('out_no')), _yuan(issued.get('amount')),
         _yuan((inv.get('effective') or issued).get('amount')), saved.get('supplier') or mapping.get('supplier'),
         receipt.get('incoming') or mapping.get('incoming'), product.get('name'), mapping.get('ledger') or src['goods_name'],
@@ -207,8 +210,19 @@ def statement(db, data, report):
     selected = [line for line in report['rows'] if not line['hold']]
     group_sales.attach(db, selected)
     groups = {(g['side'], g['number']): g for g in report['invoice_groups']}
-    rows = (_statement_row(r, groups) for r in selected)
-    content = base64.b64encode(jobs.xlsx(STATEMENT_HEADERS, rows)).decode('ascii') if selected else ''
+    import sales_workspace
+    fields = STATEMENT_HEADERS
+    if db.execute("SELECT 1 FROM sd_display_history WHERE subject<>'files' LIMIT 1").fetchone() or any(
+            r['source'].get('web_order_no') for r in selected):
+        fields += ('商品名称', '规格', '条码', '网店订单号')
+    def values():
+        for r in selected:
+            row = _statement_row(r, groups)
+            if fields != STATEMENT_HEADERS:
+                display = sales_workspace.label(db,r['source'])
+                row += (display['name'],display['spec'],display['barcode'],r['source'].get('web_order_no',''))
+            yield row
+    content = base64.b64encode(jobs.xlsx(fields, values())).decode('ascii') if selected else ''
     return dict(content=content, filename=f"销售与售后对账单_{data['start']}_{data['end']}_全部批次.xlsx",
                 count=len(selected), matched=report['matched'], held=report['held'],
                 total_cents=report['summary'].get('net'), page_check=report['page_check'])

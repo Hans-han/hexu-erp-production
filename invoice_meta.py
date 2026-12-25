@@ -4,6 +4,9 @@ import sales_adjustments
 import invoice_requests
 import invoice_export
 import invoice_need
+import incoming_invoice
+import sales_receivables
+import staff_modules
 
 
 def _name_status(line, finance):
@@ -51,10 +54,15 @@ def read(db, who, rights, data):
     statement = f'SELECT payload FROM ({sales_adjustments.effective_sql()}) WHERE line_id IN ({marks})'
     lines = [json.loads(row[0]) for row in db.execute(statement, keys)]
     priced = {line['source']['line_id'] for line in lines}
-    unpriced = invoice_need.unpriced(db, [key for key in keys if key not in priced])
+    drafts = incoming_invoice.draft_status(db, keys) if rights['finance'] else set()
+    unpriced = invoice_need.unpriced(db, [key for key in keys if key not in priced], drafts)
     if not lines:
         return dict(items=[], unpriced=unpriced)
-    states, _, _ = desk._statuses(db, lines, rights)
+    states, sources, _ = desk._statuses(db, lines, rights)
+    modules = staff_modules.selection(db, who)
+    show_cash = rights['finance'] and (modules is None or {'finance', 'collection'} <= set(modules))
+    if show_cash:
+        sales_receivables.report_rows(db, lines, who)
     titles = {}
     clients = list({line['client'] for line in lines})
     where = ','.join('?' for _ in clients)
@@ -88,6 +96,16 @@ def read(db, who, rights, data):
         need_lock = invoice_need.lock_reason(line, state, key in adjusted)
         if need == 'none':
             hold = invoice_need.NO_INVOICE
+        payment = {}
+        if show_cash:
+            ar = line.get('receivable')
+            cash = line.get('collection') or {}
+            payment['payment'] = (dict(bill=ar['bill'], balance=cash.get('balance'),
+                                       issue=cash.get('issue') or ('待复核' if not cash else ''),
+                                       status=cash.get('status', ''), owner=cash.get('owner', ''),
+                                       excess=cash.get('excess', 0))
+                                  if ar else dict(can_confirm=not state['hold'] and not state['closed']
+                                      and not totals['pending'] and totals['net'] > 0 and row['status']=='9090'))
         allocation = line.get('attribution') or {}
         request = line.get('invoice_request') or (line.get('invoice') or {}).get('request')
         summary = {k: request.get(k) for k in ('actor','day','kind','title','title_id','note','reason','status')} if request else None
@@ -104,11 +122,16 @@ def read(db, who, rights, data):
         if status == 'blocked':
             hold = line['hold'] or hold
         items.append(dict(line_id=key, client=client, invoice_need=need, need_lock=need_lock,
-                          **_name_status(line, rights['finance']),
+                          invoice_token=invoice_need.invoice_token(sources[key]['row']) if key in sources else None,
+                          **_name_status(line, rights['finance']), **payment,
                           **(dict(name_map={k:line['name_map'][k] for k in ('incoming','product','ledger','outgoing')})
                              if rights['finance'] and line.get('name_map') else {}), net=totals['net'], sale=line['sale'],
                           timeline=timeline, gross=totals['gross'], refund=totals['refund'],
                           owner=allocation.get('owner',''), spend=allocation.get('spend'),
                           invoice_kind=line.get("invoice_kind"), status=status, hold=hold, titles=options, invoice_request=summary,
                           qty=qty, name=row['goods_name'], order_no=row['order_no'], sku=line['sku']))
+        if (drafts and key in sources and items[-1]['incoming_status'] == '待收票'
+                and invoice_need.matches_unpriced(line, sources[key]['row'])
+                and (key, invoice_need._identity(row)) in drafts):
+            items[-1]['incoming_status'] = '进项草稿'
     return dict(items=items, unpriced=unpriced)

@@ -35,6 +35,19 @@ function render(component,overrides={},more={}){
     data:{...data,line:{...line,...overrides},...more}}))
 }
 
+test('核价前仅暂存票面，可留空金额或数量，不复制确认状态',()=>{
+ const draft=changes=>checkIncoming({...form,...changes},line,null,value,true)
+ const entry=draft({in_qty:'',in_amount:'',incoming:'缩写'}).entry
+ assert.deepEqual(entry,{supplier:form.supplier,in_no:form.in_no,incoming:'缩写',reason:form.reason})
+ assert.equal(draft({in_qty:'2',in_amount:'31.20'}).entry.in_amount,3120)
+ for(const bad of [{in_no:''},{incoming:''},{supplier:''},{in_qty:'0'},{in_amount:'??'}])
+   assert.equal(draft(bad).entry,null)
+ const html=render(IncomingInvoice,{}, {incoming_draft:entry})
+ assert.match(html,/进项草稿/)
+ assert.match(html,/金额待填/)
+ assert.doesNotMatch(html,/NaN|checked=""/)
+})
+
 test('无需销项可独立保存供方票，保留票号前导零、分和原名',()=>{
  const html=render(IncomingInvoice)
  assert.match(html,/下游无需开票/)
@@ -88,12 +101,22 @@ test('更正要保留依据和历史，已关账或已核整票等锁定情形�
 test('无需开票时没有销项表单。改为普票后沿用异名进项，允许按原单名称申请',()=>{
  const none=render(InvoiceCheck,{incoming_invoice:saved})
  assert.match(none,/调整「下游开票需求」/)
- assert.doesNotMatch(none,/提交财务开票申请|新增客户抬头|上游发票号码<input/)
+ assert.doesNotMatch(none,/财务确认，加入待开票|审核通过，加入待开票|新增客户抬头|上游发票号码<input/)
  const normal={invoice_need:'normal',invoice_kind:'普票'}
  const html=render(InvoiceCheck,{...normal,incoming_invoice:saved})
  for(const key of ['本次沿用已登记进项','申请品名</small><strong>杏仁饼','杏仁酥饼','同一货号和规格','整箱折算','RK-001'])assert.ok(html.includes(key))
  assert.doesNotMatch(html,/上游发票号码<input|数量差异原因<input|发票品名与台账不一致/)
  assert.match(render(InvoiceCheck,normal),/上游发票号码<input/)
+})
+test('专票缺税号时展开补录，直核与审核销售申请分别提示去向',()=>{
+ const special={invoice_need:'special',invoice_kind:'专票'}
+ const html=render(InvoiceCheck,special,{titles:[{id:1,title:'甲客户',tax:''}]})
+ assert.match(html,/<details open=""><summary>专票需补充税号/)
+ assert.match(html,/value="甲客户"/)
+ assert.match(html,/财务确认，加入待开票/)
+ const pending=render(InvoiceCheck,{...special,invoice_request:{kind:'专票',title_id:1,status:'pending',title:'甲客户'}})
+ assert.match(pending,/审核通过，加入待开票/)
+ assert.doesNotMatch(pending,/财务确认，加入待开票/)
 })
 test('四方品名保留现有进项，隐藏其他供方的预填项，实际销票单独录入',()=>{
  const product={sku:line.sku,name:row.goods_name}
@@ -106,4 +129,19 @@ test('四方品名保留现有进项，隐藏其他供方的预填项，实际�
  const invoice={...saved,title:data.titles[0],kind:'普票',name:row.goods_name,out_qty:3,amount:4500}
  assert.match(render(InvoiceCheck,{...normal,invoice}),/下游发票号码<input[^>]*value=""/)
  assert.match(render(IncomingInvoice,{invoice_need:'normal',invoice}),/001-A/)
+})
+
+test('已登记进项或待审申请锁定核价，退回后无进项的订单恢复编辑',async()=>{
+ const {Line}=await load('SalesDesk')
+ const htmlFor=patch=>renderToStaticMarkup(React.createElement(Line,{
+   row:{...row,ordered_at:'2026-12-01',sale_cents:4500,sku:'01'},
+   data:{...data,rules:[],rates:[],contracts:[],cost_rules:[],
+     line:{...line,tickets:[],sale:1500,supply:1200,...patch}}}))
+ for(const [patch,reason] of [[{incoming_invoice:saved},'已登记进项发票'],[{invoice_request:{status:'pending'}},'开票申请待审核']]){
+   const html=htmlFor(patch)
+   assert.match(html,/<fieldset class="sd-grid" disabled/)
+   assert.ok(html.includes(reason))
+   assert.doesNotMatch(html,/保存订单核价/)
+ }
+ assert.match(htmlFor({invoice_request:{status:'returned'}}),/保存订单核价/)
 })

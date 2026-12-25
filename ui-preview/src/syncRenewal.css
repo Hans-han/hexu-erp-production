@@ -10,3 +10,4 @@
 .jky-renewal .renewal-date input{min-width:0;width:100%}
 .jky-renewal .renewal-output{font-size:13px;line-height:1.7;margin-bottom:12px}
 .jky-renewal .renewal-output code{display:block;font-size:12px;color:#285249;white-space:pre-wrap}
+.jky-renewal .renewal-item details summary{font-size:13px;margin:4px 0}

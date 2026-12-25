@@ -5,6 +5,8 @@ import itertools
 import re
 import tempfile
 import jackyun_api
+import jky_packages
+import jky_channels
 from datetime import datetime, timedelta
 from decimal import Decimal
 import json
@@ -49,7 +51,9 @@ def _read_state(file, scope, lower, end, hours):
     checksum = hashlib.sha256()
     with file.open('rb') as stream:
         def take():
-            line = stream.readline(16384)
+            # The v5 projection includes combination and trade names, warehouse
+            # labels and both units. Keep room for full-length UTF-8 text fields.
+            line = stream.readline(32768)
             if not line.endswith(b'\n'):
                 raise ValueError('销售单续采记录不完整')
             checksum.update(line)
@@ -81,7 +85,7 @@ def _read_state(file, scope, lower, end, hours):
     return start, anchor, upper, h['width'], h['excluded'], orders, rows
 
 
-def refresh(path, fetch, end, hours=24, *, application='', segment_hours=None, history=None):
+def refresh(path, fetch, end, hours=24, *, application='', segment_hours=None, history=None, package_fetch=None, channel_fetch=None, group_read=True, require_rows=False):
     if type(hours) is not int or not 1 <= hours <= 168:
         raise ValueError('销售单同步小时数无效')
     target = Path(path)
@@ -130,6 +134,16 @@ def refresh(path, fetch, end, hours=24, *, application='', segment_hours=None, h
         pass
 
     calls = 0
+    def lookup(reader, params):
+        nonlocal calls
+        # Preserve the original per-run ceiling, including unsuccessful catalogue lookups.
+        if calls >= MAX_CALLS:
+            return None
+        calls += 1
+        return reader(params)
+    packages = jky_packages.Lookup(lambda p: lookup(package_fetch,p)) if package_fetch else None
+    channels = jky_channels.Lookup(lambda p: lookup(channel_fetch,p)) if channel_fetch else None
+
     def bounded(params):
         nonlocal calls
         if calls >= MAX_CALLS:
@@ -155,7 +169,7 @@ def refresh(path, fetch, end, hours=24, *, application='', segment_hours=None, h
         versions = {} if history else None
         try:
             part = snap.collect(first.strftime(snap.TIME_FORMAT), upper.strftime(snap.TIME_FORMAT),
-                                bounded, page_size=PAGE_SIZE, newer_orders=orders, newer_lines=len(rows), archive=versions)
+                                bounded, page_size=PAGE_SIZE, newer_orders=orders, newer_lines=len(rows), archive=versions, packages=packages, channels=channels)
         except (_Pause, Split) as reason:
             if isinstance(reason, Split) or calls-before == MAX_CALLS:
                 if first == upper:
@@ -184,12 +198,12 @@ def refresh(path, fetch, end, hours=24, *, application='', segment_hours=None, h
 
     result = dict(start=start.strftime(snap.TIME_FORMAT), end=end.strftime(snap.TIME_FORMAT),
                   observed_at=snap._now().strftime(snap.TIME_FORMAT), excluded_orders=excluded, rows=rows)
-    if excluded and not rows:
+    if (excluded or require_rows) and not rows:
         raise ValueError('没有可展示的销售单')
     current = snap.page(path)
     if any(prior[k] != current[k] for k in ('end','observed_at','total')):
         raise ValueError('销售单快照已更新，停止覆盖')
-    snap.publish(path,result,group_read=True)
+    snap.publish(path,result,group_read=group_read)
     stored = snap.page(path)
     if (stored['state'] not in ('ready','stale') or stored['total'] != len(rows)
             or stored['end'] != result['end']):
@@ -209,19 +223,23 @@ def run(args):
     if not env["JKY_APP_KEY"] or not env["JKY_APP_SECRET"]:
         raise ValueError("缺少销售单凭证")
     calls = 0
-    def fetch(params):
+    def fetch(params, method=snap.METHOD):
         nonlocal calls
         if snap._now()>expiry or calls>=MAX_CALLS:
             raise ValueError("达到本轮查询上限，保留上次完整销售单快照")
         calls+=1
         if not args.cli:
-            return jackyun_api.call(snap.METHOD, params, app, timeout=45)
+            return jackyun_api.call(method, params, app, timeout=45)
         p=subprocess.run([args.cli,"api","call","--method",snap.METHOD,"--json",json.dumps(params)],
                          env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=45)
         if p.returncode or len(p.stdout)>24000000:
             raise ValueError("销售单请求失败或单页数据过大")
         return json.loads(p.stdout,parse_float=Decimal)
+    # The legacy CLI exposes query parameters in argv. Only use the direct reader for kit lookups.
+    package_fetch = None if args.cli else lambda params: fetch(params,jky_packages.METHOD)
+    channel_fetch = None if args.cli else lambda params: fetch(params,jky_channels.METHOD)
     result=refresh(args.output,fetch,snap._now()-timedelta(minutes=2),args.hours,
+                   package_fetch=package_fetch,channel_fetch=channel_fetch,
                    application=app['app_key'],segment_hours=6,history=getattr(args,'history',None))
     if result['state']=='pending':
         print('sales window pending',result['start'],result['end'],'pages',calls,

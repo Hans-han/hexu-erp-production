@@ -1,5 +1,73 @@
 .sales-desk .ip-pool,.ip-panel,.ip-panel article{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;overflow-wrap:anywhere}
-.ip-pool .ip-filters{display:grid;grid-template-columns:repeat(2,minmax(150px,1fr)) minmax(175px,2fr) auto auto;align-items:end;gap:10px}
+.sales-desk .ip-pool:not(:has(.ip-panel)){container:ip-list / inline-size;gap:12px}
+.ip-pool .ip-filters{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-items:end;gap:8px}
+.ip-filters label{grid-column:span 2}
+.ip-filters label:nth-child(3){grid-column:span 3}
+/* A compact progress strip; the independent dashboard keeps its large cards. */
+.ip-pool .io-cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:3px;padding:3px;background:var(--paper);border-radius:10px}
+.ip-pool .io-cards button{display:flex;align-items:baseline;flex-wrap:wrap;gap:1px 6px;border:0;border-radius:8px;padding:7px 10px;background:transparent}
+.ip-pool .io-cards button:not(:disabled):hover{background:#fff}
+.ip-pool .io-cards button:not(:disabled)[aria-pressed=true]{background:var(--forest);color:white}
+.ip-pool .io-cards button:last-child{grid-column:1/-1}
+.ip-pool .io-cards span,.ip-pool .io-cards strong{font-size:13px;color:inherit}
+.ip-pool .io-cards i,.ip-pool .io-cards span>svg{display:none}
+.ip-pool .io-cards b{font-size:13px;line-height:1.4;flex-basis:100%;font-weight:520;color:var(--muted)}
+.ip-pool .io-cards button[aria-pressed=true] :is(b,small){color:#d7f1e8}
+.ip-pool .io-cards button:last-child b{flex-basis:auto;margin-left:auto}
+.ip-pool .io-cards small{font-size:12px}
+.ip-pool .ip-options{position:relative;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;margin-top:-5px}
+.ip-pool .io-other{gap:4px}
+.ip-pool .io-other button{min-height:30px;padding:4px 8px;border-color:transparent;font-size:12px;font-weight:500}
+.ip-pool .io-other button[aria-pressed=true]{font-weight:630}
+.ip-pool .io-other button[aria-pressed=false]:not(:hover){color:var(--muted)}
+.ip-extras{margin-left:auto;font-size:13px}
+.ip-extras[open]{width:100%}
+.ip-pool .ip-extras summary{list-style:none;display:flex;justify-content:flex-end;align-items:center;gap:4px;font-weight:520;margin:0;min-height:30px}
+.ip-extras summary::-webkit-details-marker{display:none}
+.ip-extras[open] summary svg{transform:rotate(180deg)}
+.ip-tools{display:grid;gap:7px;padding:12px 14px;background:var(--paper);color:var(--muted);font-size:12px;border-radius:8px}
+.ip-tools .ip-warning{color:var(--amber)}
+.ip-pool .ip-mapping summary{font-size:12px;margin:0}
+.ip-name-links{display:flex;align-items:baseline;gap:1px 8px;flex-wrap:wrap}
+.ip-name-links .btn{font-size:12px;min-height:23px}
+.ip-pool .ip-ready .ip-row-actions .btn{display:flex;margin:0;font-size:12px;min-height:26px}
+.ip-pool .ip-ready .ip-row-actions .ip-single{font-size:13px;font-weight:620}
+.ip-pool .ip-ready .ip-row-actions .ip-single+.btn{color:var(--muted)}
+@container ip-list (min-width:400px){
+ .ip-pool .ip-extras[open] summary{position:absolute;inset:0 0 auto auto}
+}
+@container ip-list (max-width:399px){
+ .ip-pool .ip-extras,.ip-pool .io-other{margin-inline:0}
+ .ip-pool .io-other{justify-content:space-between;width:100%}
+ .ip-pool .io-other button{padding-inline:4px}
+ .ip-pool .ip-options{gap:2px}
+ .ip-pool .ip-extras summary{justify-content:flex-start}
+}
+@container ip-list (max-width:559px){
+ .ip-bulk .ip-limit{display:none}
+ .ip-pool .ip-bulk{padding:7px 10px;gap:4px}
+ .ip-pool .ip-bulk .row{gap:6px;font-size:13px}
+ .ip-pool .ip-bulk .row .btn{padding-inline:5px;font-size:12px}
+}
+.ip-pool label.ip-select-page{display:flex;align-items:center;gap:7px;cursor:pointer;color:var(--pine);font-weight:600;min-height:32px}
+.ip-pool th.ip-select-column{width:39px}
+.ip-bulk>.row:last-of-type{margin-left:auto}
+.ip-bulk .btn:not(.btn-link){padding-inline:10px}
+@container ip-list (max-width:315px){
+ .ip-filters label:nth-child(-n+2){grid-column:1/-1}
+}
+@container ip-list (min-width:560px){
+ .ip-pool .ip-filters{grid-template-columns:repeat(2,minmax(145px,1fr)) minmax(175px,2fr) auto}
+ .ip-pool .ip-filters label:nth-child(n){grid-column:auto}
+ .ip-pool .io-cards{grid-template-columns:repeat(5,minmax(0,1fr))}
+ .ip-pool .io-cards button:last-child{grid-column:auto}
+ .ip-pool .io-cards button:last-child b{flex-basis:100%;margin-left:0}
+}
+@container ip-list (min-width:560px) and (max-width:720px){
+ .ip-pool .io-cards button{padding:7px 6px;gap:2px 5px}
+ .ip-pool .io-cards span,.ip-pool .io-cards strong{font-size:12px}
+ .ip-bulk .ip-limit{font-size:12px}
+}
 .ip-pool input:not([type=checkbox]),.ip-pool textarea{width:100%;min-width:0}
 .ip-pool input[type=checkbox]{width:17px;height:17px;min-height:0;margin:0;cursor:pointer;accent-color:var(--pine)}
 .ip-actions,.ip-bulk,.ip-panel .between{flex-wrap:wrap;gap:10px}
@@ -8,6 +76,7 @@
 .ip-table table{white-space:normal;overflow-wrap:anywhere}
 .sales-desk .ip-table th,.sales-desk .ip-table td{padding:12px 8px}
 .ip-table small{display:block;color:var(--muted);font-size:12px;margin-top:4px}
+.ip-table .ip-actor small{white-space:nowrap}
 .ip-table .ip-warn{color:#953d15}
 .ip-table td.num,.ip-table .ip-row-actions{white-space:nowrap}
 .ip-table .ip-selected td{background:var(--soft)}
@@ -24,27 +93,59 @@
 .ip-panel details summary{cursor:pointer}
 .ip-panel textarea{margin-bottom:10px}
 @media(max-width:980px){
- .ip-pool .ip-filters{grid-template-columns:1fr 1fr auto auto}
- .ip-filters label:nth-child(3){grid-row:2;grid-column:1/3}
- .ip-filters label:first-child{grid-column:1/3}
- .ip-filters label:nth-child(2){grid-column:3/5}
- .sales-desk .ip-table{border:0}
+ .sales-desk .ip-pool .ip-table{border:0}
  .ip-table table,.ip-table tbody{display:block}
  .ip-table thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
  .ip-table tbody tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));position:relative;gap:12px;padding:14px;border:1px solid var(--line);border-radius:10px;margin-bottom:10px}
  .ip-table tbody tr.ip-selected{background:var(--soft);border-color:var(--pine)}
- .ip-table tbody tr td{display:block;min-width:0;padding:0;border:0;text-align:left;white-space:normal;background:transparent}
+ .ip-table tbody tr:last-child{margin-bottom:0}
+ .sales-desk .ip-table tbody tr td{display:block;min-width:0;padding:0;border:0;text-align:left;white-space:normal;background:transparent}
  .ip-table tbody td[data-label]:before{content:attr(data-label);display:block;color:var(--muted);font-size:12px;margin-bottom:3px}
- .ip-table tbody td.ip-check{position:absolute;right:3px;top:13px}
+ .ip-table tbody td.ip-check{position:absolute;right:5px;top:12px}
  .ip-table tbody td.ip-check~td:nth-child(3){padding-right:28px}
- .ip-table tbody .ip-row-actions{grid-column:1/-1;display:flex;justify-content:flex-end;gap:12px;padding-top:8px;border-top:1px solid var(--line)}
+ .sales-desk .ip-table tbody tr td.ip-row-actions{grid-column:1/-1;display:flex;justify-content:flex-end;gap:12px;padding-top:8px;border-top:1px solid var(--line)}
  .ip-entry{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
+@media(min-width:680px) and (max-width:980px){
+ .ip-pool>.ip-table tbody tr{grid-template-columns:1fr 1.15fr 1.15fr;gap:14px 18px}
+ .ip-pool>.ip-table tbody td.ip-check~td:nth-child(3){padding-right:0}
+ .ip-pool>.ip-table tbody td.ip-check~td:nth-child(4){padding-right:28px}
+}
+/* Keep the tax review table independent of the order list. */
+@media(max-width:980px){
+ .ip-pool .ip-ready tbody tr{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"client money" "product product" "title title" "actor actor" "status actions";gap:6px 10px;border-radius:0;margin-bottom:0;border-width:0 0 1px;padding:12px 6px}
+ .ip-pool .ip-ready tbody tr.ip-selected{border-color:var(--line)}
+ .ip-pool .ip-ready tbody tr td[data-label]::before{display:none}
+ .ip-pool .ip-ready tbody tr td.ip-check{left:1px;right:auto;top:14px;width:27px}
+ .ip-pool .ip-ready tbody tr:has(.ip-check) .ip-client{padding-left:28px}
+ .ip-pool .ip-ready tbody tr .ip-client{grid-area:client}
+ .ip-pool .ip-ready tbody tr .ip-product{grid-area:product}
+ .ip-pool .ip-ready tbody tr .ip-title{grid-area:title;color:var(--text);font-size:12px}
+ .ip-pool .ip-ready tbody tr .ip-actor{grid-area:actor;color:var(--muted);font-size:12px}
+ .ip-pool .ip-ready tbody tr td.ip-actor::before{content:"申请人 ";display:inline}
+ .ip-pool .ip-ready tbody tr :is(.ip-actor,.ip-title,.ip-client) small{display:inline;margin:0 0 0 7px}
+ .ip-pool .ip-ready tbody tr td.num{grid-area:money;color:var(--pine);font-size:14px;text-align:right}
+ .ip-pool .ip-ready tbody tr .ip-status{grid-area:status;align-self:center}
+ .ip-pool .ip-ready tbody tr td.ip-row-actions{grid-area:actions;padding:0;border:0;align-self:center}
+ .ip-pool .ip-ready tbody tr td.ip-check~td{padding-right:0}
+ .ip-pool .ip-ready .ip-name-links{display:inline-flex;margin-left:7px}
+}
+@media(min-width:680px) and (max-width:980px){
+ .ip-pool .ip-ready tbody tr{grid-template-columns:1fr 1.2fr minmax(100px,.8fr);grid-template-areas:"client product money" "title title status" "actor actor actions";gap:4px 12px;padding:13px 6px}
+ .ip-pool .ip-ready tbody tr .ip-status{justify-self:end}
+ .ip-pool .ip-ready tbody tr td.ip-row-actions{flex-wrap:wrap;gap:1px 12px;justify-content:flex-end}
+ .ip-pool .ip-ready tbody tr .ip-client small{display:block;margin:2px 0 0}
+ .ip-pool .ip-ready tbody tr .ip-name-links{display:flex;margin-left:0}
+ .ip-pool .ip-ready tbody tr:has(.ip-check) :is(.ip-actor,.ip-title){padding-left:28px}
+}
 @media(max-width:600px){
- .ip-pool .ip-filters{grid-template-columns:repeat(2,minmax(0,1fr))}
- .ip-pool .ip-filters label:nth-child(1),.ip-pool .ip-filters label:nth-child(2){grid-column:auto}
  .ip-pool input:not([type=checkbox]),.ip-pool textarea{font-size:16px}
  .ip-entry{grid-template-columns:minmax(0,1fr)}
 }
 .ip-pool:has(.ip-panel) .ip-filters{display:none}
 .ip-pool>.sd-error{position:sticky;top:0;z-index:2}
+.workspace-page .ip-bulk{top:63px;z-index:3}
+@media(max-width:800px){.workspace-page .ip-bulk{top:56px}}
+
+/* The separate product-name import is not the tax portal template upload. */
+.sales-desk .nr-panel:not([open]):has(+ .ip-pool[data-pool-status=ready]){display:none}

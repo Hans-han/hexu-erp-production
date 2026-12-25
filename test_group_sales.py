@@ -48,7 +48,7 @@ class Groups(unittest.TestCase):
 
     def test_long_client_name_requires_full_match_after_search(self):
         legal='公'*100+'司甲'
-        self.f.line(client=legal)
+        self.f.line(client=legal,note="按合同调整客户全称")
         trade.create_group(self.db,dict(self.g,code='LONG',client=legal))
         trade.create_group(self.db,dict(self.g,code='OTHER',client='公'*100+'司乙'))
         self.assertEqual(self.get(group='LONG')['orders'],1)

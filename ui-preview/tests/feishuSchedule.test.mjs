@@ -88,3 +88,35 @@ test('低余额预警需单独确认，旧服务与仅汇总权限不展示开�
   assert.equal(sameSchedule(ready,selected),false)
   assert.equal(sameSchedule(sample,ready),false)
 })
+
+test('日报 Excel 明细只为有权限且开通日报的个人显示，不默认勾选',()=>{
+  const ready={...sample,excel_available:true,excel:false}
+  const selected={...ready,excel:true}
+  const choice=/随日报发送 Excel 明细/
+  for(const data of [sample,{...ready,day:false},{...ready,excel_available:false}]){
+    assert.doesNotMatch(render(personal,data),choice)
+  }
+  assert.match(render(personal,ready),choice)
+  assert.match(render(personal,ready),/仅私聊发给本人。.*客户.*账户明细.*妥善保管/)
+  assert.doesNotMatch(render(personal,ready),/aria-describedby="ea-excel-privacy"[^>]*checked/)
+  assert.match(render(personal,selected),/aria-describedby="ea-excel-privacy"[^>]*checked/)
+  assert.equal(validSchedule({...ready,excel:1}),false)
+  assert.equal(validSchedule({...ready,excel_available:'true'}),false)
+  assert.equal(sameSchedule(ready,selected),false)
+  assert.equal(sameSchedule(ready,{...ready,excel_available:false}),false)
+})
+
+test('停订日报同步停发 Excel，其他订阅和时间不变，明细权限变化时只允许退订',()=>{
+  const selected={...sample,excel:true,excel_available:true,low_balance:true}
+  const paused={...selected,excel_available:false}
+  assert.deepEqual(saveSchedule(selected),{...saveSchedule(sample),excel:true,low_balance:true})
+  assert.deepEqual(saveSchedule({...selected,day:false}),{...saveSchedule(sample),day:false,excel:false,low_balance:true})
+  assert.equal(saveSchedule({...selected,excel:false}).day,true)
+  assert.equal(saveSchedule({...sample,excel_available:true}).excel,false)
+  assert.equal('excel' in saveSchedule(sample),false)
+  assert.equal('excel' in saveSchedule(paused),false)
+  assert.equal(saveSchedule({...paused,excel:false}).excel,false)
+  const page=render(personal,paused)
+  assert.doesNotMatch(page,/随日报发送 Excel 明细/)
+  assert.match(page,/停订 Excel 明细/)
+})

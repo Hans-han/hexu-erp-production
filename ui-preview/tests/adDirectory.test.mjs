@@ -1,10 +1,68 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { adDirectory } from '../src/adDirectory.js'
+import { adDirectory, directoryPrioritySpend, prioritySpend } from '../src/adDirectory.js'
+import { prioritizeDirectory } from '../src/adPriority.js'
 import { clients, spend, shift } from '../src/model.js'
 import { idsOf, cost, growth, mtd } from '../src/reporting.js'
 
 const DAY = '2026-12-14'
+
+test('标准推广单独活跃也能通过当日筛选，昨日有消耗不能代替今天，客户合计仍是全域', () => {
+  const client = clients.find(c => c.name === '南风茶事')
+  const account = client.accounts.find(a => spend(a.id, DAY) === 0)
+  const row = {
+    company_id: client.id,
+    latest: { total_cents: 0, standard_cents: 200, promotion_cents: 200 },
+    today: { company_id: client.id, total_cents: 0, standard_cents: 0, promotion_cents: 0 }
+  }
+  const index = new Map([[account.id, row]])
+  const filter = today => adDirectory(DAY, account.id, true, [client], index, today)
+  assert.equal(filter(true).rows.length, 0)
+  assert.equal(filter(false).rows.length, 1)
+  row.today = { company_id: client.id, total_cents: 0, standard_cents: 500, promotion_cents: 500 }
+  const current = filter(true)
+  assert.equal(current.rows[0].id, account.id)
+  assert.equal(current.companies[0].matched.today, 0)
+  assert.equal(current.companies[0].full.today, cost(idsOf(client), DAY))
+  delete row.today
+  assert.equal(filter(true).rows.length, 0)
+})
+
+test('只合并归属及金额一致的推广数据，已核对的单一渠道可用作活跃信号', () => {
+  const account = { id: 'a' }
+  const row = { company_id: 'old', latest: { total_cents: 0, standard_cents: 100 },
+    today: { company_id: 'new', total_cents: 0, standard_cents: 200 } }
+  const index = new Map([[account.id, row]])
+  assert.equal(directoryPrioritySpend(account, 'new', 0, index, true), 200)
+  assert.equal(directoryPrioritySpend(account, 'new', 0, index), null)
+  assert.equal(directoryPrioritySpend(account, 'old', 0, index, true), null)
+  assert.equal(directoryPrioritySpend({...account, mismatch: true}, 'old', 0, index), null)
+  assert.equal(prioritySpend(0, {...row.latest, owner_mismatch: true}), null)
+  assert.equal(prioritySpend(0, {...row.latest, standard_split_issue: 'daily_mismatch'}), 0)
+  assert.equal(prioritySpend(0, {...row.latest, total_cents: 12}), 0)
+  assert.equal(prioritySpend(0, {...row.latest, promotion_cents: 111}), 0)
+  assert.equal(prioritySpend(10, { standard_cents: null, bid_cents: 20000 }), 10)
+  assert.equal(prioritySpend(null, { total_cents: null, standard_cents: 17 }), 17)
+  assert.equal(prioritySpend(null, { bid_cents: 12 }), null)
+  assert.equal(prioritySpend(2, { standard_cents: Number.MAX_SAFE_INTEGER }), 2)
+})
+
+test('优先按钮用末个完整日的两类推广合计排序，忽略当天实时金额', () => {
+  const rows = ['zero', 'full', 'both', 'standard'].map(id => ({id, client: {id: 'c'}}))
+  const entries = [[0, 0], [100, 0], [70, 40], [0, 130]]
+  const index = new Map(rows.map(({id}, i) => {
+    const [full, standard] = entries[i]
+    return [id, {
+      company_id: 'c', today: { company_id: 'c', total_cents: 0, standard_cents: i ? 0 : 900 },
+      latest: { total_cents: full, standard_cents: standard, promotion_cents: full + standard }
+    }]
+  }))
+  const ranked = prioritizeDirectory({rows, companies: [{matches: rows}]}, a => ({
+    balance: 1, spend: directoryPrioritySpend(a, a.client.id, index.get(a.id).latest.total_cents, index)
+  }))
+  assert.deepEqual(ranked.rows.map(a => a.id), ['standard', 'both', 'full', 'zero'])
+  assert.deepEqual(ranked.companies[0].matches, ranked.rows)
+})
 
 test('activeOnly on 2026-12-14 keeps full client totals while matched tracks active account for 南风茶事', () => {
   const nanfeng = clients.find(c => c.name === '南风茶事')

@@ -7,7 +7,7 @@ import React from 'react'
 import {renderToStaticMarkup} from 'react-dom/server'
 
 const result=await build({
-  stdin:{contents:"export {Overview} from './LiveOverview.jsx'; export {initializeAds} from './liveModel.js'",
+  stdin:{contents:"import React from 'react';import {Overview as Page} from './LiveOverview.jsx';import {useHomeBalances} from './WorkQueue.jsx'; import Daily from './DailyChecks.jsx'; export function Overview(props){const balances=useHomeBalances(props.session,true);return React.createElement(React.Fragment,null,React.createElement(Daily,{...props,full:true,feishu:true,balances}),React.createElement(Page,{...props,balances}))} export {initializeAds} from './liveModel.js'",
     resolveDir:fileURLToPath(new URL('../src/',import.meta.url))},
   platform:'node',format:'cjs',bundle:true,write:false,jsx:'automatic',
   external:['react','react-dom','@tabler/icons-react','chart.js'],loader:{'.css':'empty'},
@@ -15,7 +15,7 @@ const result=await build({
     b.onResolve({filter:/^\.\/(model|reporting)\.js$/},args=>({
       path:fileURLToPath(new URL(args.path==='./model.js'?'../src/liveModel.js':'../src/liveReporting.js',import.meta.url))
     }))
-    b.onLoad({filter:/liveApi\.js$/},()=>({contents:'export function useRead(path){globalThis.paths.push(path);return {data:path.includes("collection-desk")?globalThis.cash:globalThis.orders}}'}))
+    b.onLoad({filter:/liveApi\.js$/},()=>({contents:'export function useRead(path){globalThis.paths.push(path);return {data:path?.includes("collection-desk")?globalThis.cash:globalThis.orders}}'}))
   }}]
 })
 const mod={exports:{}},fixture={}
@@ -35,7 +35,7 @@ function render(user={},balances=cash){
   ]}})
   const session={role:'admin',username:'u',desk_access:['/api/collection-desk'],today:day,...user}
   return renderToStaticMarkup(React.createElement(mod.exports.Overview,{
-    session,day,tradeDay:day,go(){},inventory:{},openDesk(){}
+    session,day,tradeDay:day,go(){},inventory:{},openDesk(){},onFeishu(){}
   })).replace(/<[^>]+>/g,'')
 }
 test('工作台区分客户数、投放数、当日与累计订单，财务按来源核对应收和逾期',()=>{
@@ -55,4 +55,13 @@ test('无财务或应收权限、共享预览均不请求应收，接口未确�
   const denied=render({},{...cash,access:{finance:false}})
   assert.match(denied,/应收概况暂不可用/)
   assert.doesNotMatch(denied,/¥120.00/)
+})
+
+test('统一管理员模式下共享账号保留应收金额，工作台提前提示飞书需个人账号',()=>{
+  const shared=render({username:'preview',unified_admin:true})
+  assert.match(shared,/飞书日报 · 需个人账号/)
+  assert.doesNotMatch(shared,/订阅飞书日报/)
+  assert.match(shared,/销售对账¥120.00/)
+  assert.match(render({username:'employee',unified_admin:true}),/订阅飞书日报/)
+  assert.match(render({username:'preview',role:'viewer'}),/订阅飞书日报/)
 })

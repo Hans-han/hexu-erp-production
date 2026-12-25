@@ -1,0 +1,37 @@
+.sp-panel{display:grid;gap:16px;min-width:0;padding:22px;font-variant-numeric:tabular-nums}
+.sp-panel>*{min-width:0}
+.sp-panel h2,.sp-panel p{margin:0}
+.sp-top,.sp-actions,.sp-source,.sp-filters{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.sp-source{justify-content:space-between;color:var(--muted);font-size:13px}
+.sp-filters{align-items:flex-end}
+.sp-filters label{display:grid;gap:5px;min-width:0;flex:1;color:var(--muted);font-size:13px}
+.sp-filters select{min-width:0;width:100%;font-size:14px}
+.sp-notice{color:#805721;background:#fff8e9;padding:10px 14px;border-radius:9px;font-size:13px;line-height:1.6}
+.sp-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px}
+.sp-metrics>div{display:grid;align-content:start;gap:6px;padding:15px;border-radius:10px;background:#f4f7f6;overflow-wrap:anywhere}
+.sp-metrics>div:first-child{background:#e5f4ed}
+.sp-metrics strong{font-size:clamp(17px,1.55vw,25px);font-weight:650;color:var(--forest)}
+.sp-metrics span,.sp-metrics small,.sp-panel td small,.sp-notes{color:var(--muted);line-height:1.55;font-size:13px}
+.sp-panel td small{display:block;font-size:12px}
+.sp-panel td:not(.num){white-space:normal;overflow-wrap:anywhere;min-width:100px;max-width:240px}
+.sp-panel .sp-net{color:var(--pine);min-width:105px}
+.sp-net i{display:block;height:3px;border-radius:4px;margin:4px 0 0 auto;background:var(--pine)}
+.sp-notes summary{cursor:pointer;color:var(--pine)}
+.sp-notes p{margin-top:6px}
+.sp-pager{display:flex;align-items:center;justify-content:flex-end;gap:10px}
+.sp-actions input{width:185px;max-width:100%}
+.sp-panel .seg{flex-wrap:wrap}
+@media(max-width:1100px){.sp-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:680px){
+ .sp-panel{padding:12px;gap:12px}
+ .sp-filters label{flex:1 1 40%}
+ .sp-metrics>div{padding:10px}
+ .sp-metrics small{font-size:12px}
+ .sp-top .row,.sp-actions .row{flex-wrap:wrap}
+ .sp-panel .seg button{padding-inline:9px}
+ .sp-actions input{width:150px}
+}
+
+.sp-panel .sp-pending{color:var(--pine);font:inherit;text-align:left;padding:0}
+.sp-panel .sp-pending small{color:var(--pine);font-weight:500;white-space:nowrap}
+.sp-panel .sp-pending:hover{text-decoration:underline}

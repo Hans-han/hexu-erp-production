@@ -92,3 +92,22 @@ test('CSV 区分原单、实收、票面，记录整票差异的原因和确认�
      ['81.00','组合拆分','财务甲','2026-12-01'])
  }
 })
+
+test('无需开票行的 CSV 保留独立进项、收货及整票依据，开票复核表只收录销项申请',()=>{
+ const receipt={supplier:'甲厂',incoming:'供方另名',in_no:'0007',in_qty:3,in_amount:4000,
+    in_diff_confirmed:true,in_diff_reason:'同规格分装',receipt_qty:4,receipt_ref:'0006',
+    reason:'凭条码核实',actor:'登记人甲',day:'2026-12-01',correction_reason:'更正收货单号'}
+ const g={side:'in',number:'0007',amount:9000,verified:true,actor:'复核人乙'}
+ const sample={...line,invoice_kind:'',invoice_need:'none',invoice_status:'无需开票',incoming_invoice:receipt}
+ const r=row(statementRows([sample],false,()=>'', [g]))
+ assert.equal(r.票种,'无需开票')
+ assert.deepEqual([r.进项票号,r.上游供应商,r.进项票品名,r.上游开票数量,r.上游开票金额],['0007','甲厂','供方另名',3,'40.00'])
+ assert.deepEqual([r.实际收货件数,r.收货凭证号,r.进项数量差异说明,r.进项行金额差额],[4,'0006','同规格分装','0.00'])
+ assert.deepEqual([r.进项登记人,r.进项登记日期,r.进项品名核对依据,r.进项更正原因],
+   ['登记人甲','2026-12-01','凭条码核实','更正收货单号'])
+ assert.deepEqual([r['进项整票行合计（跨期勿累加）'],r.进项整票状态,r.进项复核人],['90.00','整票金额一致','复核人乙'])
+ assert.equal(statementRows([sample],true).length,1)
+ const reviewed=row(statementRows([{...line,incoming_invoice:receipt,invoice:{...request,...receipt,actor:'审核人丙'}}],true))
+ assert.deepEqual([reviewed.进项票号,reviewed.上游供应商,reviewed.进项登记人,reviewed.申请人,reviewed.差异核对人],
+   ['0007','甲厂','登记人甲','审核人丙','登记人甲'])
+})

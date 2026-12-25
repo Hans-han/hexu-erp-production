@@ -8,7 +8,7 @@ function normalizeExact(value) {
   return String(value).normalize('NFKC').trim().toLowerCase();
 }
 
-const isQueryAction = opt => opt.r?.page === 'trade' && opt.r.q != null;
+const isQueryAction = opt => opt.r?.keyword != null || opt.r?.page === 'trade' && opt.r.q != null;
 const isAdRestricted = opt => opt.r?.page === 'ads' || opt.r?.view === 'orders' || opt.r?.pick != null;
 
 function hasExactStockMatch(stockRows, exactTerm) {

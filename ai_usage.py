@@ -79,10 +79,17 @@ def _people(db,who):
     if who['role']!='admin':
         return {who['id']: who['name']}
     import employee_feishu
-    people={uid:name for uid,name in db.execute('''SELECT u.id,u.name FROM erp_users u
+    import server
+    unified = server.is_unified(who)
+    # Keep personal usage history. Include the active shared desk for every
+    # unified administrator so the weekly ledger is independent of the caller.
+    people={uid:name for uid,name,active in db.execute('''SELECT u.id,u.name,
+              NOT EXISTS(SELECT 1 FROM erp_disabled_users WHERE user_id=u.id)
+              FROM erp_users u
               WHERE NOT EXISTS(SELECT 1 FROM portal_users WHERE user_id=u.id)
                 AND NOT EXISTS(SELECT 1 FROM staff_ad_scopes WHERE user_id=u.id AND restricted=1)
-              ORDER BY u.name''') if employee_feishu._personal(name)}
+              ORDER BY u.name''') if employee_feishu._personal(name)
+              or (unified and active and name.casefold()=='preview' and employee_feishu.human_identity(name))}
     people[who['id']]=who['name']
     return people
 

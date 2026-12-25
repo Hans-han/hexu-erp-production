@@ -87,11 +87,17 @@ def assign_role(db,data,admin_id):
         if db.execute("SELECT 1 FROM portal_users WHERE user_id=?",(target["id"],)).fetchone():
             raise ValueError("外部客户账号不可授予内部岗位")
         role=data.get("role")
-        if role not in ("viewer","editor","finance","operations"):
+        if role not in ("viewer","editor","finance","operations","sales"):
             raise ValueError("岗位无效")
+        if role == "sales":
+            import staff_scope
+            if staff_scope.active(db, target["id"]):
+                raise ValueError("请先解除该账号的广告限定范围")
+        import sales_scope
+        sales_scope.change_job(db,target["id"],role,data["username"])
         db.execute("DELETE FROM erp_job_roles WHERE user_id=?",(target["id"],))
         db.execute("UPDATE erp_users SET role=? WHERE id=?",("viewer" if role=="viewer" else "editor",target["id"]))
-        if role in ("finance","operations"):
+        if role in ("finance","operations","sales"):
             db.execute("INSERT INTO erp_job_roles VALUES(?,?)",(target["id"],role))
         db.execute("DELETE FROM erp_sessions WHERE user_id=?",(target["id"],))
         db.execute("INSERT INTO erp_audit(user_id,action,created_at) VALUES(?,?,CURRENT_TIMESTAMP)",

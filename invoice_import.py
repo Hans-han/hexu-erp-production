@@ -12,7 +12,11 @@ MAX_BYTES = 3 * 1024 * 1024
 MAX_ROWS = 1000
 MAX_COLUMNS = 256
 HEADERS = {
-    'name': ('品名', '开票品名', '发票品名', '上游品名', '进票品名', '进项品名', '产品名', '产品名称',
+    'stock_name': ('吉客云库存全称','吉客云库存商品全称','吉客云库存名称','吉客云库存商品名','吉客云商品品名','吉客云库存品名','吉客云库存商品名称','吉客云商品名称',
+                   '吉客云商品全称','吉客云名称','吉客云品名','吉客云全称','吉客云商品名','库存全称','库存名称',
+                   '库存商品名称','库存品名','商品全称','产品全称','全称','映射名称','对应全称','库存商品全称'),
+    'name': ('发票品名简称','上家品名','供方品名','上家发票品名','上家发票简称','上家发票上的名称','上家发票缩写','上家发票名称','上游发票品名','供方发票品名','供应商发票品名',
+             '上家发票上的缩写','发票简称','发票名称','发票商品名称','发票缩写','品名简称','进项票品名','产品简称','简称','发票品名','品名', '开票品名', '上游品名', '进票品名', '进项品名', '产品名', '产品名称',
              '商品名称', '商品名', '商品品名', '商品或服务名称', '项目名称', '货物或应税劳务、服务名称',
              '货物或应税劳务服务名称', '货物名称', '物料名称', '名称', 'name', 'productname', 'goodsname'),
     'sku': ('sku', 'sku编码', 'sku编号', 'sku代码', 'skuid', 'skucode', '货号', '商品编码', '商家编码',
@@ -100,7 +104,7 @@ def _cell(cell, strings, widths):
     return value if kind in ('str','n') else _BAD_CELL
 
 
-def _xlsx_rows(raw, *, issued=False, pricing=False, bank=False):
+def _xlsx_rows(raw, *, issued=False, pricing=False, bank=False, preview_numbers=False):
     with zipfile.ZipFile(io.BytesIO(raw)) as book:
         if len(book.filelist) > 1000 or sum(f.file_size for f in book.filelist) > 16*1024*1024:
             raise ValueError('Excel 内容过大，请仅保留品名表或另存为 CSV')
@@ -129,13 +133,17 @@ def _xlsx_rows(raw, *, issued=False, pricing=False, bank=False):
                 else:
                     col += 1
                 value = _cell(cell, strings, widths)
+                if preview_numbers and value is _BAD_CELL and cell.get('t','n')=='n':
+                    raw_number=cell.findtext('{*}v','')
+                    if re.fullmatch(r'[+-]?\d{1,12}(?:\.\d{1,6})?',raw_number):
+                        value=raw_number
                 if bank and cell.get('t','n') == 'n' and cell.findtext('{*}v',''):
                     if col in (0,1,4,6):
                         raise ValueError(f'第 {pos} 行流水号、订单号、SKU 和销项票号必须为文本，请保留前导零')
                     if col == 7 and value is not _FORMULA:
                         value = cell.findtext('{*}v','')
                 if pricing and cell.get('t','n') == 'n' and cell.findtext('{*}v',''):
-                    if col in (0,1):
+                    if col in (0,1,10):
                         raise ValueError(f'第 {pos} 行订单号和 SKU 请用文本格式保留前导零')
                     if col in (6,7) and value is not _FORMULA:
                         value = cell.findtext('{*}v','')
@@ -154,6 +162,7 @@ def _xlsx_rows(raw, *, issued=False, pricing=False, bank=False):
 def _columns(row):
     cleaned = {i: re.sub(r'[\s_*＊]+', '', unicodedata.normalize('NFKC', s)).casefold()
                for i, s in row.items() if isinstance(s, str)}
+    cleaned = {i:v.replace('极客云','吉客云') for i,v in cleaned.items()}
     columns = {}
     for key, aliases in HEADERS.items():
         for alias in aliases:
@@ -161,13 +170,22 @@ def _columns(row):
             if len(found) > 1:
                 raise ValueError('表头重复，请仅保留一列“'+alias+'”')
             if found:
+                if key == 'stock_name' and key in columns:
+                    raise ValueError('存在多个吉客云库存全称列，请只保留一列')
                 columns[key] = found[0]
-                break
+                if key != 'stock_name':
+                    break
+    if 'name' in columns and 'stock_name' not in columns:
+        # Only treat a generic product header as a target alongside an invoice column.
+        other = [i for i,v in cleaned.items() if i != columns['name'] and v in ('商品名称','商品名','产品名称')]
+        if len(other)==1 and cleaned[columns['name']] not in ('商品名称','商品名','产品名称'):
+            columns['stock_name'] = other[0]
     return columns
 
 
-def _extract(rows):
-    result, columns = [], None
+def _extract(rows, no_header=False):
+    result = []
+    columns = {'name':0, 'stock_name':1} if no_header else None
     for number, cells in rows:
         if cells and max(cells) >= MAX_COLUMNS:
             raise ValueError('品名表最多支持 256 列')
@@ -182,7 +200,7 @@ def _extract(rows):
         for key, index in columns.items():
             value = cells.get(index, '')
             if value is _FORMULA or value is _BAD_CELL:
-                raise ValueError(f'第 {number} 行品名、SKU 或货主格式异常，请粘贴为文本值，长编码请核对原值')
+                raise ValueError(f'第 {number} 行品名、库存全称或商品标识格式异常，请粘贴为文本值，长编码请核对原值')
             value = value.strip()
             if len(value) > 300 or any(ord(c)<32 and c not in '\t\n\r' for c in value):
                 raise ValueError(f'第 {number} 行含无效字符或单项超过 300 字')
@@ -197,13 +215,13 @@ def _extract(rows):
         if len(result) > MAX_ROWS:
             raise ValueError('每次最多导入 1000 条品名，请分批上传')
     if columns is None:
-        raise ValueError('请在首个可见工作表或 CSV 前 20 行设置“品名”列，可另设 SKU、货主列')
+        raise ValueError('请在首个可见工作表或 CSV 前 20 行设置“发票品名”和“吉客云库存全称”列。无表头请勾选按 A、B 两列读取')
     if not result:
         raise ValueError('未找到品名数据，请核对表头及工作表')
     return result
 
 
-def parse_file(filename, raw_bytes):
+def parse_file(filename, raw_bytes, *, no_header=False):
     if not isinstance(raw_bytes, bytes) or not raw_bytes:
         raise ValueError('品名文件为空')
     if len(raw_bytes) > MAX_BYTES:
@@ -211,9 +229,9 @@ def parse_file(filename, raw_bytes):
     suffix = filename.lower() if isinstance(filename, str) else ''
     try:
         if suffix.endswith('.csv'):
-            return _extract(_csv_rows(raw_bytes))
+            return _extract(_csv_rows(raw_bytes), no_header)
         if suffix.endswith('.xlsx'):
-            return _extract(_xlsx_rows(raw_bytes))
+            return _extract(_xlsx_rows(raw_bytes), no_header)
     except csv.Error:
         raise ValueError('CSV 字段格式异常，请检查引号与分隔符') from None
     except (zipfile.BadZipFile, ET.ParseError, KeyError, RuntimeError, zlib.error, OSError, EOFError, LookupError):

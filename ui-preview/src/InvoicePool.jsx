@@ -1,10 +1,13 @@
 import {NameSummary} from './FourNames.jsx'
 import React,{useState} from 'react'
+import {IconArrowRight,IconChevronDown} from '@tabler/icons-react'
 import {api,post,useRead} from './liveApi.js'
 import {Button,Tag,money,number} from './ui.jsx'
 import {eligible,checkRow,collectBatch,pasteRows,groupFaces,IncomingGroups,clearFaceChecks} from './InvoiceBatch.jsx'
 import {previewIssued,issuedEntries} from './issuedPaste.js'
 import {InvoiceCards} from './InvoiceOverview.jsx'
+import ArchiveLink from './ArchiveLink.jsx'
+import TaxExport from './TaxExport.jsx'
 import './invoicePool.css'
 
 const path='/api/sales-desk'
@@ -131,8 +134,8 @@ export function handoffEntries(rows,refs,evidence) {
  })
 }
 
-function HandoffBatch({rows,cancel,commit}){
- const [refs,fill]=useState({}),[text,paste]=useState(''),[evidence,record]=useState('')
+function HandoffBatch({rows,cancel,commit,serials}){
+ const [refs,fill]=useState(serials||{}),[text,paste]=useState(''),[evidence,record]=useState('')
  const [confirmed,confirm]=useState(false),[problem,fail]=useState('')
  let entries,warning
  try{entries=handoffEntries(rows,refs,evidence)}catch(e){warning=e.message}
@@ -141,8 +144,8 @@ function HandoffBatch({rows,cancel,commit}){
    try{fill(pasteHandoff(rows,text));paste('');fail('');confirm(false)}catch(e){fail(e.message)}
  }
  return <section className="ip-panel">
-  <div className="between"><h3>批量登记交接 · {rows.length} 行 · {money(sum(rows))}</h3><Button onClick={cancel}>返回开票池</Button></div>
-  <p>每行填写实际交接流水，整批共用一份凭据。收到销项实票后另行回录。</p>
+  <div className="between"><h3>批量登记交接 · {rows.length} 行 · {money(sum(rows))}</h3><Button onClick={cancel}>返回批量开票</Button></div>
+  <p>{serials?'已带入税局表中的发票流水号。请逐一核实交接凭据，流水号不等于已开具的发票号码。':'每行填写实际交接流水，整批共用一份凭据。收到销项实票后另行回录。'}</p>
   <details>
    <summary>从待开票 Excel 粘贴交接流水</summary>
    <label>按商品行 ID、交接流水两列粘贴，包含全部勾选行，不含表头。
@@ -222,73 +225,142 @@ function IssuedBatch({rows,cancel,commit}){
  </section>
 }
 
-function PoolPage({data,edit,choose,range,navigate,commit,download,preflight}){
+function PoolNavigation({data,range,navigate,preflight,download,bulk}){
+ const ready=range.status==='ready'
+ const count=data.counts.ready.count
+ if(bulk)return <div className="between ip-bulk-heading">
+   <div><strong>已审核 · {number(count)} 行 · {money(data.counts.ready.total)}</strong>
+    <p className="sub">仅列未交接的申请。核对进项整票后可导出，导出不会自动开票。</p></div>
+   <Button disabled={!count} onClick={preflight}>检查开票资料</Button>
+ </div>
+ return <>
+  <InvoiceCards data={data} active={range.status} select={status=>navigate({status,offset:0})}/>
+  <div className="ip-options">
+   <nav className="io-other" aria-label="其他开票进度">
+    {['all','returned','issued'].map(k=><Button key={k} aria-pressed={range.status===k} onClick={()=>navigate({status:k,offset:0})}>{stages[k][0]} · {number(data.counts[k]?.count)}</Button>)}
+   </nav>
+   <details className="ip-extras" onKeyDown={e=>{
+     if(e.key==='Escape'&&e.currentTarget.open){
+       e.preventDefault();e.stopPropagation();e.currentTarget.open=false;e.currentTarget.querySelector('summary').focus()
+     }
+   }}>
+    <summary>{ready?'内部操作与说明':'统计口径'}<IconChevronDown size={14}/></summary>
+    <div className="ip-tools">
+     {ready&&<>
+      <div className="row">
+       <Button disabled={!count} onClick={preflight}>检查开票资料</Button>
+       <Button disabled={!count} onClick={()=>download(data)}>内部交接 Excel（全部 {number(count)} 行）</Button>
+      </div>
+      <p className="ip-warning">内部表含供货成本和进项资料，请勿上传税局。导出不会登记交接。</p>
+     </>}
+     <p>前四项按下单日统计商品行与销售净额。本月按回录日统计票面金额，含重开，未扣红字。</p>
+    </div>
+   </details>
+  </div>
+ </>
+}
+
+function PoolPage({today,data,edit,choose,range,navigate,commit,download,preflight,pause,sample,focusReady,bulk,onBulk}){
  const {rows,total,offset,limit,counts}=data
  const [keys,select]=useState([]),[action,act]=useState(null)
- const handing=range.status==='ready'
- const selectable=edit?rows.filter(r=>handing?r.status==='ready':returnable(r)):[]
+ // A newer version remounts this page. Hold the version throughout review, handoff and entry.
+ const reviewing=!!keys.length||!!action
+ React.useLayoutEffect(()=>{
+   if(!reviewing)return
+   pause(true)
+   return ()=>pause(false)
+ },[reviewing,pause])
+ const handing=bulk&&range.status==='ready'
+ const selectable=edit?rows.filter(r=>handing?r.status==='ready'&&r.tax_verified===true:returnable(r)):[]
+ const unchecked=handing?rows.filter(r=>r.tax_verified!==true).length:0
  const selected=selectable.filter(r=>keys.includes(keyOf(r)))
  const all=!!selectable.length&&selectable.length===selected.length
+ // Keep the only select-all control outside the table. Its header is hidden on narrow screens.
+ const selectPage=!!selectable.length&&<label className="ip-select-page">
+  <input type="checkbox" aria-label="全选本页可处理申请" checked={all}
+   ref={el=>{if(el)el.indeterminate=!!selected.length&&!all}}
+   onChange={()=>select(all?[]:selectable.map(keyOf))}/>全选本页
+ </label>
  const toggle=key=>select(keys.includes(key)?keys.filter(k=>k!==key):[...keys,key])
  const pages=Math.ceil(total/limit)
  if(action?.type==='issued')return <IssuedBatch rows={rows} cancel={()=>act(null)} commit={commit}/>
- if(action?.type==='handoff')return <HandoffBatch rows={action.rows} cancel={()=>act(null)} commit={commit}/>
+ if(action?.type==='tax')return <TaxExport rows={action.rows} version={data.version} sample={sample}
+    cancel={()=>{focusReady.current=action.single?{key:keyOf(action.rows[0])}:true;act(null)}} handoff={serials=>act({type:'handoff',rows:action.rows,serials})}/>
+ if(action?.type==='handoff')return <HandoffBatch rows={action.rows} serials={action.serials} cancel={()=>act(null)} commit={commit}/>
  if(action?.type==='return')return <ReturnForm rows={action.rows} cancel={()=>act(null)} commit={commit}/>
  if(action?.type==='review')return <ReviewBatch rows={action.rows} titles={data.invoice_titles||[]} cancel={()=>act(null)} commit={commit}/>
  return <>
-  <InvoiceCards data={data} active={range.status} select={status=>navigate({status,offset:0})}/>
-  <p className="sub">前四项按下单日期统计商品行和销售净额。本月按实票回录日期统计票面金额，含重开，未扣红字。</p>
-  <div className="io-other">
-   {['all','returned','issued'].map(k=><Button key={k} aria-pressed={range.status===k} onClick={()=>navigate({status:k,offset:0})}>{stages[k][0]} · {number(counts[k]?.count)}</Button>)}
-  </div>
-  {range.status==='month'?<MonthInvoices month={data.month_issued} navigate={navigate}/>:<>
-  <div className="between ip-actions">
-   <div>
-    <strong>{stages[range.status]?.[0]} · {number(total)} 行</strong>
-    <p className="sub">按下单日汇总全部批次。仅导出待开票记录，导出不改变状态。</p>
-   </div>
+  <PoolNavigation {...{data,range,navigate,preflight,download,bulk}}/>
+  {range.q&&<p className="sd-hint">{range.q.startsWith('销项票号=')?'按销项票号精确匹配，含历史回录。':'仅统计命中行，同一张票可能只显示部分金额。'}
+    <Button kind="link" onClick={()=>navigate({q:'',offset:0})}>清除搜索</Button></p>}
+  {range.status==='month'?<MonthInvoices today={today} month={data.month_issued} navigate={navigate}/>:<>
+  {(!handing||!edit)&&<div className="between ip-actions">
+   <div className="row"><strong>{stages[range.status]?.[0]} · {number(total)} 行</strong>{!handing&&selectPage}</div>
    {edit&&range.status==='handoff'?
     <Button kind="primary" disabled={!rows.length} onClick={()=>act({type:'issued'})}>批量回录实票</Button>:
-    range.status==='ready'?
-    <Button kind="primary" disabled={!counts.ready.count} onClick={()=>download(data)}>导出待开票 Excel（{number(counts.ready.count)} 行）</Button>:
-    <Button kind="soft" disabled={!counts.ready.count} onClick={()=>navigate({status:'ready',offset:0})}>查看待开票并导出（{number(counts.ready.count)}）</Button>}
-  </div>
-  {handing&&<div className="row">
-    <Button disabled={!counts.ready.count} onClick={preflight}>检查开票资料</Button>
-    <span className="sub">开票服务商未接入。请导出 Excel 交给财务，外部开票后回录实票。</span>
+    edit&&onBulk&&!!counts.ready.count&&<Button kind="soft" onClick={onBulk}>前往批量开票（{number(counts.ready.count)}）</Button>}
   </div>}
-  {!!selected.length&&<div className="ip-bulk between">
-   <strong>本页已选 {selected.length} 行 · {money(sum(selected))}</strong>
+  {(!!selected.length||handing&&edit&&!!rows.length)&&<div className="ip-bulk between" ref={node=>{
+    if(node&&handing&&focusReady.current===true){
+      focusReady.current=false
+      // Leave the heading and filters in view if the toolbar and first row already fit.
+      const {top,bottom,height}=node.getBoundingClientRect()
+      if(height&&(top<60||bottom>window.innerHeight-120))node.scrollIntoView?.({block:'center'})
+    }
+  }}>
    <div className="row">
-    <Button kind="link" onClick={()=>select([])}>清空</Button>
-    {handing?<Button kind="primary" onClick={()=>act({type:'handoff',rows:selected})}>批量登记交接</Button>:<>
+    {handing&&selectPage}
+    {!!selected.length&&<strong role="status">已选 {selected.length} 行 · {money(sum(selected))}</strong>}
+    {handing&&!selected.length&&<small className="ip-limit">每批最多 50 行</small>}
+    {!!unchecked&&<small className="ip-warning">本页 {unchecked} 行需先核对进项整票</small>}
+   </div>
+   <div className="row">
+    {!!selected.length&&<Button kind="link" onClick={()=>select([])}>清空</Button>}
+    {handing?<>
+     {!!selected.length&&<Button onClick={()=>act({type:'handoff',rows:selected})}>批量登记交接</Button>}
+     <Button kind="primary" disabled={!selected.length} onClick={()=>act({type:'tax',rows:selected})}>导出税局开票表<IconArrowRight size={15}/></Button>
+    </>:<>
      <Button onClick={()=>act({type:'return',rows:selected})}>批量退回</Button>
      <Button kind="primary" disabled={!selected.every(reviewable)} onClick={()=>act({type:'review',rows:selected})}>批量审核</Button>
     </>}
    </div>
    {!handing&&!selected.every(reviewable)&&<small>选中项含需复核的申请，请单独处理。</small>}
   </div>}
-  {!rows.length?<div className="empty">当前筛选条件下没有申请。{(offset>0||range.status!=='all')&&<Button kind="link" onClick={()=>navigate({offset:0,status:'all'})}>查看全部申请</Button>}</div>:
-   <div className="table-wrap ip-table"><table aria-label="财务开票池">
+  {!rows.length?<div className="empty">{bulk?'当前范围没有已审核且未交接的申请。':'当前筛选条件下没有申请。'}
+    {!bulk&&(offset>0||range.status!=='all')&&<Button kind="link" onClick={()=>navigate({offset:0,status:'all'})}>查看全部申请</Button>}</div>:
+   <div className={'table-wrap ip-table'+(handing?' ip-ready':'')}><table aria-label={bulk?'批量开票明细':'财务开票池'}>
     <thead><tr>
-     {edit&&<th><input type="checkbox" aria-label="全选本页可处理申请" disabled={!selectable.length} checked={all}
-      ref={el=>{if(el)el.indeterminate=!!selected.length&&!all}}
-      onChange={()=>select(all?[]:selectable.map(keyOf))}/></th>}
-     <th>客户 / 订单号</th><th>商品 / SKU</th><th>票种 / 购买方抬头</th><th>申请人 / 日期</th><th className="num">销售净额</th><th>进度</th><th>操作</th>
+     {edit&&<th className="ip-select-column" aria-label="选择申请"/>}
+     <th>客户 / 订单编号</th><th>商品 / SKU</th><th>票种 / 购买方抬头</th><th>申请人 / 日期</th><th className="num">销售净额</th><th>进度</th><th>操作</th>
     </tr></thead>
     <tbody>{rows.map(r=>{
       const key=keyOf(r),req=requestOf(r),[label,tone,verb]=stages[r.status]
       const reason=r.hold||req?.reason||r.invoice?.flags?.join('、')
       return <tr key={key} className={keys.includes(key)?'ip-selected':''}>
        {edit&&<td className="ip-check">{selectable.includes(r)&&<input type="checkbox" checked={keys.includes(key)} aria-label={'选择 '+r.source.order_no+' '+r.sku} onChange={()=>toggle(key)}/>}</td>}
-       <td data-label="客户 / 订单号"><strong>{r.client}</strong><small>{r.source.order_no}</small></td>
-       <td data-label="商品 / SKU">{r.source.goods_name||'品名待查'}<small>{r.sku}</small><NameSummary mapping={r.name_map}/>
-        <Button kind="link" onClick={()=>choose(r.source,'invoice')}>四方品名</Button></td>
-       <td data-label="票种 / 抬头">{req?.kind||r.invoice_kind}<small>{r.invoice?.title?.title||(typeof req?.title==='string'?req.title:'待确认')}</small></td>
-       <td data-label="申请人 / 日期">{req?.actor||'—'}<small>{req?.day||'—'}</small></td>
+       <td className="ip-client" data-label="客户 / 订单编号"><strong>{r.client}</strong><small>{r.source.order_no}</small>
+         {r.source.web_order_no&&<small>网店 {r.source.web_order_no}</small>}</td>
+       <td className="ip-product" data-label="商品 / SKU">{r.source.goods_name||'品名待查'}
+        <div className="ip-name-links"><small>{r.sku}</small>
+         <Button kind="link" onClick={()=>choose(r.source,'aliases')}>四方品名</Button>
+         <ArchiveLink order={r.source.order_no} party={r.client} invoice={r.invoice?.issued?.out_no||r.invoice?.in_no}/>
+        </div>
+        {handing&&r.name_map?<details className="ip-mapping"><summary>查看已审映射</summary><NameSummary mapping={r.name_map}/></details>:<NameSummary mapping={r.name_map}/>}
+       </td>
+       <td className="ip-title" data-label="票种 / 抬头">{req?.kind||r.invoice_kind}{r.invoice?.issued?.out_no&&<small>{r.invoice.issued.out_no}</small>}<small>{r.invoice?.title?.title||(typeof req?.title==='string'?req.title:'待确认')}</small></td>
+       <td className="ip-actor" data-label="申请人 / 日期">{req?.actor||'—'}<small>{req?.day||'—'}</small></td>
        <td data-label="销售净额" className="num"><strong>{money(r.net)}</strong></td>
-       <td data-label="进度"><Tag tone={tone}>{label}</Tag>{reason&&<small className="ip-warn">{reason}</small>}</td>
-       <td className="ip-row-actions"><Button kind="link" onClick={()=>choose(r.source,'invoice')}>{edit?verb:'查看详情'}</Button>
+       <td className="ip-status" data-label="进度"><Tag tone={tone}>{label}</Tag>{handing&&r.tax_verified!==true&&<small className="ip-warn">进项整票待核对</small>}{reason&&<small className="ip-warn">{reason}</small>}</td>
+       <td className="ip-row-actions">
+        {edit&&handing&&r.status==='ready'&&r.tax_verified===true&&!selected.length&&<Button className="ip-single" kind="link"
+         aria-label={'单笔导出 '+r.source.order_no+' '+r.sku} ref={node=>{
+          if(node&&focusReady.current?.key===key){
+           focusReady.current=false
+           node.focus({preventScroll:true});node.scrollIntoView?.({block:'center'})
+          }
+         }} onClick={()=>act({type:'tax',rows:[r],single:true})}>单笔导出</Button>}
+        {handing&&r.tax_verified!==true?<Button kind="link" onClick={()=>choose(r.source,'incoming')}>核对进项</Button>:
+          <Button kind="link" onClick={()=>choose(r.source,'invoice')}>{edit?verb:'查看详情'}</Button>}
         {edit&&returnable(r)&&<Button kind="link" onClick={()=>act({type:'return',rows:[r]})}>退回</Button>}
        </td>
       </tr>
@@ -303,29 +375,39 @@ function PoolPage({data,edit,choose,range,navigate,commit,download,preflight}){
  </>
 }
 
-function MonthInvoices({month,navigate}){
+function MonthInvoices({month,navigate,today}){
  if(!month?.rows)return <p role="alert">本月回录明细暂不可用</p>
  return <>
   <strong>{month.month} · 本月已开票 {number(month.count)} 张 · {money(month.total)}</strong>
   <p className="sub">按本月回录日和票号汇总，含重开，未扣红字。与下单日期无关，搜索时仅汇总命中行。</p>
   {!month.count?<p className="empty">本月暂无匹配的实票回录</p>:<div className="table-wrap"><table aria-label="本月开票明细">
    <thead><tr><th>销项票号</th><th>客户</th><th>最后回录日</th><th>商品行</th><th className="num">票面行金额</th></tr></thead>
-   <tbody>{month.rows.map(r=><tr key={r.out_no}><td>{r.out_no}</td><td>{r.client}</td><td>{r.day}</td><td>{r.lines}</td><td className="num">{money(r.total)}</td></tr>)}</tbody>
+   <tbody>{month.rows.map(r=><tr key={r.out_no}><td><Button kind="link" onClick={()=>navigate({status:'all',start:'2000-01-01',end:today,q:'销项票号='+r.out_no,offset:0})}>{r.out_no}</Button></td><td>{r.client}</td><td>{r.day}</td><td>{r.lines}</td><td className="num">{money(r.total)}</td></tr>)}</tbody>
   </table></div>}
   {month.count>50&&<div className="row"><Button disabled={!month.offset} onClick={()=>navigate({offset:month.offset-50})}>上一页</Button>
    第 {month.offset/50+1} 页 <Button disabled={month.offset+50>=month.count} onClick={()=>navigate({offset:month.offset+50})}>下一页</Button></div>}
  </>
 }
 
-export default function InvoicePool({edit,choose,range,setRange}){
+export default function InvoicePool({bulk=false,range,...props}){
+ // A new workflow must never inherit checkboxes, unsubmitted fields or selection from a previous list.
+ const query=bulk&&range.status!=='ready'?{...range,status:'ready',offset:0}:range
+ return <InvoiceWorkspace key={bulk?'bulk':'pool'} {...props} bulk={bulk} range={query}/>
+}
+
+function InvoiceWorkspace({session,edit,choose,range,setRange,bulk,onBulk}){
  const [form,set]=useState(range),[busy,wait]=useState(false),[notice,say]=useState(''),[problem,fail]=useState('')
  const url=path+'?'+new URLSearchParams({...range,...(range.status==='month'?{status:'all',month_offset:range.offset,offset:0}:{}),view:'invoice_pool'})
- const {data,error,loading,retry}=useRead(url)
  const dirty=['start','end','q'].some(k=>range[k]!==form[k])
+ const [reviewing,pause]=useState(false)
+ // Reveal the order selector once on entry, never during a background refresh.
+ const focusReady=React.useRef(range.status==='ready')
+ const {data,error,loading,retry}=useRead(url,{auto:true,paused:busy||dirty||reviewing})
  const change=patch=>set({...form,...patch})
  function navigate(patch){
    fail('');say('')
-   const next={...range,...patch}
+   const next={...range,...patch,...(bulk?{status:'ready'}:{})}
+   focusReady.current=next.status==='ready'&&range.status!=='ready'
    setRange(next);set(next)
    if(Object.keys(next).every(k=>range[k]===next[k]))retry()
  }
@@ -351,23 +433,22 @@ export default function InvoicePool({edit,choose,range,setRange}){
      retry()
      if(action==='invoice_handoff_batch')return '已登记 '+entries.length+' 行交接，请在待回录中核对实票。'
      if(action==='invoice_issued_batch')return '已回录 '+entries.length+' 行销项实票，请按票号复核整票金额。'
-     return (action==='invoice_return'?'已退回 ':'已审核 ')+entries.length+' 行。'+(action==='invoice_return'?'申请人可补充资料后重提。':'请在待开票中核对并导出，尚未实际开票。')
+     return (action==='invoice_return'?'已退回 ':'已审核 ')+entries.length+' 行。'+(action==='invoice_return'?'申请人可补充资料后重提。':'可到「批量开票」核对并导出，尚未实际开票。')
    })
  }
- return <fieldset className="ip-pool" disabled={busy} aria-label="财务开票池筛选与处理">
+ return <fieldset className="ip-pool" data-pool-status={range.status} disabled={busy} aria-label={bulk?'批量开票筛选与处理':'财务开票池筛选与处理'}>
   <form className="ip-filters" onSubmit={e=>{e.preventDefault();navigate({start:form.start,end:form.end,q:form.q.trim(),offset:0})}}>
    <label>下单开始日<input type="date" required value={form.start} onChange={e=>change({start:e.target.value})}/></label>
    <label>下单结束日<input type="date" required value={form.end} onChange={e=>change({end:e.target.value})}/></label>
-   <label>搜索申请<input type="search" maxLength={100} value={form.q} placeholder="客户、订单号、品名或 SKU" onChange={e=>change({q:e.target.value})}/></label>
-   <Button type="submit" kind="primary" disabled={form.start>form.end}>查询</Button>
-   <Button onClick={()=>navigate({})}>{dirty?'取消修改':'刷新'}</Button>
+   <label>搜索申请<input type="search" maxLength={250} title="精确查单可粘贴订单编号和网店订单号，中间用空格或制表符分隔" value={form.q} placeholder="客户、订单编号、网店订单号、票号、品名或 SKU" onChange={e=>change({q:e.target.value})}/></label>
+   <Button type="submit" kind={dirty?'primary':'soft'} disabled={form.start>form.end}>查询</Button>
   </form>
   {form.start>form.end&&<p role="alert">开始日不能晚于结束日。</p>}
   {notice&&<p className="sd-hint" role="status">{notice}</p>}
-  {problem&&<p className="sd-error" role="alert">{problem} <Button onClick={()=>navigate({})}>刷新开票池</Button></p>}
+  {problem&&<p className="sd-error" role="alert">{problem} <Button onClick={()=>navigate({})}>重新核对</Button></p>}
   {busy&&<p role="status">正在处理，请稍候…</p>}
-  {dirty?<p className="sub">筛选条件已变更，请点击查询。</p>:loading?<p role="status">正在读取开票池…</p>:
+  {dirty?<p className="sub row">筛选条件已变更，请点击查询。<Button kind="link" onClick={()=>navigate({})}>取消修改</Button></p>:loading?<p role="status">正在读取开票池…</p>:
    error||!data?<div role="alert" className="sd-error">{error||'无法读取开票池'} <Button onClick={()=>navigate({offset:0})}>重新查询</Button></div>:
-   <PoolPage key={url+'-'+data.version} {...{data,edit,choose,range,navigate,commit,preflight}} download={d=>run(()=>exportReady(range,d.version,d.counts.ready))}/>}
+   <PoolPage today={session.today} sample={session.localContext==='sample'} pause={pause} focusReady={focusReady} key={url+'-'+data.version} {...{data,edit,choose,range,navigate,commit,preflight,bulk,onBulk}} download={d=>run(()=>exportReady(range,d.version,d.counts.ready))}/>}
  </fieldset>
 }

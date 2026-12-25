@@ -17,21 +17,22 @@ function Terms({row}){
 }
 
 export function ContractPanel({close}){
-  const directory=useRead(endpoint+'?directory=1')
+  const [mode,setMode]=useState('')
+  const [busy,setBusy]=useState(false)
+  const paused=busy||mode!==''
+  const directory=useRead(endpoint+'?directory=1',{auto:true,paused})
   const source=directory.data?.accounts
   const accounts=Array.isArray(source)?source:[]
   const clients=[...new Set(accounts.map(a=>a.customer).filter(Boolean))]
   const [client,setClient]=useState('')
   const ids=[...new Set(accounts.filter(a=>a.customer===client).map(a=>a.advertiser_id).filter(id=>/^\d{1,32}$/.test(id)))]
-  const list=useRead(client?endpoint+'?'+new URLSearchParams({client,product}):'')
+  const list=useRead(client?endpoint+'?'+new URLSearchParams({client,product}):'',{auto:true,paused})
   const rows=contractRows(list.data,client)
   const [draft,setDraft]=useState(blank)
-  const [mode,setMode]=useState('')
   const [reason,setReason]=useState('')
   const [pending,setPending]=useState(null)
   const [saved,setSaved]=useState(null)
   const [error,setError]=useState('')
-  const [busy,setBusy]=useState(false)
   const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai'}).format(new Date())
   const active=rows?.find(r=>r.id===mode)
   const checked=rows&&verifiedContract(rows,saved)
@@ -54,8 +55,8 @@ export function ContractPanel({close}){
     }catch(e){setError(e.message||'请重新核对合同记录。')}
     finally{setBusy(false)}
   }
-  return <Drawer title="客户返点合同" subtitle="巨量千川 · 仅登记条款，不生成付款或分录" className="contract-panel"
-    onClose={()=>{if(!busy)close()}} footer={<Button disabled={busy} onClick={close}>返回设置</Button>}>
+  return <Drawer title="客户返点合同" subtitle="巨量千川 · 仅登记条款，不生成付款或分录" className="contract-panel" canLeave={()=>!busy&&(!mode||window.confirm('合同修改还未提交，确定离开吗？'))}
+    onClose={()=>{if(!busy)close()}}>
     <div className="stack">
       {directory.loading?<p>正在读取客户目录…</p>:!Array.isArray(source)?
         <p role="alert">客户目录读取失败。<Button onClick={directory.retry}>重试</Button></p>:!clients.length?
@@ -65,10 +66,9 @@ export function ContractPanel({close}){
           </select>
         </label>}
       {client&&(list.loading?<p>正在读取合同记录…</p>:!rows?
-        <p role="alert">{saved?'已提交，暂时无法核实结果。':'合同列表读取失败。'} <Button onClick={list.retry}>重新读取</Button></p>:
+        <p role="alert">{saved?'已提交，暂时无法核实结果。':'合同列表读取失败。'} <Button onClick={list.retry}>重试</Button></p>:
         mode===''?<>
-          <div className="between"><Button onClick={list.retry}>刷新</Button>
-            <Button kind="primary" onClick={()=>reset('create')}>新增合同</Button></div>
+          <div className="row"><Button kind="primary" onClick={()=>reset('create')}>新增合同</Button></div>
           {saved&&<p role="status">{checked?'已核对合同 #'+checked.id+(saved.action==='void'?'，已作废。':'，已登记。'):
             '已提交，但回读结果不一致，请复核原记录，勿重复提交。'}</p>}
           {!rows.length&&<p>该客户暂无返点合同。</p>}

@@ -18,12 +18,16 @@ import trade
 
 
 def _actor(db, actor_id, *, write):
-    row = db.execute("""SELECT u.name, COALESCE(j.job, u.role) AS role
+    import server
+    row = db.execute("""SELECT u.name, COALESCE(j.job, u.role) AS role, 0 AS ad_scoped
         FROM erp_users u LEFT JOIN erp_job_roles j ON j.user_id=u.id AND u.role='editor'
         WHERE u.id=? AND u.id NOT IN (SELECT user_id FROM erp_disabled_users)
         AND u.id NOT IN (SELECT user_id FROM portal_users)
         AND u.id NOT IN (SELECT user_id FROM staff_ad_scopes WHERE restricted=1)""",
         (actor_id,)).fetchone()
+    # Recheck the same effective job for both the preview and the write transaction.
+    if row:
+        row = server.effective_staff(row)
     if type(actor_id) is not int or not row or (write and not access.permits(row['role'], '/api/trade/quotas', {})):
         raise PermissionError('当前账号无权操作库存计划')
     mode = db.execute("SELECT value FROM erp_settings WHERE key='mode'").fetchone()

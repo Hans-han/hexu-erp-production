@@ -14,8 +14,10 @@ from xml.etree import ElementTree as ET
 import invoice_import
 import order_snapshot
 import sales_batch
+import sales_review
 
 HEADER = ('订单号','SKU','下游客户','品牌','销售平台','数量','供货单价（元）','对下单价（元）','商品行 ID','原单签名')
+PAIR_HEADER = HEADER + ('网店订单号',)
 DIMENSIONS = ('client','brand','platform')
 
 
@@ -34,19 +36,19 @@ def _values(data):
                 continue
             if any(not isinstance(v,str) or len(v)>120 or not v.isprintable() for v in cells.values()):
                 raise ValueError(f'第 {pos} 行请勿使用公式、换行、超长数字或超过 120 字的内容')
-            if max(cells)>=len(HEADER):
+            if max(cells)>=len(PAIR_HEADER):
                 raise ValueError('请使用核价模板，不要增加列')
-            row=tuple(cells.get(i,'').strip() for i in range(len(HEADER)))
+            row=tuple(cells.get(i,'').strip() for i in range(len(PAIR_HEADER)))
             if header is None:
                 header=row
-                if row not in (HEADER,HEADER[:8]+('','')):
-                    raise ValueError('请使用核价模板表头，最后两列仅在订单号和 SKU 唯一时可一并省略')
+                if row not in (PAIR_HEADER,HEADER+('',),HEADER[:8]+('','','')):
+                    raise ValueError('请使用核价模板表头，保留商品行 ID、原单签名和网店订单号')
                 continue
             if len(result)>=order_snapshot.PAGE_SIZE:
                 raise ValueError('每份价表最多核对 50 行')
-            if row[8:]!=('','') and header!=HEADER:
-                raise ValueError('请保留商品行 ID 和签名的列名')
-            result.append((pos,row))
+            if any(row[i] and not header[i] for i in range(8,len(row))):
+                raise ValueError('请保留商品行 ID、签名和网店订单号的列名')
+            result.append((pos,row if header==PAIR_HEADER else row[:-1]+(None,)))
     except (csv.Error,zipfile.BadZipFile,ET.ParseError,KeyError,RuntimeError,zlib.error,OSError,EOFError,LookupError):
         raise ValueError('文件无法读取，请另存为 XLSX 或 CSV') from None
     if not result:
@@ -101,12 +103,15 @@ def _preview(db,entries):
     sources=desk._sources([k for k in counts if k])
     live_rows=[s['row'] for s in sources.values()]
     if live_rows:
-        clients,brands,existing,_,sources,reviewed=sales_batch._matches(db,live_rows)
+        shops=defaultdict(set)
+        clients,brands,existing,_,sources,reviewed=sales_batch._matches(db,live_rows,shops=shops)
+        evidence = sales_review.Evidence()
+        evidence.inspect(db,live_rows)
     cutoff=db.execute('SELECT closed_through FROM fin_control WHERE id=1').fetchone()
     output=[]
     orders,products=defaultdict(set),defaultdict(set)
     for key,(pos,values) in zip(keys,entries):
-        order,sku,client,brand,platform,qty,supply,sale,identity,fingerprint=values
+        order,sku,client,brand,platform,qty,supply,sale,identity,fingerprint,web=values
         item=dict(order_no=order,sku=sku,client=client,brand=brand,platform=platform,
                   qty=int(qty) if re.fullmatch(r'[0-9]{1,9}',qty) else None,
                   supply=_price(supply),sale=_price(sale))
@@ -128,9 +133,15 @@ def _preview(db,entries):
         current=sources[key]
         row=current['row']
         saved=existing.get(key)
+        record['web_order_no']=row.get('web_order_no','')
+        if web is not None and web!=record['web_order_no']:
+            reasons.append('网店订单号与原单不符')
         if counts[key]>1:
             reasons.append('重复商品行')
-        if fingerprint and fingerprint!=current['signature']:
+        # New templates bind all prefilled fields. Older sheets only carried the
+        # order/amount signature and continue through the same manual review.
+        signature=sales_batch._signature(row,clients,brands,shops)
+        if fingerprint and fingerprint not in (signature,current['signature']):
             reasons.append('导出后原单已变化')
         if any(row[k]!=item[k] for k in ('order_no','sku','qty')):
             reasons.append('订单号、SKU 或数量不符')
@@ -143,8 +154,10 @@ def _preview(db,entries):
                 reasons.append('与已核归属或价格不符，禁止覆盖')
         else:
             issue=sales_batch._block(row,current['stale'],cutoff)
-            if reviewed.get(key,{}).get('changed'):
-                reasons.append('已确认归属对应原单发生变化')
+            issue=issue or sales_batch._assignment_block(row,reviewed.get(key),clients[sales_batch.customer_key(row)],
+                                                         brands[(row['sku'],row['goods_name'])])
+            issue=issue or sales_batch.price_block(row,item,reviewed.get(key))
+            issue=issue or '、'.join(evidence.problems(row,item['supply'],item['brand']))
         if issue:
             reasons.append(issue)
         import sales_pricing
@@ -164,14 +177,14 @@ def _preview(db,entries):
         record.update(registered=bool(saved),saved=saved,name=row['goods_name'],qty=row['qty'],
                       amount=row['sale_cents'],delta=delta,variance=delta!=0 or not item['sale'] or not item['supply'],
                       rule=rule and {k:rule[k] for k in ('starts','supply','sale')})
-        party=(row['order_no'],row['ordered_at'])
+        party=sales_batch.customer_key(row)
         goods=(row['sku'],row['goods_name'])
         orders[party].update(clients[party])
         products[goods].update(brands[goods])
         orders[party].add((client,platform))
         products[goods].add(brand)
         record['match']=(party,goods)
-        item.update(line_id=key,signature=sales_batch._signature(row,clients,brands))
+        item.update(line_id=key,signature=signature)
     for record in output:
         if 'match' in record:
             party,goods=record.pop('match')
@@ -185,9 +198,12 @@ def review(db,data,version):
         import jobs
         rows=sales_batch.read(db,data)['snapshot']['rows']
         def values(row):
-            line=row['registered'] or row
+            hint=row.get('suggestion')
+            line=row['registered'] or hint or row
+            prices=row['registered'] or (hint if hint and not hint['conflicts'] else {})
             return [row['order_no'],row['sku'],*[line[k] for k in DIMENSIONS],str(row['qty']),
-                    *[f"{line[k]//100}.{line[k]%100:02d}" if row['registered'] else '' for k in ('supply','sale')],
-                    row['line_id'],row['source_signature']]
-        return dict(content=base64.b64encode(jobs.xlsx(HEADER,map(values,rows))).decode('ascii'))
+                    *[f"{prices[k]//100}.{prices[k]%100:02d}" if prices.get(k) is not None else ''
+                      for k in ('supply','sale')],
+                    row['line_id'],row['signature'],row.get('web_order_no','')]
+        return dict(content=base64.b64encode(jobs.xlsx(PAIR_HEADER,map(values,rows))).decode('ascii'))
     return dict(version=version,items=_preview(db,_values(data)))

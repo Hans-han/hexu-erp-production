@@ -70,7 +70,9 @@ export function LineChecks({data,row,p,set,matched,yuan}){
   const line=data.line
   const changed=!line||line.sku!==p.sku.trim()||line.client!==p.client.trim()||line.sale!==sale||line.supply!==supply
   const delta=sale!==null&&row.sale_cents!=null?sale*row.qty-row.sale_cents:null
-  const issues=[]
+  const issues=[...(data.variance_issues??data.suggestion?.variance_issues??[])]
+  const amountIssue='吉客云单价与商品销售金额不一致'
+  if(!issues.includes(amountIssue)&&row.source_sale_unit_cents!=null&&row.sale_cents!=null&&row.source_sale_unit_cents*row.qty!==row.sale_cents)issues.push(amountIssue)
   if(missing)issues.push('该客户下单日无适用 SKU 合同')
   for(const [source,label] of [[contract,'合同'],[matched,'价目']]){
     if(source&&supply!==null&&source.supply!==supply)issues.push('供货价与'+label+'不符')

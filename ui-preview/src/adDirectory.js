@@ -1,5 +1,6 @@
 import {clients,spend,shift} from './model.js'
 import {idsOf,cost,growth,mtd} from './reporting.js'
+import {selectedDetails} from './adMonitorRows.js'
 
 const normalize = value => String(value ?? '').toLowerCase().replace(/\s+/g, '')
 
@@ -29,7 +30,31 @@ function compareTodayDesc(a, b) {
   return bv - av
 }
 
-export function adDirectory(day, q = '', activeOnly = false, source = clients) {
+const valid = n => Number.isSafeInteger(n) && n >= 0
+
+// Filtering and ranking can use a single verified channel. Never use this
+// partial amount for reporting, rebates, or balance thresholds.
+export function prioritySpend(full, details) {
+  if (details?.owner_mismatch) return null
+  const known = valid(full) ? full : null
+  if (!details || details.standard_split_issue ||
+      (known != null && details.total_cents != null && details.total_cents !== known)) return known
+  const standard = details.standard_cents
+  if (!valid(standard)) return known
+  if (known == null) return standard
+  const sum = known + standard
+  if (!valid(sum) || (details.promotion_cents != null && details.promotion_cents !== sum)) return known
+  return sum
+}
+
+export function directoryPrioritySpend(account, companyId, full, index, isToday = false) {
+  const row = index?.get(account.id)
+  const details = selectedDetails(row, isToday)
+  if (account.mismatch || (details && (isToday ? details.company_id : row.company_id) !== companyId)) return null
+  return prioritySpend(full, details)
+}
+
+export function adDirectory(day, q = '', activeOnly = false, source = clients, index = null, isToday = false) {
   const raw = String(q ?? '').trim().toLowerCase()
   const compact = normalize(raw)
   let prevDay
@@ -41,7 +66,7 @@ export function adDirectory(day, q = '', activeOnly = false, source = clients) {
     const matches = []
     for (const account of client.accounts) {
       if (!matchesQuery(client, account, raw, compact)) continue
-      if (activeOnly && !(spend(account.id, day) > 0)) continue
+      if (activeOnly && !(directoryPrioritySpend(account, client.id, spend(account.id, day), index, isToday) > 0)) continue
       const row = { ...account, client }
       matches.push(row)
       rows.push(row)

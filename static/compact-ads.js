@@ -6,7 +6,7 @@
   const table = document.querySelector('table'), tbody = table.querySelector('tbody')
   const money = new Intl.NumberFormat('zh-CN', {style:'currency', currency:'CNY'})
   const amount = n => Number.isSafeInteger(n) ? money.format(n / 100) : '未上报'
-  let token = '', rows = [], version = 0, leaving = false
+  let token = '', rows = [], reportState = '', version = 0, leaving = false
 
   function clear(){
     rows = []
@@ -17,6 +17,7 @@
   function expired(){
     ++version
     clear()
+    refresh.hidden = true
     token = ''
     el('name').textContent = search.value = ''
     logout.disabled = refresh.disabled = day.disabled = true
@@ -46,8 +47,14 @@
       tbody.append(tr)
     }
     table.hidden = !matches.length
-    status.textContent = !rows.length ? '当日暂无已分配的账户，请向管理员核对授权范围与账户起始日期。' :
+    const empty = {
+      open_day:'当日尚未结束，请选择更早的日期。',
+      source_error:'千川快照读取失败，未显示数据。请重试或联系管理员。',
+      no_source:'本机尚无千川日报快照，请联系管理员检查采集。',
+    }[reportState]
+    status.textContent = !rows.length ? empty || '当日暂无已分配的账户，请向管理员核对授权范围与账户起始日期。' :
       !matches.length ? '没有匹配的账户，请调整搜索条件。' :
+      (reportState==='unreported'?'所选日期暂未上报当日消耗 · ':'')+
       '显示 '+matches.length+' / '+rows.length+' 个账户 · 未上报的日期不记作零消耗'
   }
   async function request(path, exit=false){
@@ -64,12 +71,15 @@
       return await response.json()
     }finally{ clearTimeout(timeout) }
   }
-  async function load(){
-    if(leaving||document.hidden)return
+  async function load(background=false){
+    if(leaving||document.hidden||(!home.hidden&&refresh.hidden))return
     const run = ++version, selected = day.value
-    clear()
+    if(!background){
+      clear()
+      status.textContent = '正在读取授权范围内的广告账本…'
+    }
     refresh.disabled = true
-    status.textContent = '正在读取授权范围内的广告账本…'
+    refresh.hidden = true
     try{
       if(!token){
         const session = await request('/api/session')
@@ -83,23 +93,29 @@
       const data = await request('/api/my-ads'+(selected?'?day='+encodeURIComponent(selected):''))
       if(run!==version)return
       if(!Array.isArray(data.rows)||!data.day||(selected&&data.day!==selected))throw new Error()
+      home.hidden = true
       day.value = data.day
+      el('data-source').textContent = (data.source ? data.source+' · ' : '广告账本 · ')+'只显示已授权账户，月内累计仅计已报日期。'
       rows = data.rows
+      reportState = data.report_state || ''
+      refresh.hidden = reportState !== 'source_error'
       search.disabled = !rows.length
       render()
     }catch(e){
       if(run!==version)return
       if(e.status===401||e.status===403)return expired()
       clear()
-      status.textContent = '暂时无法读取，请重新读取或刷新页面。'
+      refresh.hidden = false
+      status.textContent = '暂时无法确认访问权限，已隐藏上次数据。可重试，系统也会自动检查。'
       if(!token)home.hidden = false
     }finally{if(run===version)refresh.disabled = false}
   }
-  el('filters').addEventListener('submit',e=>{e.preventDefault();load()})
+  el('filters').addEventListener('submit',e=>{e.preventDefault();if(!refresh.hidden&&!refresh.disabled)load()})
   day.addEventListener('change',()=>{
     if(day.validity.valid)return load()
     ++version
     clear()
+    refresh.hidden = true
     refresh.disabled = false
     status.textContent = '请选择有效的业务日期。'
   })
@@ -124,10 +140,10 @@
   })
   document.addEventListener('visibilitychange',()=>{
     if(document.hidden){++version;clear()}
-    else if(home.hidden)load()
+    else if(home.hidden&&day.validity.valid)load()
   })
   window.addEventListener('pagehide',()=>{++version;clear()})
   window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()})
-  setInterval(()=>{if(token&&!document.hidden&&!leaving&&!refresh.disabled&&day.validity.valid)load()},60000)
+  setInterval(()=>{if(!document.hidden&&!leaving&&!refresh.disabled&&day.validity.valid)load(true)},60000)
   load()
 })()

@@ -69,6 +69,7 @@ async function fixture(t,{missing=false,tampered=false,width=1024}={}){
   await p.goto(origin)
   await p.addStyleTag({content:css})
   await p.addScriptTag({content:js})
+  await p.locator('.desk-navigation summary').click()
   await button(p,'批量核价').click()
   await button(p,'全选本页可核价行').click()
   return {p,calls,reads}

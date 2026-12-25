@@ -19,3 +19,7 @@
 .sb-price-rows{max-height:45vh;overflow:auto;margin:8px 0}
 .sb-price-rows article{padding:8px 0;border-bottom:1px solid var(--line);font-size:13px}
 .sb-price-rows article p{margin:4px 0}
+
+.sb-panel .sb-filter select{max-width:min(240px,100%);min-width:0;text-overflow:ellipsis}
+.sb-panel .sb-filter input[type=search]{flex:1 1 180px}
+@media(max-width:600px){.sb-panel .sb-filter select{flex:1 1 100%;max-width:100%}}

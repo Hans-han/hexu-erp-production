@@ -27,6 +27,13 @@ test('日周月回执按周期展示并突出失败和待核记录',()=>{
  assert.equal(html.match(/ea-alert/g)?.length,2)
 })
 
+test('日报卡片和 Excel 回执分别展示，文件失败不影响卡片回执',()=>{
+ const html=render(ReportReceipts,{rows:[rows[0],{...rows[0],kind:'excel',status:'failed',message:'文件未发送'}]})
+ assert.match(html,/日报 · 2026-05-31<.*飞书已受理/)
+ assert.match(html,/日报 Excel 明细 · 2026-05-31<.*文件未发送/)
+ assert.equal(html.match(/ea-alert/g)?.length,1)
+})
+
 test('管理员可核对员工授权和飞书回执，旧接口兼容',()=>{
  assert.equal(render(StaffReportCheck,{account:{}}),'')
  const account={daily:true,daily_time:'09:45',delivery:{label:'回执待核',reason:'请核对',report_access:true,weekly:true,monthly:true,receipts:rows}}

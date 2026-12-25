@@ -10,6 +10,7 @@ import re
 import stat
 import sys
 import time
+from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -31,6 +32,9 @@ _BEIJING_TZ = dt.timezone(dt.timedelta(hours=8))
 _DAY_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 _SAFE_PATH_RE = re.compile(r"^[A-Za-z0-9_/-]+$")
 
+_STANDARD_REPORT = "v1.0/qianchuan/report/advertiser/get"
+_STANDARD_FIELDS = ("standard_day", "standard_cents", "standard_issue")
+_STANDARD_LIMIT = 50
 _BID_FIELDS = (
     "agent_id",
     "advertiser_id",
@@ -377,15 +381,83 @@ def _fetch_bills(day, agent_id, api):
     return bills
 
 
-def fetch_day(day, agent_id, api):
+def _standard_config(config):
+    """Explicit, bounded owner-approved scope. No extra traffic on legacy installations."""
+    if config is None:
+        return (), None
+    if (not isinstance(config, dict) or set(config) != {"account_ids", "unit"}
+            or config["unit"] not in ("yuan", "fen")):
+        raise CollectError("标准推广需明确账户清单与金额单位")
+    ids = config["account_ids"]
+    if (not isinstance(ids, list) or not 1 <= len(ids) <= _STANDARD_LIMIT
+            or not all(isinstance(a, str) and re.fullmatch(r"[1-9][0-9]{0,18}", a) for a in ids)
+            or len(ids) != len(set(ids))):
+        raise CollectError("标准推广账户清单须为 1 至 50 个不重复的投放 ID 字符串")
+    return tuple(map(int, ids)), config["unit"]
+
+
+def _standard_amount(data, advertiser, day, unit):
+    """One exact account/day, no 'yesterday', commerce, or bidding fallback."""
+    if not isinstance(data, dict):
+        raise CollectError("标准推广汇总无效")
+    page = data.get("page_info", {})
+    if (not isinstance(page, dict) or any(
+            type(page[k]) is not int or page[k] != 1 for k in ("page", "total_page", "total_number") if k in page)
+            or page.get("has_more", False) not in (False, 0)):
+        raise CollectError("标准推广须为单日账户汇总")
+    records = data.get("list", [data])
+    if (not isinstance(records, list) or len(records) != 1 or not isinstance(records[0], dict)
+            or ("list" in data and "stat_cost" in data)):
+        raise CollectError("标准推广缺行或汇总重复")
+    row = records[0]
+    for item in (data, row):
+        if str(item.get("advertiser_id", advertiser)) != str(advertiser):
+            raise CollectError("标准推广账户不匹配")
+        for key in ("date", "stat_date", "stat_time", "start_date", "end_date"):
+            stamp = " 23:59:59" if key == "end_date" else " 00:00:00"
+            if key in item and str(item[key]) not in (day, day + stamp):
+                raise CollectError("标准推广日期不匹配")
+    raw = str(row.get("stat_cost"))
+    if not re.fullmatch(r"[0-9]{1,16}(?:\.[0-9]{1,8})?", raw):
+        raise CollectError("标准推广消耗缺失或无效")
+    cents = Decimal(raw) * (100 if unit == "yuan" else 1)
+    if cents >= 2**53 or cents != int(cents):
+        raise CollectError("标准推广金额不精确或超限")
+    return int(cents)
+
+
+def _add_standard(bids, day, api, scope):
+    ids, unit = scope
+    if not ids:
+        return
+    by_id = {b["advertiser_id"]: b for b in bids}
+    if not set(ids).issubset(by_id):
+        raise CollectError("标准推广账户超出当前代理商清单")
+    # Stop on the first failed supplemental call, without losing valid core data.
+    for index, advertiser in enumerate(ids):
+        try:
+            data = api(_STANDARD_REPORT, dict(
+                advertiser_id=advertiser, start_date=day, end_date=day, fields='["stat_cost"]',
+                filtering='{"marketing_goal":"ALL","order_platform":"QIANCHUAN","marketing_scene":"ALL"}'))
+            cents = _standard_amount(data, advertiser, day, unit)
+        except CollectError:
+            for pending in ids[index:]:
+                by_id[pending].update(standard_issue="unavailable", standard_day=day)
+            break
+        by_id[advertiser].update(standard_cents=cents, standard_day=day)
+
+
+def fetch_day(day, agent_id, api, *, standard_report=None):
     """Pure daily collection function returning normalized bids and bills."""
     _validate_day(day)
     _require_pos_int(agent_id, "代理商编号无效")
     if not callable(api):
         raise CollectError("接口调用器无效")
+    scope = _standard_config(standard_report)
     advertiser_ids = _fetch_advertiser_ids(agent_id, api)
     bids = _fetch_bids(day, agent_id, advertiser_ids, api)
     bills = _fetch_bills(day, agent_id, api)
+    _add_standard(bids, day, api, scope)
     return {
         "day": day,
         "agent_id": agent_id,
@@ -394,7 +466,7 @@ def fetch_day(day, agent_id, api):
     }
 
 
-def _load_agent_id(agent_config_path):
+def _load_agent_config(agent_config_path):
     path = Path(agent_config_path)
     try:
         st = path.lstat()
@@ -410,9 +482,10 @@ def _load_agent_id(agent_config_path):
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, UnicodeDecodeError):
         raise CollectError("代理商配置格式无效") from None
-    if not isinstance(raw, dict) or set(raw.keys()) != {"agent_id"}:
+    if not isinstance(raw, dict) or set(raw) - {"standard_report"} != {"agent_id"}:
         raise CollectError("代理商配置字段无效")
-    return _require_pos_int(raw["agent_id"], "代理商配置编号无效")
+    _standard_config(raw.get("standard_report"))
+    return _require_pos_int(raw["agent_id"], "代理商配置编号无效"), raw.get("standard_report")
 
 
 def _get_valid_access_token(service):
@@ -473,7 +546,10 @@ class _RequestPacer:
 
 
 def _http_call(method, path, params, headers, pacer=None):
-    if not isinstance(path, str) or not _SAFE_PATH_RE.fullmatch(path) or path.startswith("/") or path.endswith("/"):
+    if path == _STANDARD_REPORT:
+        if method != "GET":
+            raise CollectError("标准推广只允许读取")
+    elif not isinstance(path, str) or not _SAFE_PATH_RE.fullmatch(path) or path.startswith("/") or path.endswith("/"):
         raise CollectError("接口路径无效")
     url_path = f"/open_api/{path}/"
     body = None
@@ -489,7 +565,7 @@ def _http_call(method, path, params, headers, pacer=None):
     else:
         raise CollectError("不支持的请求方法")
 
-    max_attempts = len(RATE_LIMIT_BACKOFF_SECONDS) + 1
+    max_attempts = 1 if path == _STANDARD_REPORT else len(RATE_LIMIT_BACKOFF_SECONDS) + 1
     for attempt in range(max_attempts):
         if pacer is not None:
             pacer.wait()
@@ -517,7 +593,7 @@ def _http_call(method, path, params, headers, pacer=None):
             if len(raw) > MAX_RESPONSE_BYTES:
                 raise CollectError("上游接口响应超出大小限制")
             try:
-                parsed = json.loads(raw.decode("utf-8"))
+                parsed = json.loads(raw.decode("utf-8"), parse_float=Decimal if path == _STANDARD_REPORT else float)
             except (ValueError, UnicodeDecodeError, RecursionError):
                 raise CollectError("上游接口响应格式无效") from None
             if not isinstance(parsed, dict) or type(parsed.get("code")) is not int:
@@ -532,7 +608,7 @@ def _http_call(method, path, params, headers, pacer=None):
             else:
                 raise CollectError("上游接口业务请求被拒绝")
 
-        if attempt < len(RATE_LIMIT_BACKOFF_SECONDS):
+        if attempt + 1 < max_attempts:
             delay = (
                 RATE_LIMIT_BACKOFF_SECONDS[attempt]
                 if retry_kind == "rate"
@@ -628,7 +704,7 @@ def _canonical_snapshot_payload(snapshot):
         "agent_id": snapshot["agent_id"],
         "bids": sorted(
             (dict({k: row[k] for k in _BID_FIELDS},
-                  **{k: row[k] for k in _MONITOR_FIELDS if k in row}) for row in snapshot["bids"]),
+                  **{k: row[k] for k in _MONITOR_FIELDS + _STANDARD_FIELDS if k in row}) for row in snapshot["bids"]),
             key=lambda r: r["advertiser_id"],
         ),
         "bills": sorted(
@@ -717,7 +793,7 @@ def run_collect(
     _validate_day(target_day)
 
     with _qc_job_lock(st_dir):
-        agent_id = _load_agent_id(agent_config_path)
+        agent_id, standard_report = _load_agent_config(agent_config_path)
         oauth_service = mo.OAuthService(cfg_path, st_dir)
         access_token = _get_valid_access_token(oauth_service)
         pacer = _RequestPacer(min_request_interval)
@@ -727,7 +803,9 @@ def run_collect(
             method = "POST" if path == "2/agent/adv/cost_report/list/query" else "GET"
             return _http_call(method, path, params, {"Access-Token": access_token}, pacer=pacer)
 
-        snapshot = fetch_day(target_day, agent_id, _api)
+        snapshot = fetch_day(target_day, agent_id, _api, standard_report=standard_report)
+        if any("standard_issue" in bid for bid in snapshot["bids"]):
+            print("标准推广部分数据未能核实，已保留同日其他指标", file=sys.stderr)
         status = save_day_snapshot(st_dir, snapshot)
 
         import qc_month

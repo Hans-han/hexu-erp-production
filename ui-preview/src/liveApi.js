@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, useCallback } from 'react';
+import { beginWrite, scheduleRead, markStale, MINUTE } from './readCycle.js';
 
 const TIMEOUT_MS = 25000;
 
@@ -72,13 +73,16 @@ export function bindSession(token) {
 }
 
 const personal = new Set([
+  '/api/local-archive','/api/local-book','/api/local-owner-review','/api/agent/chat','/api/agent/file','/api/agent/key',
   '/api/products/list','/api/products/detail','/api/products/catalog','/api/products/asset',
   '/api/products/notes','/api/products/drafts','/api/products/links','/api/products/assets',
   '/api/agency-statements','/api/finance-control','/api/trade/stock-plan','/api/staff','/api/staff/credentials','/api/staff/status','/api/staff/modules','/api/staff/ad-scope','/api/sales-desk','/api/collection-desk','/api/ad-monitor','/api/report-delivery','/api/assistant', '/api/employee/feishu', '/api/employee/feishu/send']);
 const writes = new Set([...personal, '/api/stock-refresh', '/api/logout', '/api/rebate-contracts', '/api/trade/groups', '/api/trade/items', '/api/trade/window']);
 export async function post(path, body, {signal} = {}) {
   if (!writes.has(path) || !sessionToken) throw new Error('请刷新页面，重新确认账号和权限');
-  return request(path, { body, signal });
+  const finish = beginWrite();
+  try { return await request(path, { body, signal }); }
+  finally { finish(); }
 }
 
 export async function api(path, { signal } = {}) {
@@ -112,7 +116,7 @@ async function request(path, { signal, body }) {
   const timer = setTimeout(() => {
     timedOut = true;
     controller.abort();
-  }, ['wechat_parse','wechat_ocr'].includes(body?.action) ? 70000 : body?.confirm_analysis ? 45000 : TIMEOUT_MS);
+  }, ['wechat_parse','wechat_ocr'].includes(body?.action) ? 70000 : body?.confirm_analysis || ['/api/agent/chat','/api/agent/file','/api/agent/key'].includes(safePath) ? 45000 : TIMEOUT_MS);
 
   try {
     let response;
@@ -133,7 +137,7 @@ async function request(path, { signal, body }) {
     } catch {
       if (signal?.aborted) throw createAbortError();
       if (body?.confirm_analysis || body?.action === "wechat_parse" && body?.consent) throw new Error('未能确认模型响应，请先核对服务商用量，避免重复计费。');
-      if (write && safePath !== '/api/assistant') throw new Error('提交结果未知，请刷新后核对记录，切勿重复提交');
+      if (write && !['/api/assistant','/api/agent/chat','/api/agent/file'].includes(safePath)) throw new Error('提交结果未知，请刷新后核对记录，切勿重复提交');
       if (timedOut) throw new Error(ERR_TIMEOUT);
       throw new Error(ERR_UNAVAILABLE);
     }
@@ -150,7 +154,7 @@ async function request(path, { signal, body }) {
     if ((write || employee) && !response.ok && ([400, 403, 404, 409, 422].includes(response.status) || employee)) {
       const failure = await response.json().catch(() => null);
       const error = typeof failure?.error === 'string' ? failure.error : '';
-      const detail = error && ![body?.api_key,body?.app_secret].some(key=>key&&error.includes(key))
+      const detail = error && safePath!=='/api/agent/key' && ![body?.api_key,body?.app_secret,body?.base64].some(key=>key&&error.includes(key))
         ? error.slice(0,240) : response.status===403 ? ERR_FORBIDDEN : ERR_UNAVAILABLE;
       throw Object.assign(new Error(detail), {status:response.status});
     }
@@ -173,7 +177,7 @@ async function request(path, { signal, body }) {
     } catch {
       if (signal?.aborted) throw createAbortError();
       if (body?.confirm_analysis || body?.action === "wechat_parse" && body?.consent) throw new Error('未能确认模型响应，请先核对服务商用量，避免重复计费。');
-      if (write && safePath !== '/api/assistant') throw new Error('提交结果未知，请刷新后核对记录，切勿重复提交');
+      if (write && !['/api/assistant','/api/agent/chat','/api/agent/file'].includes(safePath)) throw new Error('提交结果未知，请刷新后核对记录，切勿重复提交');
       if (timedOut) throw new Error(ERR_TIMEOUT);
       throw new Error(ERR_UNAVAILABLE);
     }
@@ -195,80 +199,60 @@ async function request(path, { signal, body }) {
   }
 }
 
-export function useRead(path) {
+
+export function useRead(path, {auto=false, paused=false, interval=MINUTE, revision=0, validate}={}) {
   const activePath = typeof path === 'string' && path.trim() !== '' ? path : '';
   const [nonce, setNonce] = useState(0);
-  const [state, setState] = useState(() => ({
-    path: activePath,
-    nonce: 0,
-    data: null,
-    loading: Boolean(activePath),
-    error: null,
-  }));
+  const retry = useCallback(() => { if (activePath) setNonce(n=>n+1); }, [activePath]);
+  const key = JSON.stringify([activePath,revision,nonce]);
+  const [state, setState] = useState(null);
+  const last = useRef(0);
+  const validator = useRef(validate);
+  validator.current = validate;
+  const snapshot = state?.key===key ? state : null;
+  const loading = Boolean(activePath && !snapshot);
+  const stale = !!snapshot?.stale;
 
-  if (state.path !== activePath || state.nonce !== nonce) {
-    setState({
-      path: activePath,
-      nonce,
-      data: null,
-      loading: Boolean(activePath),
-      error: null,
-    });
-  }
+  const read = useCallback(async (signal, current) => {
+    try {
+      const raw = await api(activePath,{signal});
+      if (signal.aborted || !current()) return;
+      const data = validator.current ? validator.current(raw) : raw;
+      last.current = Date.now();
+      setState(prev => {
+        if (prev?.key===key && !prev.stale && !prev.error &&
+            JSON.stringify(prev.data)===JSON.stringify(data)) return prev;
+        return {key,data,error:null};
+      });
+    } catch (err) {
+      const denied = err?.status===401 || err?.status===403;
+      if (signal.aborted || err?.name==='AbortError' || (!denied && !current())) return;
+      last.current = Date.now();
+      const error = KNOWN_ERRORS.has(err?.message) ? err.message : ERR_UNAVAILABLE;
+      setState(prev => prev?.key===key && prev.data!=null && !denied
+        ? {...prev,stale:true} : {key,data:null,error,denied});
+    }
+  }, [key,activePath]);
 
   useEffect(() => {
-    if (!activePath) return undefined;
-
-    let cancelled = false;
+    if (!activePath) { setState(null); return; }
     const controller = new AbortController();
+    setState(null);
+    void read(controller.signal,()=>true);
+    return () => controller.abort();
+  }, [read,activePath]);
 
-    api(activePath, { signal: controller.signal })
-      .then((result) => {
-        if (cancelled || controller.signal.aborted) return;
-        setState((prev) =>
-          prev.path === activePath && prev.nonce === nonce
-            ? { path: activePath, nonce, data: result, loading: false, error: null }
-            : prev
-        );
-      })
-      .catch((err) => {
-        if (cancelled || controller.signal.aborted || err?.name === 'AbortError') return;
-        const message =
-          typeof err?.message === 'string' && KNOWN_ERRORS.has(err.message)
-            ? err.message
-            : ERR_UNAVAILABLE;
-        setState((prev) =>
-          prev.path === activePath && prev.nonce === nonce
-            ? { path: activePath, nonce, data: null, loading: false, error: message }
-            : prev
-        );
-      });
-
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [activePath, nonce]);
-
-  const retry = () => {
-    if (activePath) {
-      setNonce((n) => n + 1);
-    }
-  };
-
-  if (!activePath) {
-    return { data: null, loading: false, error: null, retry };
-  }
-
-  const matched = state.path === activePath && state.nonce === nonce;
-  if (!matched) {
-    return { data: null, loading: true, error: null, retry };
-  }
-
-  return {
-    data: state.data,
-    loading: state.loading,
-    error: state.error,
-    retry,
-  };
+  const hold = useRef(paused);
+  hold.current = paused;
+  const enabled = auto && paused!==true && !!snapshot && !snapshot.denied && !!activePath;
+  useEffect(() => {
+    if (enabled) return scheduleRead(read,{interval,since:last.current,
+      paused:()=>typeof hold.current==='function' ? hold.current() : !!hold.current});
+  }, [read,enabled,interval]);
+  useEffect(() => {
+    if (!stale) return;
+    markStale(last,true);
+    return () => markStale(last,false);
+  }, [stale]);
+  return {data:snapshot?.data ?? null, loading, error:snapshot?.error ?? null, retry, stale};
 }

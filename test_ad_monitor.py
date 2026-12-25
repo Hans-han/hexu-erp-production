@@ -72,6 +72,40 @@ class AdMonitorTests(unittest.TestCase):
     def one(self, who=VIEW, **args):
         return next(r for r in self.report(who, **args)['rows'] if r['account_id'] == AID)
 
+    def test_local_daily_reads_exactly_one_closed_date(self):
+        with patch.dict(os.environ, {'ERP_LOCAL_CONTEXT':'acceptance'}):
+            day = self.report(ADMIN, kind='day')['summary']
+            self.assertEqual((day['start'], day['end'], day['reported_days'], day['known_cents']),
+                             ('2026-12-13','2026-12-13',1,20000000))
+            with self.assertRaises(PermissionError):
+                self.report(VIEW, kind='day')
+            scoped = dict(ADMIN, ad_scoped=True)
+            with self.assertRaises(PermissionError):
+                self.report(scoped, kind='week_current')
+            self.days.pop('2026-12-13')
+            self.save()
+            missing = self.report(ADMIN, kind='day')['summary']
+            self.assertIsNone(missing['known_cents'])
+            self.assertEqual(missing['missing_days'], ['2026-12-13'])
+        with self.assertRaises(PermissionError):
+            self.report(ADMIN, kind='day')
+
+    def test_local_week_progress_monday_and_partial_week(self):
+        with patch.dict(os.environ, {'ERP_LOCAL_CONTEXT':'acceptance'}):
+            empty = self.report(ADMIN, kind='week_current')
+            self.assertEqual(empty['summary']['days'], 0)
+            self.assertEqual(empty['rows'], [])
+            self.assertIsNone(empty['summary']['end'])
+            self.days['2026-12-14'] = [entry(amount=0)]
+            self.days['2026-12-16'] = [entry(amount=99)]
+            self.save()
+            with patch.object(desk, '_now', return_value=NOW+timedelta(days=3)):
+                report = self.report(ADMIN, kind='week_current', day='2026-12-17')['summary']
+            self.assertEqual((report['start'],report['end'],report['known_cents'],report['reported_days']),
+                             ('2026-12-14','2026-12-16',99,2))
+            self.assertEqual(report['missing_days'], ['2026-12-15'])
+            self.assertIsNone(report['total_cents'])
+
     def test_two_accounts_strictly_below_and_no_wallet_sharing(self):
         self.write(balance())
         self.write(balance(account_id=BID, balance='200000'))
@@ -134,6 +168,7 @@ class AdMonitorTests(unittest.TestCase):
         self.assertEqual((x['total_cents'],x['grant_cents'],x['non_grant_cents'],x['standard_cents']),
                          (10000000,10570,9989430,1834))
         self.assertEqual(x['bid_grant_cents'],5600)
+        self.assertEqual(x['bid_non_grant_cents'], x['bid_cents']-5600)
         self.assertIsNone(x['bill_grant_mf'])
         self.assertIsNone(self.one()['grant_cents'])
         self.days['2026-12-13'][0]['cost_cents'] += 5
@@ -180,6 +215,7 @@ class AdMonitorTests(unittest.TestCase):
                          ('2026-12-07','2026-12-13',2,140000000))
         self.assertNotIn(AID,json.dumps(w))
         self.assertEqual(w['bid_grant_cents'],5600 * 14)
+        self.assertEqual(w['bid_non_grant_cents'],(11000000-5600)*14)
         self.assertIsNone(w['grant_cents'])
         self.days['2026-12-11']=[]
         del self.days['2026-12-08']

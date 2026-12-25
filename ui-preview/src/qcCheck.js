@@ -10,8 +10,29 @@ export function template(day,rows){
     .map(r=>[day,"'"+r.account_id,r.customer,'','','','','','',''])])
 }
 
-function lineFields(line){
-  const sep=line.includes('\t')?'\t':','
+// Exact headings only. A relative day, intraday snapshot or bid field is not a daily amount.
+const headings=new Map([
+  ...columns.map(v=>[v,v]),['统计日期','日期'],['消耗日期','日期'],['广告账户ID','账户ID'],
+  ['投放账户ID','账户ID'],['千川账户ID','账户ID'],['广告主ID','账户ID'],['公司名称','客户'],['客户名称','客户'],
+  ['全域推广消耗','全域消耗'],['全域推广赠款消耗','全域赠款'],['全域推广非赠款消耗','全域非赠款'],
+  ['标准推广消耗','标准推广'],['标准推广赠款消耗','标准赠款'],['标准推广非赠款消耗','标准非赠款']
+])
+function columnOrder(header){
+  const index=new Map()
+  header.forEach((raw,i)=>{
+    const label=raw.normalize('NFKC').replace(/[\s_—–－·-]/g,'').replace(/id$/i,'ID')
+    const bare=label.replace(/\(元\)$/,'')
+    const name=headings.get(bare)
+    if(!name||bare!==label&&!amounts.includes(name))return
+    if(index.has(name))throw Error('表头重复 · '+name+'，请只保留一列')
+    index.set(name,i)
+  })
+  const missing=columns.filter(k=>k!=='全域消耗'&&k!=='标准推广'&&!index.has(k))
+  if(missing.length)throw Error('缺少同日列 · '+missing.join('、')+'。昨日、截止时点、竞价和商务列不能替代。')
+  return columns.map(k=>index.get(k))
+}
+
+function lineFields(line,sep){
   const row=[]
   let i=0
   do{
@@ -45,23 +66,31 @@ export function readSheet(text,day){
   if(text.length>2000000)throw Error('请分批处理，每批不超过 2 MB')
   const lines=text.replace(/^\uFEFF/,'').split(/\r\n?|\n/).filter(s=>s.trim())
   if(!lines.length)throw Error('请先粘贴日报或选择 CSV')
-  if(lineFields(lines[0])[0]==='日期'){
-    const header=lineFields(lines.shift()).map(v=>v.replace(/\s/g,''))
-    if(header.join('|')!==columns.join('|'))throw Error('请按模板填写，不能混入竞价或商务流水字段')
-  }
+  const sep=lines[0].includes('\t')?'\t':','
+  const first=lineFields(lines[0],sep)
+  const order=/^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(first[0])?null:columnOrder(first)
+  if(order)lines.shift()
   if(!lines.length||lines.length>5000)throw Error('每次核对 1 至 5000 行')
   const source=new Map()
   for(const [i,line] of lines.entries()){
     try{
-      const row=lineFields(line)
-      if(row.length!==10)throw Error('请按模板填写十列，缺项保留空格')
+      const input=lineFields(line,sep)
+      if(order&&input.length!==first.length)throw Error('列数与表头不一致，请检查空列与分隔符')
+      if(!order&&input.length!==columns.length)throw Error('无表头时请按模板填写十列，缺项保留空格')
+      const row=order?order.map(index=>index===undefined?'':input[index]):input
       const [date,raw,name]=row
       if(day!==date.replace(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/,(_,y,m,d)=>[y,m.padStart(2,'0'),d.padStart(2,'0')].join('-')))
         throw Error('核对日期必须为 '+day)
       const id=raw.replace(/^'/,'')
       if(!/^[1-9]\d{0,39}$/.test(id))throw Error('账户 ID 须保留完整数字，请将该列设置为文本')
-      if(row[9].length>100||/[\u0000-\u001f]/.test(line.replaceAll('\t','')))throw Error('凭证号最多 100 字，禁止控制字符')
+      if(row[9].length>100||/[\u0000-\u001f]/.test(line.replaceAll('\t',''))||row.some(v=>v.includes('\t')))throw Error('凭证号最多 100 字，禁止控制字符')
       const vals=row.slice(3,9).map(cents)
+      for(const base of [0,3]){
+        const [total,grant,paid]=vals.slice(base,base+3)
+        if(total!==null||grant===null||paid===null)continue
+        if(grant+paid>=10**13)throw Error('分项合计金额过大')
+        vals[base]=grant+paid
+      }
       source.set(id,source.has(id)?{duplicate:true}:{name,vals,reference:row[9]})
     }catch(e){throw Error('数据第 '+(i+1)+' 行 · '+e.message)}
   }
@@ -78,6 +107,7 @@ function compare(day,id,account,source){
   if(account&&erp[0]!=null){
     if(current.owner_mismatch||!account.customer.trim())issues.push('当日归属待核')
     if(current.roi2_split_issue||current.obsolete)issues.push('工作台分项异常')
+    if(current.standard_split_issue)issues.push('工作台标准推广分项异常')
   }
   if(!source)issues.push('源表缺报')
   else if(source.duplicate)issues.push('源表同户重复')
@@ -103,7 +133,8 @@ function compare(day,id,account,source){
 }
 
 export function totals(rows){
-  const active=rows.filter(r=>r.latest.total_cents>0)
+  const active=rows.filter(({latest:d})=>d.total_cents>0||
+    (!d.standard_split_issue&&Number.isSafeInteger(d.standard_cents)&&d.standard_cents>0))
   const known=rows.filter(r=>Number.isSafeInteger(r.latest.total_cents))
   const matched=active.filter(r=>r.customer.trim()&&!r.latest.owner_mismatch)
   const day=rows.filter(r=>r.latest.total_cents!==undefined)
@@ -119,7 +150,7 @@ export function checkRows(day,rows,source){
     id=>compare(day,id,accounts.get(id),source.get(id)))
   const comparable=list.filter(r=>r.delta!==null)
   const delta=comparable.reduce((v,r)=>v+BigInt(r.delta),0n)
-  if(delta>BigInt(Number.MAX_SAFE_INTEGER))throw Error('汇总过大，请分批核对')
+  if(delta>BigInt(Number.MAX_SAFE_INTEGER)||delta<BigInt(Number.MIN_SAFE_INTEGER))throw Error('汇总过大，请分批核对')
   return {list,delta:comparable.length?Number(delta):null,matched:comparable.length,
     pending:list.filter(r=>r.payload).map(r=>r.payload),issues:list.filter(r=>r.issues.length).length}
 }

@@ -81,7 +81,7 @@ function Editor({row,save,cancel}){
  </form>
 }
 
-export default function SkuPrice({data,save,query,search,edit,session,retry}){
+export default function SkuPrice({data,save,query,search,edit,session,retry,onPause}){
  const {source,rows,offset,total,priced,blocked,limit,upstream}=data
  const actions=usePriceSync(data.version,retry)
  const [q,setQ]=useState(query.q),[chosen,select]=useState('')
@@ -91,6 +91,11 @@ export default function SkuPrice({data,save,query,search,edit,session,retry}){
  useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false}},[])
  const fresh=source.state==='ready'
  const changed=q.trim()!==query.q
+ const paused=!!(unavailable||chosen||changed||actions.task?.error)
+ React.useLayoutEffect(()=>{
+   onPause?.(paused)
+   return ()=>onPause?.(false)
+ },[onPause,paused])
  async function exportPrices(){
    if(unavailable||!priced||!fresh||changed)return
    fail('');setBusy(true)
@@ -100,15 +105,15 @@ export default function SkuPrice({data,save,query,search,edit,session,retry}){
      if(!current.rights?.finance||current.version!==data.version||current.revision!==data.revision||
         current.source.state!=='ready'||current.rows.length!==priced||
         current.rows.some(r=>!Number.isSafeInteger(r.price)||r.price<=0||r.issue))
-       throw Error('售价或库存资料已变化，请重新读取后再导出。')
+       throw Error('售价或库存资料已变化，请核对最新记录后再导出。')
      download(current.rows,current.source.end)
    }catch(e){if(mounted.current)fail(e.message)}
    finally{if(mounted.current)setBusy(false)}
  }
  if(!data.rights?.finance)return null
  return <section className="sd-section sp-prices">
-   <div className="sp-line"><strong>统一零售价</strong>{(data.price_gateway?.enabled||rows.some(r=>r.sync?.internal))?
-     <Button kind="link" disabled={unavailable||!!chosen} onClick={retry}>刷新调价状态</Button>:<Tag>{upstream?'ERP 独立定价':status}</Tag>}</div>
+   <div className="sp-line"><strong>统一零售价</strong>
+     {!data.price_gateway?.enabled&&!rows.some(r=>r.sync?.internal)&&<Tag>{upstream?'ERP 独立定价':status}</Tag>}</div>
    <div className="sub">同一货主的同一规格跨仓共用售价。客户活动价、供货价、对下价及历史订单实付均保持原值。</div>
    <SyncInfo gateway={data.price_gateway} reference={!!upstream}/>
    {source.error&&<div className="sd-error" role="alert">{source.error}</div>}

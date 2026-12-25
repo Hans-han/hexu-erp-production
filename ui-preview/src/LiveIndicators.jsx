@@ -1,5 +1,5 @@
 import {useMemo} from 'react'
-import {testWarehouse} from './liveTrade.js'
+import {testWarehouse,usesOrderCalendar} from './liveTrade.js'
 import {stockSummary} from './stockSummary.js'
 import { IconBox, IconShoppingBag } from '@tabler/icons-react';
 import { Metric } from './LiveOverview.jsx';
@@ -65,13 +65,14 @@ function stockMetric(data, threshold) {
     quantityAlerts:stats.deficit+stats.out+stats.low, warehouseAlerts:stats.negative}
 }
 
-export function LiveIndicators({ day, go, inventory }) {
+export function LiveIndicators({ day, go, inventory, session }) {
+  const basis=usesOrderCalendar(session)?'下单':'修改'
   const validDay = normalizeDay(day);
   const ordersPath = validDay
     ? `/api/trade/orders?source=jackyun&until=${validDay}`
     : '';
 
-  const orders = useRead(ordersPath);
+  const orders = useRead(ordersPath,{auto:true});
   const stock = useMemo(() => stockMetric(inventory.data, inventory.threshold), [inventory.data, inventory.threshold])
 
   const openOrders = () => {
@@ -87,13 +88,13 @@ export function LiveIndicators({ day, go, inventory }) {
   };
 
   let orderValue = '—';
-  let orderNote = '仅覆盖修改窗口去重订单';
+  let orderNote = ('仅覆盖'+basis+'窗口去重订单');
   let orderClick = openOrders;
 
   if (!validDay) {
-    orderNote = '日期无效 · 仅覆盖修改窗口订单';
+    orderNote = '日期无效 · 仅覆盖'+basis+'窗口订单';
   } else if (orders.loading) {
-    orderNote = '加载中 · 仅覆盖修改窗口订单';
+    orderNote = '加载中 · 仅覆盖'+basis+'窗口订单';
   } else if (orders.error) {
     orderNote = retryNote(orders.error);
     orderClick = orders.retry;
@@ -110,16 +111,16 @@ export function LiveIndicators({ day, go, inventory }) {
 
     if (orders.data.state === 'stale') {
       orderNote = windowText
-        ? `修改于 ${windowText}，数据较旧`
-        : '仅覆盖修改窗口，数据较旧';
+        ? `${basis}于 ${windowText}，数据较旧`
+        : '仅覆盖'+basis+'窗口，数据较旧';
     } else if (windowText && hasTotal) {
-      orderNote = `修改于 ${windowText}，${formatInt(orders.data.total)} 行`;
+      orderNote = `${basis}于 ${windowText}，${formatInt(orders.data.total)} 行`;
     } else if (windowText) {
-      orderNote = `仅覆盖修改窗口${windowText}`;
+      orderNote = `仅覆盖${basis}窗口${windowText}`;
     } else if (hasTotal) {
-      orderNote = `仅覆盖修改窗口，含${formatInt(orders.data.total)}明细行`;
+      orderNote = `仅覆盖${basis}窗口，含${formatInt(orders.data.total)}明细行`;
     } else {
-      orderNote = '仅覆盖修改窗口去重订单';
+      orderNote = ('仅覆盖'+basis+'窗口去重订单');
     }
     const count=orders.data.day_order_count
     if (isNonNegativeInt(count) && count<=orders.data.order_count) {
@@ -129,7 +130,7 @@ export function LiveIndicators({ day, go, inventory }) {
     }
     if (orders.data.resume_at) orderNote += ' · 有新续采进度'
   } else {
-    orderNote = '暂不可用 · 仅覆盖修改窗口订单';
+    orderNote = '暂不可用 · 仅覆盖'+basis+'窗口订单';
   }
 
   const stockNote = inventory.loading ? '正在读取库存' : inventory.error ? retryNote(inventory.error)

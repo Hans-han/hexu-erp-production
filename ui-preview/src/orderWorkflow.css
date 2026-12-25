@@ -85,3 +85,10 @@ dialog.drawer.ow-name-comparison{width:min(510px,100vw);overflow-wrap:anywhere}
   .ow-bills select,.ow-bills .ow-compare{min-height:34px}
   .ow-toolbar select{flex:auto}
 }
+
+.ow-bills .ow-locked{color:var(--muted);max-width:100%;overflow-wrap:anywhere;white-space:normal}
+.ow-wrap .ow-next{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;border-top:1px solid #e6ede9;padding-top:6px;margin-top:6px}
+.ow-wrap .ow-next small{font-size:12px;color:#52655f}
+.ow-wrap .ow-next button:not(.btn){color:#136655;font-size:12px;padding:3px 0;text-decoration:underline;text-underline-offset:3px}
+.ow-wrap td:last-child .ow-next .btn{margin:0;min-height:28px;padding:4px 7px}
+.ow-bills select:focus{outline:2px solid #13765d;outline-offset:2px}

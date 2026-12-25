@@ -36,11 +36,14 @@ def handle(db, who, method, data):
         before = data.get('before','')
         if not isinstance(before, str) or not re.fullmatch('[0-9]{0,18}',before):
             raise ValueError('请重新打开订单备注')
-        rows = [dict(r) for r in db.execute("""
+        # A multi-line order can be split across salespeople or platforms.
+        predicate = 'order_no=? AND line_id=?' if who['role']=='sales' else 'order_no=?'
+        params = (number,key) if who['role']=='sales' else (number,)
+        rows = [dict(r) for r in db.execute(f"""
             SELECT id, actor, note, datetime(created_at, '+8 hours') AS created
-            FROM sd_order_notes WHERE order_no=? AND id<? ORDER BY id DESC LIMIT ?
-        """, (number,int(before) if before else 2**63-1,PAGE+1))]
-        total = db.execute('SELECT count(*) FROM sd_order_notes WHERE order_no=?',(number,)).fetchone()[0]
+            FROM sd_order_notes WHERE {predicate} AND id<? ORDER BY id DESC LIMIT ?
+        """, (*params,int(before) if before else 2**63-1,PAGE+1))]
+        total = db.execute('SELECT count(*) FROM sd_order_notes WHERE '+predicate,params).fetchone()[0]
         return dict(order_no=number,rows=rows[:PAGE],total=total,
                     next_before=rows[PAGE-1]['id'] if len(rows)>PAGE else None)
     if method != 'POST' or set(data)-{'_actor','action','line_id','order_no','note','request_id'}:

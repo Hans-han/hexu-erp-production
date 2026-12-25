@@ -17,6 +17,7 @@ class TestClient:
     def __init__(self):
         self.cookie=''
         self.token=''
+        self.preview_archive=None
 
     def request(self,path,method='GET',body='',headers=None):
         import server
@@ -37,7 +38,11 @@ class TestClient:
                 env['HTTP_'+name]=value
         env['wsgi.input']=io.BytesIO(raw)
         res={}
-        reply=server.application(env,lambda status,h:res.update(status=int(status.split()[0]),headers=dict(h)))
+        app=server.application
+        if self.preview_archive is not None:
+            from local_archive.gateway import mount
+            app=mount(app,self.preview_archive,trial=True)
+        reply=app(env,lambda status,h:res.update(status=int(status.split()[0]),headers=dict(h)))
         try:
             res['body']=b''.join(reply).decode()
         finally:
@@ -66,7 +71,92 @@ class TestClient:
             raise RuntimeError('expected the isolated sample ledger')
 
 
-def ui_session():
+def tax_request(client, path, row, version):
+    """Reapply one sample order with a separate, fictitious enterprise tax ID."""
+    key = row['line_id']
+    tax = 'TEST00000000000003'
+    returned = client.call(path, dict(action='invoice_return', version=version,
+        entries=[dict(line_id=key, reason='演练税局模板，更换模拟企业抬头')]))
+    client.call(path, dict(action='title', version=returned['version'], line_id=key,
+        title='青禾优选（税局导出演练）有限公司', tax=tax))
+    detail = client.call(path+'?view=line&line_id='+key)
+    title_id = next(t['id'] for t in detail['titles'] if t['tax']==tax)
+    request = client.call(path, dict(action='invoice_request', version=detail['version'],
+        entries=[dict(line_id=key, title_id=title_id, kind='专票', note='本机演练，禁止提交税局')]))
+    return title_id, request['version']
+
+
+def confirm_tax_sample(client, path):
+    scope = '&start=2000-01-01&end=2099-12-31'
+    report = client.call(path+'?view=report'+scope)
+    group = next(g for g in report['invoice_groups'] if g['side']=='in' and g['number']=='SIM-IN-003')
+    client.call(path, dict(action='invoice_total', version=report['version'], confirmed=True,
+        side='in', number=group['number'], amount=4800, fingerprint=group['fingerprint']))
+    check = client.call(path+'?view=invoice_preflight'+scope)
+    if (check['count'], check['total_cents'], check['unchecked']) != (1, 7800, 0):
+        raise RuntimeError('模拟税局导出数据未通过预检')
+
+
+def add_tax_batch(client, path):
+    """Extend the isolated P0 fixture with seven freshly reviewed orders."""
+    import order_snapshot
+    if os.environ.get('ERP_LOCAL_CONTEXT') != 'sample':
+        raise RuntimeError('多单演练仅限本机模拟账套')
+    snapshot = os.environ['ERP_JKY_ORDERS_FILE']
+    page = order_snapshot.page(snapshot)
+    items = {r['sku']: r for r in page['rows']}
+    if page['total'] != 7 or {r['order_no'] for r in page['rows']} != {f'SIM-{i:04}' for i in range(1, 8)}:
+        raise RuntimeError('本机订单演练数据不符')
+    # Repeated SKUs span customers. The two serums have different package sizes.
+    batch = [
+        ('澄光生活', '普票', 'SKN-001', 12, 1850, 1000),
+        ('澄光生活', '普票', 'CH-030', 6, 6800, 3900),
+        ('澄光生活', '普票', 'AA-120', 10, 2600, 1600),
+        ('澄光生活', '普票', 'BT-500', 4, 4250, 2500),
+        ('南木商贸', '专票', 'CH-050', 8, 9800, 5700),
+        ('南木商贸', '专票', 'SKN-001', 20, 1850, 1000),
+        ('南木商贸', '专票', 'BT-500', 6, 4250, 2500),
+    ]
+    new = []
+    for i, (_, _, sku, qty, price, _) in enumerate(batch, 8):
+        amount = qty * price
+        goods = items[sku]['goods_name'] + {'CH-030': ' 30ml', 'CH-050': ' 50ml'}.get(sku, '')
+        new.append(dict(items[sku], line_id=f'JKY-{i:064x}', order_no=f'SIM-{i:04}', goods_name=goods,
+                        qty=qty, sale_cents=amount, amount_cents=amount, allocated_cents=amount))
+    order_snapshot.publish(snapshot, dict(start=page['start'], end=page['end'], observed_at=page['observed_at'],
+                                          rows=page['rows'] + new))
+    titles, requests, approvals = {}, [], []
+    for row, (buyer, kind, sku, qty, price, cost) in zip(new, batch):
+        key = row['line_id']
+        detail = client.call(path+'?view=line&line_id='+key)
+        result = client.call(path, dict(action='line', version=detail['version'], line_id=key, client=buyer,
+            brand='素植研社', sku=sku, platform='店铺直销', sale=price, supply=cost, freight=310,
+            packing=50, other=0, signature=detail['live']['signature']))
+        if buyer not in titles:
+            tax = 'TEST' + row['order_no'][-4:].zfill(14)
+            result = client.call(path, dict(action='title', version=result['version'], line_id=key,
+                title=buyer+'（模拟）有限公司', tax=tax))
+            detail = client.call(path+'?view=line&line_id='+key)
+            titles[buyer] = next(t['id'] for t in detail['titles'] if t['tax'] == tax)
+        requests.append(dict(line_id=key, title_id=titles[buyer], kind=kind, note='本机演练，禁止提交税局'))
+        approvals.append(dict(line_id=key, title_id=titles[buyer], in_no='SIM-IN-BATCH',
+                              incoming=row['goods_name'], in_qty=qty, in_amount=qty * cost))
+    request = client.call(path, dict(action='invoice_request', version=result['version'], entries=requests))
+    client.call(path, dict(action='invoice_batch', version=request['version'], entries=approvals))
+    scope = '&start=2000-01-01&end=2099-12-31'
+    report = client.call(path+'?view=report'+scope)
+    group = next(g for g in report['invoice_groups'] if g['side']=='in' and g['number']=='SIM-IN-BATCH')
+    client.call(path, dict(action='invoice_total', version=report['version'], confirmed=True,
+        side='in', number=group['number'], amount=sum(r['in_amount'] for r in approvals), fingerprint=group['fingerprint']))
+    check = client.call(path+'?view=invoice_preflight'+scope)
+    expected = (len(new)+1, 7800+sum(r['sale_cents'] for r in new), 0)
+    if (check['count'], check['total_cents'], check['unchecked']) != expected:
+        raise RuntimeError('多单演练未通过导出预检')
+    print(f"批量导出演练已就绪，待开票 {check['count']} 行，价税合计 ¥{check['total_cents']/100:,.2f}。")
+
+
+def prepare_session(tax=False, tax_batch=False):
+    tax = tax or tax_batch
     client=TestClient()
     client.login()
     # Put a verified individual balance on the lowest-spend sample account.
@@ -79,13 +169,55 @@ def ui_session():
     path = '/api/sales-desk'
     pool = client.call(path+'?view=invoice_pool&start=2000-01-01&end=2099-12-31&status=pending')
     row = next(x['source'] for x in pool['rows'] if x['source']['order_no']=='SIM-0003')
-    client.call(path, dict(action='invoice_batch', version=pool['version'], entries=[
-        dict(line_id=row['line_id'], title_id=1, in_no='SIM-IN-003',
+    title_id, version = 1, pool['version']
+    if tax:
+        title_id, version = tax_request(client, path, row, version)
+    client.call(path, dict(action='invoice_batch', version=version, entries=[
+        dict(line_id=row['line_id'], title_id=title_id, in_no='SIM-IN-003',
              incoming=row['goods_name'], in_qty=3, in_amount=4800)]))
+    if tax:
+        confirm_tax_sample(client, path)
+    if tax_batch:
+        add_tax_batch(client, path)
+    return client
+
+
+def ui_session(shared=False, tax=False, tax_batch=False, materials=False, sales=False, volume=False):
+    client=prepare_session(tax, tax_batch or sales)
+    if sales:
+        from qa.sales_sample import add_yesterday
+        add_yesterday(client)
+        if volume:
+            from qa.sales_sample import add_volume
+            add_volume(client)
+    if shared:
+        # Only this disposable, isolated ledger gets a synthetic shared viewer.
+        import secrets
+        import server
+        password = secrets.token_urlsafe(24)
+        with contextlib.closing(server.connect()) as db:
+            server.maintain_user(db,'preview',password,'viewer')
+        client = TestClient()
+        current = client.call('/api/login',dict(username='preview',password=password))
+        if current['role']!='admin' or not current.get('unified_admin'):
+            raise RuntimeError('shared trial account did not inherit administrator access')
+    if materials:
+        # Disposable demo must never mount the user's private archive.
+        client.preview_archive=Path(os.environ['ERP_DB']).parent/'archive-demo'
     for req in sys.stdin:
         print(json.dumps(client.request(**json.loads(req))),file=sys.__stdout__,flush=True)
 
 
 if __name__=='__main__':
-    with contextlib.redirect_stdout(sys.stderr),patch.object(sys,'argv',['full_erp.py','--p0','--check']):
-        full_erp.main(probe=ui_session)
+    preview = '--preview' in sys.argv
+    tax = '--tax' in sys.argv
+    tax_batch = '--tax-batch' in sys.argv
+    materials = '--archive-demo' in sys.argv
+    volume = '--volume' in sys.argv
+    sales = '--sales' in sys.argv or volume
+    snapshots = contextlib.nullcontext()
+    if sales:
+        from qa.sales_sample import sales_snapshots
+        snapshots = sales_snapshots()
+    with snapshots,contextlib.redirect_stdout(sys.stderr),patch.object(sys,'argv',['full_erp.py','--p0','--check']):
+        full_erp.main(probe=lambda:ui_session(preview, tax, tax_batch, materials, sales, volume))

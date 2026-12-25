@@ -1,6 +1,7 @@
 import React,{useEffect,useRef} from 'react';
+import {hasStaleReads,subscribeStale} from './readCycle.js'
 import {createPortal} from 'react-dom';
-import {IconX,IconChevronLeft, IconChevronRight,IconCalendarEvent,IconChevronDown} from '@tabler/icons-react';
+import {IconArrowLeft,IconX,IconChevronLeft, IconChevronRight,IconCalendarEvent,IconChevronDown} from '@tabler/icons-react';
 import {shift,FIRST_DAY,LAST_DAY} from './model.js';
 
 const moneyFmt=new Intl.NumberFormat('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -25,10 +26,34 @@ export function Modal({children,onClose,drawer=false,title,className=''}){
  },[]);
  return createPortal(<dialog ref={ref} aria-label={title} onCancel={e=>{e.preventDefault();onClose()}} onClick={e=>{if(e.target===e.currentTarget)onClose()}} className={(drawer?'drawer':'modal')+' '+className}>{children}</dialog>,document.body)
 }
-export function Drawer({title,subtitle,onClose,children,footer,className=''}) {
+export function UpdateStatus(){
+ const stale=React.useSyncExternalStore(subscribeStale,hasStaleReads,()=>false)
+ return stale?<aside className="live-warn" role="status">部分数据更新延迟，暂时显示上次结果。恢复后会自动更新。</aside>:null
+}
+// A workspace consumes just its outer shell. Nested forms and confirmations
+// keep their own dialog, focus handling and Escape behavior.
+export const WorkspaceContext=React.createContext(null)
+export function Drawer({title,subtitle,onClose,children,footer,className='',canLeave}) {
+ const workspace=React.useContext(WorkspaceContext)
+ const guard=workspace?.guard
+ React.useLayoutEffect(()=>{
+   if(!guard||!canLeave)return
+   guard.current=canLeave
+   return ()=>{if(guard.current===canLeave)guard.current=null}
+ },[guard,canLeave])
+ if(workspace)return <WorkspaceContext.Provider value={null}>
+   <section data-workspace-page="" aria-label={typeof title==='string'?title:'业务页面'} className={'workspace-page '+className}>
+    <header className="workspace-head">
+     <Button className="workspace-back" aria-label="返回上一页" onClick={workspace.back}><IconArrowLeft size={18}/></Button>
+     <div><h1>{title}</h1>{subtitle&&<p className="sub">{subtitle}</p>}</div>
+     {footer&&<div className="workspace-tools row">{footer}</div>}
+    </header>
+    <div className="panel drawer-body">{children}</div>
+   </section>
+ </WorkspaceContext.Provider>
  return <Modal drawer onClose={onClose} title={typeof title==='string'?title:'查看详情'} className={className}><section className="drawer-in">
    <div className="drawer-head"><div><h2>{title}</h2>{subtitle&&<div className="sub">{subtitle}</div>}</div><Close onClick={onClose}/></div>
-   <div className="drawer-body">{children}</div>
+   <div className="drawer-body"><UpdateStatus/>{children}</div>
    {footer&&<div className="drawer-footer">{footer}</div>}
  </section></Modal>
 }

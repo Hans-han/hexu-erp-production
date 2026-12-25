@@ -31,6 +31,9 @@ class InvoiceMonth(unittest.TestCase):
         self.assertEqual(month, dict(month='2026-12',count=1,lines=2,total=15600,offset=0,
                                      rows=[dict(out_no='OUT-001',client='客户甲',day=fx.TODAY,
                                                 total=15600,lines=2)]))
+        for q in ('out-00','销项票号=OUT-001'):
+            self.assertEqual(self.pool(start=fx.FIRST,q=q)['total'],2)
+        self.assertEqual(self.pool(start=fx.FIRST,q='销项票号=OUT-00')['total'],0)
         filtered = self.pool(q='sim-1')['month_issued']
         self.assertEqual(filtered['lines'], 1)
         self.assertEqual(filtered['total'], 7800)
@@ -50,6 +53,8 @@ class InvoiceMonth(unittest.TestCase):
         f.sale('invoice_issued',out_no='OUT-002',qty=3,confirmed=True,**info)
         month = self.pool()['month_issued']
         self.assertEqual((month['count'],month['total'],month['lines']), (2,14100,2))
+        for out_no in ('OUT-001','OUT-002'):
+            self.assertEqual(self.pool(start=fx.FIRST,q='销项票号='+out_no)['total'],1)
         self.assertEqual([row['out_no'] for row in month['rows']], ['OUT-002','OUT-001'])
 
     def test_summary_only_counts(self):

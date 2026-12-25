@@ -147,7 +147,7 @@ test('已消失账户按截止日前最后归属核查，后续新户或转户�
   selectAdsDay(end)
   const result=period(idsOf(clients[0]),end)
   assert.equal(result.bonus,null)
-  assert.match(result.missingReason,/历史账户/)
+  assert.match(result.missingReason,/客户日报缺报/)
   assert.equal(period([id],end).bonus,309167)
   data['2026-06-29']=[row(100,'3','8','乙')]
   initializeAds(feed(data))
@@ -155,7 +155,7 @@ test('已消失账户按截止日前最后归属核查，后续新户或转户�
   assert.equal(period(idsOf(clients[0]),end).bonus,309167)
 })
 
-test('客户逐日归属覆盖转入和转出，月内明细、趋势、跳转一致，试算仍按连续账户校验',()=>{
+test('客户逐日归属覆盖转入和转出，月内明细、趋势、跳转一致，试算按日归属，不把转户前消耗转嫁',()=>{
   const day=shift(start,1)
   const trial={refStart:start,refEnd:start,start:day,end:day}
   // Same display name, distinct company IDs. The input may be newest first.
@@ -176,7 +176,11 @@ test('客户逐日归属覆盖转入和转出，月内明细、趋势、跳转�
     assert.equal(columns.length,2)
     const moved=columns.find(account=>account.id==='2')
     assert.deepEqual([...moved.byDay],ids===a?[[start,90000]]:[[day,10000]])
-    assert.equal(period(ids,day,trial).bonus,null)
+    const estimated=period(ids,day,trial)
+    assert.equal(estimated.dailyOwnership,true)
+    assert.deepEqual([estimated.refTotal,estimated.total],ids===a?[100000,12000]:[5000,15000])
+    assert.equal(estimated.bonus,ids===a?0:300)
+    assert.equal(period(ids,day,trial,null,{fixedOnly:true}).bonus,null)
   }
   assert.equal(mtd([id],day),22000)
   assert.equal(mtd(['2'],day),null)
@@ -226,4 +230,28 @@ test('跨月转户按日归属比较，月累计只取当月，固定名单跨�
   assert.equal(cost(fixedCompany('5',start).ids,prior),300)
   assert.equal(cost(fixedCompany('6',start).ids,prior),null)
   assert.equal(cost(fixedCompany('5',prior).ids,start),null)
+})
+
+test('客户日报名单变动时按逐日已核验总额算消耗返点，不遗漏新账户或补缺额',()=>{
+  const day='2026-12-23', refEnd='2026-12-16';
+  const base=[15027876,20127667,29331197,22679664,23543217,22051030,17948961];
+  const current=[38771768,22709816,25406110,34822203,26776142,29590339,24882735];
+  const batches={};
+  [...base,...current].forEach((cents,i)=>{
+    const extra=i>=12?1100:0;
+    batches[shift(day,i-13)]=[row(cents-extra),...(extra?[row(extra,'2')]:[])];
+  });
+  const query=()=>{
+    initializeAds(feed(batches));
+    return period(idsOf(clients[0]),day);
+  };
+  const result=query();
+  assert.deepEqual([result.refTotal,result.total,result.growthBonus,result.incrementBonus,result.bonus],
+                   [150709612,202959113,2029591,783743,2813334]);
+  assert.equal(result.profit,null);
+  assert.equal(result.dailyOwnership,true);
+  batches[refEnd]=[row(null)];
+  assert.equal(query().bonus,null);
+  batches[refEnd]=[row(17948961,id,'5','甲',true)];
+  assert.equal(query().bonus,null);
 })

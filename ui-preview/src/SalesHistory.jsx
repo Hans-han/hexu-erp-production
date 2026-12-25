@@ -1,7 +1,7 @@
 import React, {useState} from 'react'
 import {Button, Drawer, Tag, money, number} from './ui.jsx'
 import {useRead} from './liveApi.js'
-import {orderRow} from './liveTrade.js'
+import {orderRow,usesOrderCalendar} from './liveTrade.js'
 import {statuses} from '../../static/order-reader.js'
 import SettlementEvidence from './SettlementEvidence.jsx'
 
@@ -11,19 +11,19 @@ const label = {
   ambiguous:'同一单号对应多个订单，无法唯一定位，请在吉客云核对。'
 }
 
-function HistoryPage({order}) {
+function HistoryPage({order,calendar}) {
   const [offset,jump]=useState(0)
   const {data:d,loading,error,retry}=useRead('/api/trade/orders?'+new URLSearchParams({
     source:'jackyun',view:'history',order_no:order,offset
-  }))
+  }),{auto:true,interval:300000})
   if(loading)return <p role="status">正在查找历史销售明细…</p>
   const basic=d?.source==='jackyun'&&d?.view==='history'&&d?.order_no===order&&d?.offset===offset
-  if(basic&&d.state==='unconfigured')return <p className="sub">尚未采集历史销售单，当前订单页只显示最近同步窗口。下方可单独查结算。</p>
+  if(basic&&d.state==='unconfigured')return <p className="sub">尚未采集历史销售单，当前订单页只显示{calendar?'本地下单范围内的订单':'最近同步窗口'}。下方可单独查结算。</p>
   const proof=basic&&['ready','stale'].includes(d.state)&&Number.isInteger(d.gap_count)&&Array.isArray(d.gaps)
   const valid=proof&&(Object.hasOwn(label,d.match)||(d.match==='found'&&Array.isArray(d.rows)&&
     Number.isSafeInteger(d.total)&&d.total>0&&d.limit>0&&d.rows.length===Math.max(0,Math.min(d.limit,d.total-offset))&&
     d.rows.every(row=>row.order_no===order)&&d.next_offset===(offset+d.limit<d.total?offset+d.limit:null)))
-  if(!valid)return <p className="live-warn" role="alert">{error||'历史记录未通过核验。'}<Button kind="link" onClick={retry}>重新读取</Button></p>
+  if(!valid)return <p className="live-warn" role="alert">{error||'历史记录未通过核验。'}<Button kind="link" onClick={retry}>重试</Button></p>
   return <div className="stack">
     <p className="sub">修改时间范围 {d.start} 至 {d.end}（北京）{d.state==='stale'&&' · 历史资料，未覆盖最新修改'}</p>
     {d.gap_count>0&&<details className="live-warn">
@@ -49,7 +49,8 @@ function HistoryPage({order}) {
   </div>
 }
 
-export default function SalesHistory({initial='',close}) {
+export default function SalesHistory({initial='',close,session}) {
+  const calendar=usesOrderCalendar(session)
   const [draft,setDraft]=useState(initial)
   const [order,setOrder]=useState(initial)
   const [revision,refresh]=useState(0)
@@ -61,9 +62,9 @@ export default function SalesHistory({initial='',close}) {
           value={draft} onChange={e=>setDraft(e.target.value)}/>
         <Button type="submit" kind="primary" disabled={!draft.trim()}>核对本单</Button>
       </form>
-      <p className="sub">按修改时间归档，显示已采集的最近版本，不受订单页截止日限制。记录仅供追溯，不用于入账。</p>
+      <p className="sub">{calendar?'本地订单按下单时间采集。这里单独查询历史档案，不受订单页截止日限制。':'按修改时间归档，显示已采集的最近版本，不受订单页截止日限制。'}记录仅供追溯，不用于入账。</p>
       {order&&draft.trim()===order&&<>
-        <HistoryPage key={revision} order={order}/>
+        <HistoryPage calendar={calendar} key={revision} order={order}/>
         <SettlementEvidence orderNo={order} revision={revision} locked/>
       </>}
     </div>

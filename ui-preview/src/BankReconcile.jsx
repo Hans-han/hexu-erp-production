@@ -9,7 +9,7 @@ const saleColumns=['订单号','SKU','客户','销项票号','销售净额','销
 const keys=['ref','order','day','client','sku','company','number','amount']
 const saleKeys=['order','sku','client','invoice','sale','issued','invoice_delta','bank','refund','delta','principal','received','status','refs','bill','line_id']
 const amountKeys=new Set(['sale','issued','invoice_delta','bank','refund','delta','principal','received','amount'])
-const display=(r,k,raw)=>!amountKeys.has(k)?r[k]??'':Number.isSafeInteger(r[k])?(raw?(r[k]/100).toFixed(2):money(r[k])):''
+const display=(r,k,raw)=>k==='invoice'&&r.exempt?'无需开票':!amountKeys.has(k)?r[k]??'':Number.isSafeInteger(r[k])?(raw?(r[k]/100).toFixed(2):money(r[k])):''
 function csv(filename,cols,records){
  const a=document.createElement('a')
  const csv=[cols,...records].map(row=>row.map(csvCell).join(',')).join('\r\n')
@@ -18,7 +18,7 @@ function csv(filename,cols,records){
  setTimeout(()=>URL.revokeObjectURL(a.href),2000)
 }
 
-export function BankResult({result,range}){
+export function BankResult({result,range,choose,onCollection}){
  const [view,setView]=useState('lines'),[start,page]=useState(0),[only,filter]=useState(false)
  const sales=view==='lines'
  const rows=result[view].filter(r=>!only||(sales?r.status!=='核对一致':!r.included||!r.booked))
@@ -39,8 +39,12 @@ export function BankResult({result,range}){
    </div>
    <div className="table-wrap sd-statement">
      <table aria-label={title}>
-       <thead><tr>{cols.map(col=><th key={col}>{col}</th>)}</tr></thead>
-       <tbody>{rows.slice(start,start+20).map(r=><tr key={r.line_id||r.row}>{fields.map(k=><td key={k}>{display(r,k,false)||'—'}</td>)}</tr>)}</tbody>
+       <thead><tr>{sales&&choose&&<th>处理</th>}{cols.map(col=><th key={col}>{col}</th>)}</tr></thead>
+       <tbody>{rows.slice(start,start+20).map(r=><tr key={r.line_id||r.row}>{sales&&choose&&<td>
+         <Button kind="link" onClick={()=>choose({line_id:r.line_id})}>查看原单</Button>
+         <Button kind="link" onClick={()=>choose({line_id:r.line_id},'receivable')}>核对应收</Button>
+         {r.bill&&onCollection&&<Button kind="link" onClick={()=>onCollection(r.client,r.bill,r.line_id)}>去核销</Button>}
+       </td>}{fields.map(k=><td key={k}>{display(r,k,false)||'—'}</td>)}</tr>)}</tbody>
      </table>
    </div>
    {!rows.length?<small>没有符合条件的记录</small>:rows.length>20&&<div className="row">
@@ -51,7 +55,7 @@ export function BankResult({result,range}){
  </div>
 }
 
-export default function BankReconcile({range,data}){
+export default function BankReconcile({range,data,choose,onCollection,expanded}){
  const [text,setText]=useState(''),[file,select]=useState(null),[busy,wait]=useState(false)
  const [error,fail]=useState(''),[result,show]=useState(null)
  function clear(){fail('');show(null)}
@@ -72,7 +76,9 @@ export default function BankReconcile({range,data}){
      show(res)
    }catch(e){fail(e.message)}finally{wait(false)}
  }
- return <details className="sd-section">
+ // A checked bank statement is a read-only comparison, not a pending write.
+ const status=busy?'busy':!result&&(file||text.trim())?'draft':'ready'
+ return <details className="sd-section" data-bank-check={status} open={expanded||undefined}>
    <summary><strong>银行流水逐笔核对</strong> · 销售单、销项发票与收退款</summary>
    <div className="stack">
      <p>核对当前下单日期及关键词内的全部批次。按订单号及原单 SKU 匹配，整组重复流水、同单同码多行和无匹配的流水会单列。仅比对，不会入账或留存上传文件。</p>
@@ -95,7 +101,7 @@ export default function BankReconcile({range,data}){
        <Button disabled={busy} onClick={()=>{clear();select(null);setText('')}}>清空流水</Button>
      </div>
      {error&&<div className="sd-error" role="alert">{error}</div>}
-     {result&&<BankResult result={result} range={range}/>}
+     {result&&<BankResult {...{result,range,choose,onCollection}}/>}
    </div>
  </details>
 }

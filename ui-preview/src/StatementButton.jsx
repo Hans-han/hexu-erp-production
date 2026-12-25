@@ -35,7 +35,8 @@ function Sheet({client,month,write,today}){
   const [busy,wait]=useState(false)
   const [err,fail]=useState('')
   const [notice,say]=useState('')
-  const req=useRead(key({client,month,...(revision?{revision}:{})}))
+  const [editing,pause]=useState(false)
+  const req=useRead(key({client,month,...(revision?{revision}:{})}),{auto:!revision,paused:busy||editing})
   const doc=req.data,s=doc?.statement
   async function act(work){
     if(busy)return
@@ -70,13 +71,12 @@ function Sheet({client,month,write,today}){
     setTimeout(()=>URL.revokeObjectURL(a.href),30000)
   })
   const d=s.deposits,a=s.advances
-  return <div className="stack">
+  return <div className="stack" onToggleCapture={e=>pause(!!e.currentTarget.querySelector('details[open] form'))}>
     <div className="row">
-      <label>账单版本 <select disabled={busy} value={revision} onChange={e=>{choose(e.target.value);say('');fail('')}}>
+      <label>账单版本 <select disabled={busy} value={revision} onChange={e=>{pause(false);choose(e.target.value);say('');fail('')}}>
         <option value="">当前预览</option>
         {doc.history.map(r=><option value={r.revision} key={r.revision}>V{r.revision} · {r.created_at.slice(0,10)}</option>)}
       </select></label>
-      <Button onClick={req.retry} disabled={busy}>刷新账单</Button>
     </div>
     {notice&&<p role="status">{notice}</p>}
     {err&&<p role="alert">{err}</p>}
@@ -122,9 +122,9 @@ function Sheet({client,month,write,today}){
 }
 
 function Panel({scope,day,session,close}){
-  const {data,error,loading,retry}=useRead(url)
   const [month,set]=useState(day.slice(0,7))
   const [client,pick]=useState(scope||'')
+  const {data,error,loading,retry}=useRead(url,{auto:true,paused:!!client})
   const clients=data?.clients||[]
   return <Drawer title="客户月度对账单" onClose={close} className="fr-drawer">
     {loading?<p>正在读取客户…</p>:error?<p>客户读取失败。<Button onClick={retry}>重试</Button></p>:

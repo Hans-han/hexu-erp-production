@@ -1,5 +1,6 @@
 """Every test builds its own temporary sales and ERP databases."""
 import datetime
+import json
 import unittest
 from unittest.mock import patch
 
@@ -37,6 +38,34 @@ class Batch(unittest.TestCase):
         data = dict(action='batch_price', rows=rows, note='', confirmed=True, version=self.f.read()['version'])
         with self.db:
             return desk.handle(self.db,fixture.FIN,'POST',dict(data,**opts))
+
+    def test_filtered_batch_preserves_exact_lines(self):
+        key = self.other['line_id']
+        def filtered(**params):
+            return self.f.read('batch', fixture.FIN, **params)
+        summary = filtered(summary='1')
+        self.assertEqual(set(summary['ids']), {key,self.base['line_id']})
+        self.assertNotIn('snapshot',summary)
+        for q in ('','NO2'):
+            page = filtered(q=q, ids=json.dumps([key]))['snapshot']
+            self.assertEqual(page['total'], 1)
+            self.assertEqual(page['rows'][0]['order_no'], 'NO2')
+        for ids in ([], [key,key], [self.base['line_id']]):
+            with self.assertRaises(ValueError):
+                filtered(q='NO2', ids=json.dumps(ids))
+        self.publish(self.base)
+        with self.assertRaisesRegex(ValueError, '原单范围已变化'):
+            filtered(ids=json.dumps([key]))
+
+    def test_batch_preserves_draft_on_only_its_own_item(self):
+        self.f.write('rule', client='下游', sku='GOOD01', sale=2600, supply=1600)
+        self.f.write('incoming_draft', supplier='演练上家', in_no='IN-001', incoming='测试缩写',
+                     signature=self.f.read()['live']['signature'])
+        self.submit([payload(r) for r in self.rows()])
+        self.assertEqual(self.f.read()['incoming_draft']['in_no'], 'IN-001')
+        self.assertFalse(self.f.read()['line'].get('incoming_invoice'))
+        other = desk.handle(self.db, fixture.FIN, 'GET', dict(view='line', line_id=self.other['line_id']))
+        self.assertFalse(other.get('incoming_draft'))
 
     def test_price_priority_preserved_totals_and_no_accounting_side_effect(self):
         self.f.write('rule', client='下游', sku='GOOD01', sale=2500, supply=1600)
@@ -78,7 +107,7 @@ class Batch(unittest.TestCase):
         self.db.execute('DELETE FROM sd_assignment')
         desk.init(self.db)
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM sd_assignment').fetchone()[0],1)
-        self.f.line(brand='修正品牌', client='修正客户')
+        self.f.line(brand='修正品牌', client='修正客户', note='新客户价格已核对')
         self.assertEqual(next(r['client'] for r in self.rows() if r['line_id']==same['line_id']),'修正客户')
         self.assertEqual(next(r['brand'] for r in self.rows() if r['line_id']==same['line_id']),'修正品牌')
 
@@ -228,6 +257,9 @@ class Attribution(unittest.TestCase):
         rows=self.f.rows()
         self.assertTrue(all(r['assignment']['evidence']=='下游排期表' for r in rows))
         self.assertEqual({r['client'] for r in rows},{'下游','异地客户'})
+        for row in rows:
+            line = desk.handle(self.db, fixture.FIN, 'GET', dict(view='line', line_id=row['line_id']))
+            self.assertEqual(line['assignment'], {k:row[k] for k in ('client','brand','platform','sku')})
         for row in rows:
             self.f.f.write('rule',client=row['client'],sku=row['sku'],supply=1600,sale=2600)
         body=[payload(r,client=r['client'],platform=r['platform']) for r in self.f.rows()]

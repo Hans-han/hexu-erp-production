@@ -1,4 +1,7 @@
 """Supplier invoices on sales lines. Saving evidence never creates a sales invoice."""
+import json
+
+import invoice_need
 import invoice_aliases
 import invoice_corrections
 import invoice_match
@@ -6,6 +9,105 @@ import invoice_match
 DETAIL_FIELDS = {'in_no', 'incoming', 'in_qty', 'in_amount', 'receipt_qty', 'receipt_ref',
                  'in_diff_confirmed', 'in_diff_reason'}
 FIELDS = DETAIL_FIELDS | {'line_id', 'supplier', 'reason', 'confirmed', 'correction_reason'}
+
+
+DRAFT_KEY = {'line_id', 'signature', 'invoice_token'}
+DRAFT_FIELDS = (DETAIL_FIELDS - {'in_diff_confirmed'}) | DRAFT_KEY | {'supplier', 'reason'}
+
+
+def init(db):
+    # A supplier's partial transcription must not count as a ledger row or an invoice.
+    db.execute("""CREATE TABLE IF NOT EXISTS sd_incoming_drafts (
+        line_id TEXT NOT NULL, identity TEXT NOT NULL, payload TEXT NOT NULL,
+        PRIMARY KEY(line_id,identity))""")
+
+
+def _draft_key(row):
+    return row['line_id'], invoice_need._identity(row)
+
+
+def draft_status(db, keys):
+    marks = ','.join('?' for _ in keys)
+    return {tuple(r) for r in db.execute(
+        f'SELECT line_id,identity FROM sd_incoming_drafts WHERE line_id IN ({marks})', keys)}
+
+
+def read_draft(db, live, line):
+    if not live or (line and (line.get('incoming_invoice') or line.get('invoice'))):
+        return {}
+    row = live['row']
+    if line and not invoice_need.matches_unpriced(line, row):
+        return {}
+    saved = db.execute('SELECT payload FROM sd_incoming_drafts WHERE line_id=? AND identity=?',
+                       _draft_key(row)).fetchone()
+    if line and not saved:
+        return {}
+    cutoff = db.execute('SELECT closed_through FROM fin_control WHERE id=1').fetchone()
+    lock = invoice_need._source_lock(live, cutoff, '进项草稿')
+    return dict(draft_lock=lock, incoming_draft=json.loads(saved[0]) if saved else None)
+
+
+def remove_draft(db, row):
+    return db.execute('DELETE FROM sd_incoming_drafts WHERE line_id=? AND identity=?', _draft_key(row))
+
+
+def _transcribe(data):
+    from sales_desk import _invoice_number, _num, _text
+    entry = dict(supplier=_text(data, 'supplier', '供方名称'),
+                 in_no=_invoice_number(data, 'in_no', '进票号码'),
+                 incoming=_text(data, 'incoming', '进项票面品名'),
+                 reason=_text(data, 'reason', '品名核对依据', False, 200),
+                 in_diff_reason=_text(data, 'in_diff_reason', '数量差异说明', False, 200))
+    if 'in_qty' in data:
+        entry['in_qty'] = _num(data, 'in_qty', '票面数量', 1, 999999999)
+    if 'in_amount' in data:
+        entry['in_amount'] = _num(data, 'in_amount', '票面金额')
+    if 'receipt_qty' in data or 'receipt_ref' in data:
+        entry.update(receipt_qty=_num(data, 'receipt_qty', '实际收货数量', 0, 999999999),
+                     receipt_ref=_text(data, 'receipt_ref', '收货凭证'))
+    return entry
+
+
+def write_draft(db, who, data, today):
+    import sales_desk as desk
+    key = desk._id(data)
+    live = desk._source(key)
+    cutoff = db.execute('SELECT closed_through FROM fin_control WHERE id=1').fetchone()
+    lock = invoice_need._source_lock(live, cutoff, '进项草稿')
+    if lock:
+        raise ValueError(lock)
+    if data.get('signature') != live['signature']:
+        raise ValueError('原单已变化，请刷新后重新核对')
+    row = live['row']
+    invoice_need.check_token(data, row)
+    line = desk._load(db, key)
+    clear = data['action'] == 'incoming_draft_clear'
+    if line and (not clear or not invoice_need.matches_unpriced(line, row)
+                 or not desk.snapshot.source_matches(line['source'], row)
+                 or line.get('invoice') or line.get('incoming_invoice')):
+        raise ValueError('商品行已变化，请刷新后核对正式进项')
+    entry = None if clear else dict(_transcribe(data), actor=who['name'], day=today)
+    db.execute('SAVEPOINT incoming_draft')
+    try:
+        journal = dict(line_id=key, day=today, version=data['version'])
+        change = db.execute("""INSERT INTO sd_changes(actor,action,payload)
+            SELECT ?,?,? WHERE ?=(SELECT COALESCE(MAX(id),0) FROM sd_changes)""",
+            (who['name'], data['action'], desk._json(journal), data['version']))
+        if change.rowcount != 1:
+            raise ValueError('版本已变化，请刷新后重新核对')
+        if clear:
+            if remove_draft(db, row).rowcount != 1:
+                raise ValueError('没有可清除的进项草稿')
+        else:
+            db.execute("""INSERT INTO sd_incoming_drafts(line_id,identity,payload) VALUES(?,?,?)
+                ON CONFLICT(line_id,identity) DO UPDATE SET payload=excluded.payload""",
+                (*_draft_key(row), desk._json(entry)))
+    except Exception:
+        db.execute('ROLLBACK TO incoming_draft')
+        raise
+    finally:
+        db.execute('RELEASE incoming_draft')
+    return dict(ok=True, version=change.lastrowid)
 
 
 def detail(data, line, totals, face=None):
@@ -55,7 +157,7 @@ def _check_product(line, incoming, supplier):
         raise ValueError('供应商或进项品名与四方映射不符，请先核对映射')
     # Require matching physical units where present. Without a stock feed, the
     # sale's own product name and the reviewed reference remain available.
-    original = line['source']['goods_name']
+    original = line['source']['goods_name'] + ' ' + line['source'].get('spec','')
     def measures(text):
         return {(n,u) for n,u in invoice_match._numbers(text) if u}
     listed = measures(original)
@@ -70,6 +172,8 @@ def _check_product(line, incoming, supplier):
                 raise ValueError('库存资料不可用，请重新核对四方映射') from None
             return
         if mapped:
+            if invoice_aliases._name_conflict(mapped['product'], incoming, mapped['ledger'], mapped['outgoing']):
+                raise ValueError('四方映射中的规格或包装倍数不符，请重新核对')
             if mapped['product'] not in products:
                 raise ValueError('库存规格已变化，请重新确认四方映射')
             candidates = [mapped['product']]
@@ -120,3 +224,4 @@ def save(db, line, data, actor, today):
     entry.update(actor=actor, day=today, confirmed=True, correction_reason=correction)
     invoice_totals.ensure_unsealed(db, entry['in_no'], None, line=dict(line, incoming_invoice=entry))
     line['incoming_invoice'] = entry
+    remove_draft(db, line['source'])

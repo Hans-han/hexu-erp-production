@@ -104,9 +104,15 @@ class DailyDelivery(unittest.TestCase):
         table = next(c for c in body['body']['elements'] if c['tag'] == 'table')
         amounts = {r['v0']:r['v1'] for r in table['rows']}
         self.assertEqual(amounts['全域合计'], '¥0.00')
-        self.assertEqual(amounts['较前日增减'], '-¥100,000.00')
-        self.assertEqual(amounts['竞价消耗'], '¥110,000.00')
+        self.assertNotIn('较前日增减', amounts)
+        self.assertNotIn('前日全域', amounts)
+        self.assertEqual(table['columns'][0]['display_name'],'指标')
+        self.assertNotIn('竞价消耗', amounts)
+        self.assertEqual(amounts['标准推广'], '未知')
         self.assertEqual(amounts['全域赠款'], '未知')
+        self.assertEqual(amounts['全域非赠款'], '未知')
+        self.assertEqual(amounts['标准赠款'], '未知')
+        self.assertEqual(amounts['标准非赠款'], '未知')
         for private in (employees.PERSON, '某企业', reports.AID, '某账户'):
             self.assertNotIn(private, raw)
         state = self.client.call(PATH)['daily_status']

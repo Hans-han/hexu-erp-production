@@ -133,11 +133,13 @@ def _detail(line, entries, verified):
     issues=[]
     if line['hold']: issues.append('原单待复核')
     if line['pending'] or line.get('has_adjustment'): issues.append('售后或跨期调整待核对')
-    if not issued: issues.append('未回录销项票')
-    elif inv.get('review') or amount!=net: issues.append('票单差异')
-    elif any((side,str(num).upper()) not in verified for side,num in
-             (('in',inv.get('in_no')),('out',issued.get('out_no')))):
-        issues.append('整票待复核')
+    exempt = line.get('invoice_need') == 'none' and not inv
+    if not exempt:
+        if not issued: issues.append('未回录销项票')
+        elif inv.get('review') or amount!=net: issues.append('票单差异')
+        elif any((side,str(num).upper()) not in verified for side,num in
+                 (('in',inv.get('in_no')),('out',issued.get('out_no')))):
+            issues.append('整票待复核')
     if not ar: issues.append('应收未核定')
     elif not cash or cash.get('issue'): issues.append('应收待复核')
     if not entries:
@@ -151,7 +153,7 @@ def _detail(line, entries, verified):
             issues.append('账银差异')
         if ar and paid>ar['principal']: issues.append('超过核定应收')
     return dict(order=src['order_no'],sku=src['sku'],client=line['client'],line_id=src['line_id'],
-                invoice=issued.get('out_no'),bill=ar.get('bill'),sale=net,issued=amount,bank=paid,
+                exempt=exempt,invoice=issued.get('out_no'),bill=ar.get('bill'),sale=net,issued=amount,bank=paid,
                 received=cash.get('received'),principal=ar.get('principal'),refund=outgoing if entries else None,
                 delta=None if paid is None or net is None else paid-net,
                 invoice_delta=None if amount is None or net is None else amount-net,

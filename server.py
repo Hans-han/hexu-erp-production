@@ -33,6 +33,7 @@ import finance_control
 import credit
 import staff_scope
 import staff_modules
+import sales_scope
 import ai_usage
 import rebate_source
 import statements
@@ -66,6 +67,9 @@ MAX_BODY = 8 * 1024 * 1024
 TRUSTED_TYPES = {".html": "text/html", ".css": "text/css", ".js": "text/javascript",
                  ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon",
                  ".woff2": "font/woff2", ".jpg": "image/jpeg", ".webp": "image/webp"}
+JOB_SCHEMA = """CREATE TABLE IF NOT EXISTS erp_job_roles(
+  user_id INTEGER PRIMARY KEY REFERENCES erp_users(id),
+  job TEXT NOT NULL CHECK(job IN ('operations','finance','sales')))"""
 AUTH_SCHEMA = """
 CREATE TABLE IF NOT EXISTS erp_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS erp_users(
@@ -75,8 +79,7 @@ CREATE TABLE IF NOT EXISTS erp_user_profiles(
   user_id INTEGER PRIMARY KEY REFERENCES erp_users(id),
   display_name TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS erp_disabled_users(user_id INTEGER PRIMARY KEY REFERENCES erp_users(id));
-CREATE TABLE IF NOT EXISTS erp_job_roles(
-  user_id INTEGER PRIMARY KEY REFERENCES erp_users(id), job TEXT NOT NULL CHECK(job IN ('operations','finance')));
+""" + JOB_SCHEMA + """;
 CREATE TABLE IF NOT EXISTS erp_sessions(
   token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES erp_users(id),
   csrf TEXT NOT NULL, expires INTEGER NOT NULL);
@@ -91,6 +94,18 @@ AUDIT_SCHEMA = """CREATE TABLE IF NOT EXISTS erp_audit(
   id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES erp_users(id), host_uid INTEGER,
   action TEXT NOT NULL, created_at TEXT NOT NULL,
   CHECK ((host_uid IS NULL) != (user_id IS NULL)))"""
+
+
+def initialize_job_roles(db):
+    """Expand the previous two-job CHECK atomically, preserving every assignment."""
+    current = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='erp_job_roles'").fetchone()
+    if current and "'sales'" not in current[0]:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("ALTER TABLE erp_job_roles RENAME TO erp_job_roles_before_sales")
+            db.execute(JOB_SCHEMA)
+            db.execute("INSERT INTO erp_job_roles(user_id,job) SELECT user_id,job FROM erp_job_roles_before_sales")
+            db.execute("DROP TABLE erp_job_roles_before_sales")
 
 
 def initialize_audit(db):
@@ -174,6 +189,7 @@ def initialize():
             username = "demo" if demo_mode() else os.getenv("ERP_ADMIN_USER", "admin").strip()
             password = secrets.token_urlsafe(32) if demo_mode() else os.getenv("ERP_ADMIN_PASSWORD", "")
             check_user(username, password)
+        initialize_job_roles(db)
         initialize_audit(db)
         for module in MODULES.values():
             module.init(db)
@@ -267,7 +283,8 @@ def reserved_staff(name):
 
 def unified_staff(row):
     """Opt-in at deployment. Never use data from the browser to decide membership."""
-    if os.getenv('ERP_UNIFIED_ADMIN') != '1' or not internal_workspace(row):
+    if (os.getenv('ERP_UNIFIED_ADMIN') != '1' or os.getenv('ERP_LOCAL_CONTEXT')=='acceptance'
+            or not internal_workspace(row) or row['role']=='sales'):
         return False
     if 'enabled' in row.keys() and not row['enabled']:
         return False
@@ -298,6 +315,7 @@ def staff_list(db):
             member['unified_admin'] = True
     if compact_site():
         staff_modules.attach(db, members)
+        sales_scope.attach(db, members)
     # Track password resets for stale-tab protection without ever reading the hash.
     resets = dict(db.execute("""SELECT action,MAX(id) FROM erp_audit
                                 WHERE action LIKE '重置密码 %' GROUP BY action"""))
@@ -312,6 +330,8 @@ def check_staff_target(db, data, ad_scope=False):
         raise ValueError("请核实登录名")
     if reserved_staff(name.strip()):
         raise ResponseError(403, "共享和系统账号由主机维护，请使用个人账号")
+    if data.get('role') == 'sales' and (not compact_site() or data.get('kind') == 'ad_scoped'):
+        raise ValueError('销售岗位仅适用于内部销售工作台')
     if ad_scope and compact_site() and "staff_version" in data:
         current = next((r for r in staff_list(db) if r["name"] == name.strip()), None)
         if not current or data["staff_version"] != current["version"]:
@@ -324,7 +344,7 @@ def check_staff_target(db, data, ad_scope=False):
 
 def internal_workspace(row):
     return (bool(row) and compact_site() and not row["ad_scoped"] and not source_access.reserved(row)
-            and row["role"] in ("viewer","admin","operations","editor","finance"))
+            and row["role"] in ("viewer","admin","operations","editor","finance","sales"))
 
 
 def stock_plan_allowed(row):
@@ -350,8 +370,10 @@ def session_info(row, db=None):
         # account name, session cookie or CSRF token in the browser.
         prefs.update(stock_threshold=default_threshold(),
                      preference_scope=fingerprint('stock-filter:' + row['csrf'])[:32])
-        if os.getenv('ERP_LOCAL_CONTEXT') in ('sample', 'reports'):
+        if os.getenv('ERP_LOCAL_CONTEXT') in ('sample', 'reports', 'acceptance'):
             prefs['local_context'] = os.environ['ERP_LOCAL_CONTEXT']
+            if prefs['local_context']=='acceptance' and os.getenv('ERP_LOCAL_CALENDAR')=='1':
+                prefs['order_calendar']=True
         prefs.update(can_read_products=products.compact_allowed(row,'/api/products/list','GET'),
                      can_write_products=products.compact_allowed(row,'/api/products/list','POST'))
         if row['role']=='admin':
@@ -396,7 +418,7 @@ def session_cookie(value, age):
             + ("; Secure" if secure else ""))
 
 
-def parse_json(environ):
+def parse_json(environ, *, max_size=None):
     if environ.get("CONTENT_TYPE", "").split(";")[0].strip().lower() != "application/json":
         raise ResponseError(415, "请使用 JSON 格式提交")
     try:
@@ -404,6 +426,8 @@ def parse_json(environ):
     except ValueError:
         raise ResponseError(400, "请求长度无效")
     limit = 24 * 1024 * 1024 if environ.get("PATH_INFO") == "/api/products/assets" else MAX_BODY
+    if max_size is not None:
+        limit = max_size
     if not 0 < size <= limit:
         raise ResponseError(413 if size > limit else 400, f"请求为空或超过 {limit // (1024 * 1024)} MiB 限额")
     def no_nan(_):
@@ -451,6 +475,7 @@ def static_asset(filename, mtime_ns, size, compressed=False):
 
 
 UI_PREVIEW = "/api/ui-preview/"
+UI_PREVIEW_WEB = BASE / "ui-preview" / "web"
 
 
 def ui_preview(environ, who, path):
@@ -478,11 +503,11 @@ def ui_preview(environ, who, path):
             body = gzip.compress(body, compresslevel=4, mtime=0)
             headers.append(('Content-Encoding','gzip'))
         return 200, body, 'application/json', headers
-    if not internal_workspace(who):
+    if not internal_workspace(who) and not environ.get("hexu.agent_pilot_ui"):
         raise ResponseError(403, "当前账号无权使用内部工作台")
     if key and not re.fullmatch(r"assets/index-[A-Za-z0-9_-]+\.(?:js|css)", key):
         raise ResponseError(404, "精简版文件不存在")
-    root = (BASE / "ui-preview" / "web").resolve()
+    root = UI_PREVIEW_WEB.resolve()
     file = (root / (key or "index.html")).resolve()
     if root not in file.parents or not file.is_file():
         raise ResponseError(404, "精简版文件不存在")
@@ -506,7 +531,7 @@ def local_demo_allowed(environ):
 
 
 def login(db, environ, data):
-    local_demo = data == {"demo": True} and local_demo_allowed(environ)
+    local_demo = data == {"demo": True} and not environ.get("hexu.agent_pilot_ui") and local_demo_allowed(environ)
     if local_demo:
         name, password = "demo", ""
     else:
@@ -564,12 +589,66 @@ def assert_same_staff(db, environ, who):
         raise ResponseError(403, '会话或权限已变化，请重新登录')
 
 
+def local_archive_access(environ, who, db):
+    # This capability can only be injected by the loopback launcher, never by an HTTP header.
+    context = os.getenv('ERP_LOCAL_CONTEXT')
+    if context=='acceptance' and internal_workspace(who) and who['role']=='sales':
+        return bool(environ.get('hexu.local_archive') and 'materials' in (staff_modules.selection(db,who) or []))
+    return (environ.get('hexu.local_archive') and internal_workspace(who)
+            and who['role'] == 'admin'
+            and ((context in ('sample', 'reports') and who['name'] == 'localfinance')
+                 or (context == 'acceptance' and who['name'] == 'localadmin')))
+
+
+def local_archive_request(environ, method):
+    if not environ.get('hexu.local_archive'):
+        raise ResponseError(404, '本机资料空间未启用')
+    if method != 'POST':
+        raise ResponseError(405, '请通过资料空间操作')
+    verify_origin(environ)
+    with contextlib.closing(connect()) as db:
+        who = session(db, environ)
+        if not who:
+            raise ResponseError(401, '请先登录')
+        if not local_archive_access(environ, who, db) or not hmac.compare_digest(
+                environ.get('HTTP_X_CSRF_TOKEN','').encode(), who['csrf'].encode()):
+            raise ResponseError(403, '当前本机账号无权访问资料空间')
+        payload = parse_json(environ, max_size=17 * 1024 * 1024)
+        assert_same_staff(db, environ, who)
+        from local_archive import handle
+        root, _ = environ['hexu.local_archive']
+        if payload.get('action') == 'generate':
+            if who['role']!='admin':raise ResponseError(403,'仅管理员可生成系统报表')
+            from qa.local_archive_exports import generate
+            value = generate(db,root,dict(who),payload)
+        else:
+            value = handle(root, ('sales:'+str(who['id'])) if who['role']=='sales' else who['name'], payload)
+    return 200, json_bytes(value), 'application/json', []
+
+
 def route(environ):
     path, method = environ.get("PATH_INFO", "/"), environ.get("REQUEST_METHOD", "GET").upper()
     if method not in ("GET", "HEAD", "POST"):
         raise ResponseError(405, "请求方法不支持")
+    if environ.get("hexu.agent_pilot_ui") and path.startswith(UI_PREVIEW) and method=="GET":
+        with contextlib.closing(connect()) as db:
+            return ui_preview(environ,session(db,environ),path)
+    if path=="/api/agent/key":
+        import agent_pilot_key
+        return agent_pilot_key.request(environ,method)
+    if path=="/api/agent/file":
+        import agent_pilot_files
+        return agent_pilot_files.request(environ,method)
+    if path == "/api/agent/chat" and environ.get("hexu.real_agent"):
+        from qa import jky_assistant
+        return jky_assistant.request(environ,method)
+    if path == "/api/agent/chat":
+        import agent_pilot
+        return agent_pilot.request(environ, method)
     if path in ("/.well-known/oauth-protected-resource/mcp","/.well-known/oauth-protected-resource"):
         return workbench_mcp.metadata(environ)
+    if path == '/api/local-archive':
+        return local_archive_request(environ, method)
     if path in employee_feishu.PATHS:
         return employee_feishu.endpoint(environ)
     if path in feishu_sso.PATHS:
@@ -692,7 +771,7 @@ def route(environ):
                 new_hash=hash_password(data["password"])
             preview=path in ("/api/ads/profit-preview","/api/ad-check") or (path=="/api/jobs/import" and data.get("preview") is True)
             prepare_first = ((path == business_desks.SALES and data.get('action') in ('wechat_parse','wechat_ocr','names_ai'))
-                             or (path == employee_feishu.API and data.get('action') == 'configure')
+                             or (path == employee_feishu.API and data.get('action') in employee_feishu.SETUP_ACTIONS)
                              or path in ("/api/assistant","/api/jobs/generate","/api/products/assets","/api/products/web-preview")
                              or bool(re.fullmatch(r"/api/jobs/reports/\d+/retry",path)))
             if path != "/api/login":
@@ -700,6 +779,18 @@ def route(environ):
         else:
             db.execute("BEGIN")
         who = None if path == "/api/login" else session(db, environ)
+        # Sales is a fixed role ceiling, independent of custom module selections.
+        # Never fall through to legacy dashboards, exports, finance or AI APIs.
+        if who and who["role"] == "sales":
+            allowed = (path in ("/api/session", "/api/logout")
+                       or (internal_workspace(who) and (
+                           path in (business_desks.SALES,business_desks.COLLECTION)
+                           or (method == "GET" and (
+                               path == UI_PREVIEW or path.startswith(UI_PREVIEW + "assets/")
+                               or (path == "/api/trade/orders" and query.get("source") == "jackyun"
+                                   and set(query) <= {"source","q","offset","until","client","audit"}))))))
+            if not allowed:
+                raise ResponseError(403, "销售岗位仅可访问本人销售与应收工作台")
         machine = ai_reader(who)
         if source_access.reserved(who):
             if not machine and path not in ("/api/session", "/api/logout"):
@@ -709,6 +800,10 @@ def route(environ):
                     or not source_access.permits(method, path, query)):
                 raise ResponseError(403, "此账号仅允许指定的数据查询")
         selected = staff_modules.selection(db, who) if compact_site() else None
+        if who and who['role']=='sales' and path==business_desks.SALES:
+            feature = query.get('view') if method=='GET' else data.get('action')
+            if feature in ('performance','orders_excel','after') and feature not in (selected or []):
+                raise ResponseError(403, '请联系主管开通该销售功能')
         if (selected is not None and path not in ("/api/session", UI_PREVIEW)
                 and not path.startswith(UI_PREVIEW + "assets/")
                 and not staff_modules.permits(selected, path, query, data if method == "POST" else {})):
@@ -718,7 +813,17 @@ def route(environ):
         headers = []
         if path == "/api/session" and method == "GET":
             value = session_info(who, db)
+            if local_archive_access(environ, who, db):
+                value['local_archive'] = environ['hexu.local_archive'][1]
+            if environ.get("hexu.real_agent"):
+                from qa import jky_assistant
+                value["real_agent"]=jky_assistant.allowed(db,who)
             value["local_demo"] = local_demo_allowed(environ)
+            if value["local_demo"] and who and os.getenv("ERP_AGENT_PILOT")=="1":
+                import agent_pilot
+                if db.execute("SELECT 1 FROM erp_settings WHERE key=? AND value='1'",(agent_pilot.MARKER,)).fetchone():
+                    value["agent_pilot"] = bool(agent_pilot.scope(db, who))
+                    value["agent_pilot_live"] = os.getenv("ERP_AGENT_PILOT_LIVE")=="1"
             value["feishu_sso"] = not demo_mode() and feishu_sso.enabled()
         elif path == "/api/login" and method == "POST":
             value, headers = login(db, environ, data)
@@ -824,7 +929,11 @@ def route(environ):
                 if compact_site() and not environ.get("HTTP_X_CSRF_TOKEN"):
                     raise ResponseError(403,"请刷新并核实当前员工账号")
                 headers.append(("Cache-Control","private, no-store"))
-                value=staff_scope.mine(db,who["id"],query.get("day"))
+                if os.getenv('ERP_LOCAL_CONTEXT')=='acceptance':
+                    from qa import local_scoped_ads
+                    value=local_scoped_ads.read(db,who['id'],query.get('day'))
+                else:
+                    value=staff_scope.mine(db,who["id"],query.get("day"))
             elif path in (employee_feishu.API,employee_delivery.SEND):
                 if environ.get('QUERY_STRING') and (path == employee_feishu.API or method != 'GET'):
                     raise ValueError('该操作不接受网址参数')
@@ -1101,7 +1210,10 @@ def route(environ):
                     if kind=="customer":
                         if requested_role not in (None,"","viewer"):
                             raise ValueError("外部客户账号不可授予内部岗位")
-                    elif requested_role not in (None,"","viewer","operations","finance","editor"):
+                    elif kind=="ad_scoped":
+                        if requested_role not in (None,"","viewer"):
+                            raise ValueError("新建限定广告账号只允许只读岗位；已有员工请通过广告范围限权")
+                    elif requested_role not in (None,"","viewer","operations","finance","editor","sales"):
                         raise ValueError("新增账号岗位无效，且不可通过网页授予管理员")
                     db.execute("INSERT INTO erp_users(name,password_hash,role) VALUES(?,?,'viewer')",
                         (username,new_hash))
@@ -1160,7 +1272,10 @@ def route(environ):
             elif path == staff_modules.API:
                 if not compact_site() or who["role"] != "admin" or method != "POST":
                     raise ResponseError(403, "仅正式工作台管理员可配置员工模块")
-                value = staff_modules.save(db, data, who, staff_list(db))
+                if 'sales_scope' in data:
+                    value = sales_scope.save(db,data,who,staff_list(db))
+                else:
+                    value = staff_modules.save(db, data, who, staff_list(db))
                 headers.append(("Cache-Control","private, no-store"))
             elif path=="/api/staff":
                 if who["role"]!="admin":
@@ -1183,7 +1298,7 @@ def route(environ):
                 if any(len(v)!=1 for v in raw.values()):
                     raise ValueError("吉客云筛选条件重复")
                 finance_view = query.get("view") in ("finance","settlement")
-                permitted = machine or who["role"] == "admin" or agent or (finance_view and who["role"] == "finance")
+                permitted = machine or who["role"] in ("admin","sales") or agent or (finance_view and who["role"] == "finance")
                 if demo_mode() or not permitted:
                     raise ResponseError(403, "当前账号不可读取此吉客云数据")
                 if query["source"] != "jackyun":
@@ -1218,10 +1333,28 @@ def route(environ):
                     import sales_evidence
                     value = sales_evidence.read(os.getenv("ERP_JKY_ORDERS_FILE"), query)
                 else:
-                    if set(query)-{"source","q","offset","until"}:
-                        raise ValueError("吉客云销售单只支持关键词、截止日和分页")
+                    if set(query)-{"source","q","offset","until","client","audit"}:
+                        raise ValueError("吉客云销售单只支持客户、关键词、截止日、审核状态和分页")
+                    if 'client' in raw and ('client' not in query or not query['client'].strip()):
+                        raise ValueError("销售单客户筛选条件为空")
                     import order_snapshot
-                    value = order_snapshot.page(os.getenv("ERP_JKY_ORDERS_FILE"), q=query.get("q",""), offset=query.get("offset",0), until=query.get("until"))
+                    value = order_snapshot.page(os.getenv("ERP_JKY_ORDERS_FILE"), q=query.get("q",""),
+                                                offset=query.get("offset",0), until=query.get("until"),
+                                                client=query.get("client",""), ledger=None if machine else db,
+                                                scope=sales_scope.for_user(db,who,orders=True),
+                                                audit=query.get("audit") if not machine else None)
+                    if not machine and os.getenv("ERP_LOCAL_CONTEXT")=="acceptance":
+                        import jky_goods_brand
+                        jky_goods_brand.decorate(value["rows"])
+                        import source_calibration
+                        source_calibration.list_costs(db,who,value["rows"])
+                    headers.append(("Cache-Control","private, no-store"))
+                    if machine:
+                        # Do not expand pre-existing machine grants to staff or customer names.
+                        value.pop("client", None)
+                        value.pop("clients", None)
+                        value["rows"] = [{key: row[key] for key in order_snapshot.BASE_COLUMNS}
+                                         for row in value["rows"]]
             elif method=="GET" and path=="/api/trade/stock" and query.get("include_jackyun")=="1" and not query.get("sku"):
                 if machine:
                     value = {}
@@ -1352,7 +1485,7 @@ def maintain_user(db, name, password, requested_role=None):
     check_user(name, password)
     if demo_mode() and name == "demo":
         raise ValueError("请保留演示登录，另建测试账号")
-    if requested_role not in (None, "admin", "editor", "viewer", "operations", "finance"):
+    if requested_role not in (None, "admin", "editor", "viewer", "operations", "finance", "sales"):
         raise ValueError("岗位无效")
     new_hash = hash_password(password)
     with db:
@@ -1367,14 +1500,19 @@ def maintain_user(db, name, password, requested_role=None):
         role = requested_role or (existing["role"] if existing else "viewer")
         if existing and existing["disabled"] and role == "admin":
             raise ValueError("停用账号须先启用才可授予管理员岗位")
-        stored_role = "editor" if role in ("operations","finance") else role
+        if role == "sales" and (not compact_site() or reserved_staff(name)
+                                or (existing and (staff_scope.active(db, existing["id"])
+                                    or db.execute("SELECT 1 FROM portal_users WHERE user_id=?", (existing["id"],)).fetchone()))):
+            raise ValueError("销售岗位仅适用于内部销售工作台个人账号")
+        stored_role = "editor" if role in ("operations","finance","sales") else role
         db.execute("""INSERT INTO erp_users(name,password_hash,role) VALUES(?,?,?)
             ON CONFLICT(name) DO UPDATE SET password_hash=excluded.password_hash,role=excluded.role""",
             (name,new_hash,stored_role))
         uid = existing["id"] if existing else db.execute("SELECT id FROM erp_users WHERE name=?", (name,)).fetchone()[0]
         if requested_role:
+            sales_scope.change_job(db,uid,role,name)
             db.execute("DELETE FROM erp_job_roles WHERE user_id=?", (uid,))
-            if role in ("operations","finance"):
+            if role in ("operations","finance","sales"):
                 db.execute("INSERT INTO erp_job_roles VALUES(?,?)", (uid,role))
         if not db.execute("""SELECT 1 FROM erp_users u WHERE u.role='admin'
             AND NOT EXISTS (SELECT 1 FROM erp_disabled_users d WHERE d.user_id=u.id) LIMIT 1""").fetchone():
@@ -1399,7 +1537,7 @@ def main():
     parser.add_argument("--init", action="store_true", help="初始化后退出")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--user", metavar="NAME", help="新增用户或重设密码（交互输入）")
-    parser.add_argument("--role", choices=["admin","editor","viewer","operations","finance"], default=None)
+    parser.add_argument("--role", choices=["admin","editor","viewer","operations","finance","sales"], default=None)
     args = parser.parse_args()
     if args.demo:
         os.environ["ERP_DEMO"] = "1"

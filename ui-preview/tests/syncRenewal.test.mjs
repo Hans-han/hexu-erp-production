@@ -34,5 +34,10 @@ test('预检页展示未接入、截止异常和续采进度，初始禁止空�
  const mod={exports:{}}
  new Function('module','exports','require',result.outputFiles[0].text)(mod,mod.exports,createRequire(import.meta.url))
  const html=renderToStaticMarkup(React.createElement(mod.exports.default,{plan}))
+ const mixed={...plan,channels:plan.channels.map(c=>c.channel==='supplier'?{...c,categories:[{name:'客户余额',state:'失败'},{name:'应付单',state:'可查'}]}:c)}
+ const health=renderToStaticMarkup(React.createElement(mod.exports.default,{plan:mixed}))
+ assert.match(health,/客户余额未更新。缺失余额不能按零处理/)
+ assert.match(health,/应付单 · 可查/)
+ assert.doesNotMatch(health,/应付单未更新/)
  for(const label of ['吉客云续采预检','截止时间未配置','已到期','2026-12-21 12:30:00','下载续采预检清单','disabled'])assert.ok(html.includes(label))
 })

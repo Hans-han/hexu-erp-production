@@ -1,5 +1,5 @@
-import {canUseFinance} from './moduleAccess.js'
-import {hasModule} from './moduleAccess.js'
+import AgentPilot from './AgentPilot.jsx'
+import {canUseFinance,hasModule,sharedAdmin} from './moduleAccess.js'
 import React,{useEffect,useRef,useState} from 'react'
 import {IconSend,IconSparkles} from '@tabler/icons-react'
 import {Button,Drawer,Tabs,Tag} from './ui.jsx'
@@ -14,7 +14,7 @@ import AssistantCollection,{canReadCollection,collectionQuestion} from './Assist
 import NameReview from './NameReview.jsx'
 
 const endpoint='/api/assistant'
-const tabs=[['helper','对话查数'],['wechat','微信收单'],['quick','快速查询'],['feishu','我的飞书'],['model','AI 设置']]
+const tabs=[['helper','对话查数'],['agent-pilot','Agent 对话'],['wechat','微信收单'],['quick','快速查询'],['feishu','我的飞书'],['model','AI 设置']]
 const secretHint='请在「AI 设置」里输入 API Key，不要放在问题或查询条件中。'
 const hasSecret=(text,key)=>!!text&&((key&&text.includes(key))||/\b(?:sk-[\w-]{12,}|AIza[\w-]{16,})/.test(text))
 
@@ -104,7 +104,7 @@ function ResultActions({result,agent,secret,model,link,switchTab,analysisPending
       <Button kind="soft" disabled={analysisPending} onClick={()=>{fail('');model?setIntent('analysis'):switchTab('model')}}>
         <IconSparkles size={16}/>分析本页</Button>
       {link.allowed&&<Button disabled={!sendable||analysisPending} onClick={()=>{fail('');canSend?setIntent('send'):switchTab('feishu')}}>
-        <IconSend size={15}/>发到我的飞书</Button>}
+        <IconSend size={15}/>{link.shared?'飞书私聊需个人账号':'发到我的飞书'}</Button>}
     </div>
     <SendResult state={state} check={check}/>
     {intent==='send'&&canSend&&<div className="ea-block stack">
@@ -161,7 +161,7 @@ function Report({initial,agent,secret,...actions}){
   </div>
 }
 
-function Conversation({options,day,last,session,secret,model,link,switchTab,intake}){
+function Conversation({options,day,last,session,secret,model,link,switchTab,intake,mappingGuard}){
   const [question,type]=useState(''),[history,setHistory]=useState([])
   const [busy,wait]=useState(false),[error,fail]=useState('')
   const input=useRef(null),request=useRef(null)
@@ -174,7 +174,7 @@ function Conversation({options,day,last,session,secret,model,link,switchTab,inta
   const canPool=canReadCollection(session),canSplit=canReadCollection(session,true)
   const hint=!link.allowed?'':!link.info||link.error?'可在「我的飞书」查看绑定状态。':
     !link.info.eligible?'绑定个人飞书需要独立的员工账号。':
-    !link.info.enabled?'企业飞书应用尚未接入。':
+    !link.info.enabled?'飞书应用尚未接入。':
     !link.info.bound?'在「我的飞书」扫码绑定后，可发送表格给自己。':
     !link.info.can_send?'个人推送尚未启用。':'可以发送查询结果到个人飞书。'
   const [domain,pick]=useState(canAds&&last?'ads':canTrade?'distribution':'ads')
@@ -229,7 +229,7 @@ function Conversation({options,day,last,session,secret,model,link,switchTab,inta
       <Button type="submit" kind="primary" disabled={busy||!question.trim()}>{busy?'查询中…':'查数'}</Button>
     </form>
     {canIntake(session)&&<div className="row"><Button kind="soft" onClick={()=>{if(hasSecret(question,secret.current))return fail(secretHint);intake({text:question})}}>微信截图 / 报单整理</Button><small>可直接粘贴截图</small></div>}
-    {canUseFinance(session)&&session.desk_writes?.includes('/api/sales-desk')&&<NameReview credential={model?.id==='deepseek'?secret:null}/>}
+    {canUseFinance(session)&&session.desk_writes?.includes('/api/sales-desk')&&<NameReview guard={mappingGuard} credential={model?.id==='deepseek'?secret:null}/>}
     <div className="row ea-examples">
       {canPool&&<Button kind="soft" disabled={busy} onClick={()=>submit('应收池')}>查应收池</Button>}
       {canSplit&&<Button kind="soft" disabled={busy} onClick={()=>submit('分账明细')}>查分账明细</Button>}
@@ -257,30 +257,46 @@ function Conversation({options,day,last,session,secret,model,link,switchTab,inta
   </div>
 }
 
-export function EmployeeAssistant({initial,session,day,last,close,children}){
-  const [tab,select]=useState(initial)
+export function EmployeeAssistant({initial,session,day,last,close,children,onSection}){
+  const [tab,setTab]=useState(session.realAgent&&initial==='helper'?'agent-pilot':initial)
+  // A direct Feishu visit has its own page. A visit from a query keeps
+  // that conversation mounted so the user can return to the same result.
+  const standalone=useRef(initial==='feishu'&&!!onSection).current
+  const bindingGuard=useRef(null)
+  const select=value=>{
+    if(value===tab||bindingGuard.current?.()===false)return
+    setTab(value);onSection?.(value)
+  }
+  const mappingGuard=useRef(null)
   const assistant=hasModule(session,'assistant'),feishu=hasModule(session,'feishu')
-  const options=useRead(assistant?endpoint:'')
-  const link=useFeishu(tab==='feishu',feishu)
+  const options=useRead(assistant&&!standalone&&!session.agent_pilot?endpoint:'')
+  const shared=sharedAdmin(session)
+  const offline=session.localContext==='acceptance'
+  const link={...useFeishu(!offline&&tab==='feishu',feishu&&!offline),shared}
   const [material,attach]=useState(null)
   const intake=raw=>{attach(raw);select('wechat')}
-  const visible=tabs.filter(([id])=>id==='wechat'?assistant&&canIntake(session):id==='feishu'?feishu:assistant&&(id!=='quick'||!!children))
+  const visible=tabs.filter(([id])=>session.agent_pilot?id==='agent-pilot':id==='agent-pilot'?!!session.realAgent:id==='wechat'?assistant&&canIntake(session):id==='feishu'?feishu:assistant&&(id!=='quick'||!!children))
+    .map(([id,label])=>[id,id==='feishu'&&shared?'飞书说明':label])
+  if(session.realAgent)visible.sort(([a],[b])=>Number(b==='agent-pilot')-Number(a==='agent-pilot'))
   const [model,setModel]=useState(null)
   const secret=useRef('')
   useEffect(()=>()=>{secret.current=''},[])
   const enabled=window.isSecureContext&&options.data?.analysis===true&&options.data.byok===true
   const providers=enabled?options.data.models?.filter(m=>['deepseek','openai'].includes(m.id)&&m.configured===true&&m.default_model)||[]:[]
-  const returnToChat=assistant?()=>select('helper'):close
-  return <Drawer title={tab==='feishu'?'我的飞书':'业务助手'} className="employee-assistant" subtitle={session.username+' · 按当前岗位权限操作'} onClose={close}>
-    {visible.length>1&&<Tabs options={visible} value={tab} onChange={select} label="助手功能"/>}
+  const returnToChat=assistant&&!standalone?()=>select('helper'):close
+  return <Drawer title={tab==='feishu'?(shared?'个人飞书说明':'我的飞书'):'业务助手'} className={standalone?'employee-assistant personal-feishu':'employee-assistant'} canLeave={()=>bindingGuard.current?.()!==false&&mappingGuard.current?.()!==false} subtitle={session.username+' · 按当前岗位权限操作'} onClose={()=>{if(mappingGuard.current?.()!==false)close()}}>
+    {!standalone&&visible.length>1&&<Tabs options={visible} value={tab} onChange={select} label="助手功能"/>}
     {['model','helper'].includes(tab)&&(options.loading?<p role="status">正在读取查询权限…</p>:
       options.error?<p className="ea-alert" role="alert">未能读取助手权限。<Button onClick={options.retry}>重试</Button></p>:null)}
     {tab==='wechat'&&canIntake(session)&&<WechatIntake {...{session,secret,model}} initial={material} consumed={()=>attach(null)}/>}
-    {tab==='feishu'&&<FeishuSettings session={session} link={link} username={session.username} done={returnToChat}/>}
+    {tab==='feishu'&&shared&&<p className="ea-status">订阅日报和私聊推送需使用个人账号。请在「设置」中退出共享账号，用自己的员工账号登录后选择「我的飞书」。飞书应用由 ERP 个人管理员接入。</p>}
+    {tab==='feishu'&&offline&&<section className="stack"><h3>飞书日报</h3><p>本地验收不连接飞书。员工绑定、定时订阅和实际发送仅在正式账套生效。</p><div><Button onClick={returnToChat}>返回</Button></div></section>}
+    {tab==='feishu'&&!offline&&<FeishuSettings guard={bindingGuard} standalone={standalone} session={session} link={link} username={session.username} done={returnToChat}/>}
     {tab==='model'&&options.data&&<ModelSettings models={providers} model={model} done={returnToChat}
       apply={(provider,value)=>{secret.current=value;setModel(provider)}}/>}
-    {tab==='model'&&options.data&&<AIUsage/>}
+    {tab==='model'&&!offline&&options.data&&<AIUsage/>}
     {tab==='quick'&&children}
-    {options.data&&<div hidden={tab!=='helper'}><Conversation {...{session,day,last,secret,model,link,intake}} options={options.data} switchTab={select}/></div>}
+    {tab==='agent-pilot'&&(session.agent_pilot||session.realAgent)&&<AgentPilot session={session} real={session.realAgent} scoped={session.ad_scoped} role={session.role} live={session.realAgent||session.agent_pilot_live}/>}
+    {options.data&&<div hidden={tab!=='helper'}><Conversation {...{session,day,last,secret,model,link,intake,mappingGuard}} options={options.data} switchTab={select}/></div>}
   </Drawer>
 }

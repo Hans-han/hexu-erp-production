@@ -67,11 +67,11 @@ function Confirm({busy,submit,decision=false,label,button,gaps=false}){
   </form>
 }
 
-function Detail({row,canWrite,session,busy,act}){
+function Detail({row,canWrite,session,busy,act,reload}){
   const req=useRead(path+'?id='+row.id)
   if(req.error)return <p role="alert">{req.error}<Button onClick={req.retry}>重试</Button></p>
   if(!req.data)return <p role="status">正在核对申请…</p>
-  if(req.data.state!==row.state||req.data.version!==row.version)return <p role="alert">审批状态已变化，请重新读取列表。</p>
+  if(req.data.state!==row.state||req.data.version!==row.version)return <p role="alert">审批状态已变化。<Button onClick={reload}>查看最新列表</Button></p>
   const mine=session.username===row.maker
   return <>
     <Payload value={req.data.payload}/>
@@ -82,8 +82,7 @@ function Detail({row,canWrite,session,busy,act}){
   </>
 }
 
-function Queue({rows,history,...rest}){
-  const [selected,select]=useState(null)
+function Queue({rows,history,selected,select,...rest}){
   return <>
     {history&&<p className="sub">最近 50 条记录 · 北京时间</p>}
     {!rows.length&&<p>{history?'尚无审批记录。':'暂无待审批申请。'}</p>}
@@ -149,10 +148,11 @@ function Month({data,admin,busy,act}){
 }
 
 function Panel({session,close}){
-  const request=useRead(path)
-  const {data}=request
   const [tab,pick]=useState('pending')
   const [busy,wait]=useState(false)
+  const [selected,select]=useState(null)
+  const request=useRead(path,{auto:true,paused:busy||selected!==null||tab==='month'||tab==='enable'})
+  const {data}=request
   const [notice,inform]=useState('')
   const [error,fail]=useState('')
   const canWrite=session.desk_writes?.includes('/api/collection-desk')
@@ -172,7 +172,7 @@ function Panel({session,close}){
         body.action==='enable'?'已开启双人审批。':'已关账至 '+saved.closed_through)
       window.dispatchEvent(new Event('hexu:receivables'))
     }catch(e){fail(e.message+'。请重新核对当前状态，避免重复提交。')}
-    finally{wait(false);request.retry()}
+    finally{wait(false);select(null);request.retry()}
   }
   return <Drawer title={title} className="fr-drawer" subtitle="本账套全部客户 · 北京时间" onClose={()=>{if(!busy)close()}}>
     <div className="stack">
@@ -181,15 +181,14 @@ function Panel({session,close}){
       {request.error&&<p role="alert">{request.error} <Button onClick={request.retry}>重试</Button></p>}
       {request.loading&&<p role="status">正在核对财务设置…</p>}
       {data&&<>
-        <div className="between"><span>双人审批 <Tag tone={data.dual?'green':'gray'}>{data.dual?'已开启':'未开启'}</Tag> · {data.closed_through?'已关账至 '+data.closed_through:'尚未关账'}</span>
-          <Button disabled={busy} onClick={request.retry}>重新读取</Button></div>
-        <Tabs label="审批与月结" value={tab} onChange={v=>{if(!busy){pick(v);inform('');fail('')}}} options={[
+        <div className="between"><span>双人审批 <Tag tone={data.dual?'green':'gray'}>{data.dual?'已开启':'未开启'}</Tag> · {data.closed_through?'已关账至 '+data.closed_through:'尚未关账'}</span></div>
+        <Tabs label="审批与月结" value={tab} onChange={v=>{if(!busy){select(null);pick(v);inform('');fail('')}}} options={[
           ['pending','待审批 '+data.pending.length],['history','审批记录'],['month','月结检查'],...(!data.dual&&admin?[['enable','开启双人审批']]:[])]}/>
         {tab==='month'?<Month {...{data,admin,busy,act}}/>:
           tab==='enable'&&!data.dual&&admin?<article className="fr-card">
             <p>开启后，核定应收、收款核销、凭证退回及受控资金业务须由另一位有权限的员工复核。千川分账须由另一位管理员复核。此设置影响整个账套，不能从这里关闭。</p>
             <Confirm busy={busy} label="已确认有另一位可复核的个人账号" button="确认开启双人审批" submit={form=>act({...form,action:'enable'})}/>
-          </article>:<Queue key={tab} rows={tab==='history'?data.history:data.pending} history={tab==='history'} {...{canWrite,session,busy,act}}/>}
+          </article>:<Queue key={tab} reload={()=>{select(null);request.retry()}} selected={selected} select={select} rows={tab==='history'?data.history:data.pending} history={tab==='history'} {...{canWrite,session,busy,act}}/>}
       </>}
     </div>
   </Drawer>

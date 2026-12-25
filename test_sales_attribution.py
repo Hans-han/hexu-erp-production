@@ -37,7 +37,9 @@ class AttributionTests(unittest.TestCase):
             self.line(client='其他客户')
         self.update(owner='', spend=None, evidence='')
         self.assertNotIn('attribution', self.read()['line'])
-        self.line(client='其他客户')
+        with self.assertRaisesRegex(ValueError, '核价依据'):
+            self.line(client='其他客户')
+        self.line(client='其他客户',note='新客户报价已核对')
 
     def test_validation_permission_and_stale_version(self):
         with self.assertRaisesRegex(ValueError, '核价'):

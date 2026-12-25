@@ -77,7 +77,8 @@ export default function PlatformFees({canWrite}) {
   const [error,setError] = useState('')
   const editor = useRef(null)
   const params = new URLSearchParams({view:'platform_fees', ...filters, offset})
-  const {data, loading, retry, error:readError} = useRead(endpoint+'?'+params)
+  const locked = busy || Boolean(editing)
+  const {data, loading, retry, error:readError} = useRead(endpoint+'?'+params,{auto:true,paused:locked})
   function reset() {
     setEditing(null)
     setCheck(null)
@@ -138,11 +139,8 @@ export default function PlatformFees({canWrite}) {
       setCheck(null)
     } finally { setBusy(false) }
   }
-  const locked = busy || Boolean(editing)
   return <section className="sd-section platform-fees">
-    <div className="row between"><strong>平台手续费核对</strong>
-      <Button disabled={busy||loading} onClick={()=>{reset();retry()}}>刷新</Button>
-    </div>
+    <strong>平台手续费核对</strong>
     <small>差额 = 实扣 − 预计。按销售额和订单保存的费率计算预计手续费，仅用于对账，不修改应收和利润。</small>
     <form className="pf-filters" key={JSON.stringify(filters)+(data?.today||'')} onSubmit={search}>
       <label>下单起日<input name="start" type="date" required defaultValue={filters.start||data?.start} disabled={locked}/></label>
@@ -155,7 +153,7 @@ export default function PlatformFees({canWrite}) {
       <Button type="submit" disabled={locked||loading}>查询</Button>
     </form>
     {message&&<div className="sd-hint" role="status">{message}</div>}
-    {readError&&<div role="alert" className="sd-error">{readError}，请核对日期范围后重试</div>}
+    {readError&&<div role="alert" className="sd-error">{readError}，请核对日期范围。<Button onClick={retry}>重试</Button></div>}
     {loading&&<div role="status">正在核对平台账单…</div>}
     {data&&<>
       <Summary summary={data.summary}/>

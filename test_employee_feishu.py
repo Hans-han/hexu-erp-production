@@ -98,7 +98,7 @@ class Pairing(unittest.TestCase):
     def scan_ok(self, actor='alice'):
         self.start(actor)
         token, identity = Mock(status=200), Mock(status=200)
-        token.read.return_value = b'{"access_token":"fake-token"}'
+        token.read.return_value = b'{"code":0,"access_token":"fake-token"}'
         identity.read.return_value = json.dumps(dict(code=0, data=IDENTITY)).encode()
         self.tls.return_value.getresponse.side_effect = [token, identity]
         status, page, media, headers = self.phone(link.CALLBACK, self.query, self.cookie)
@@ -127,12 +127,12 @@ class Pairing(unittest.TestCase):
         rows = str([tuple(r) for r in self.db.execute('SELECT * FROM employee_feishu_links')])
         for secret in ['private-code', 'fake-token', self.verifier, 'only-a-fixture', '员工某某']:
             self.assertNotIn(secret, rows)
-        self.assertEqual([call.args[0] for call in self.tls.call_args_list], ['accounts.feishu.cn', 'open.feishu.cn'])
+        self.assertEqual([call.args[0] for call in self.tls.call_args_list], ['open.feishu.cn', 'open.feishu.cn'])
         exchange, info = self.tls.return_value.request.call_args_list
-        self.assertEqual(exchange.args, ('POST', '/oauth/v3/token'))
-        body = parse_qs(exchange.kwargs['body'].decode())
-        self.assertEqual(body['code_verifier'], [self.verifier])
-        self.assertEqual(body['redirect_uri'], [ORIGIN + link.CALLBACK])
+        self.assertEqual(exchange.args, ('POST', '/open-apis/authen/v2/oauth/token'))
+        body = json.loads(exchange.kwargs['body'])
+        self.assertEqual(body['code_verifier'], self.verifier)
+        self.assertEqual(body['redirect_uri'], ORIGIN + link.CALLBACK)
         self.assertEqual(info.kwargs['headers']['Authorization'], 'Bearer fake-token')
         self.assertEqual(self.phone(link.CALLBACK, self.query, self.cookie)[0], 403)
         self.assertEqual(self.tls.call_count, 2)

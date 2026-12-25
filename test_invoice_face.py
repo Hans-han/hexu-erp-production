@@ -1,6 +1,7 @@
 """Incoming face evidence across periods and the outgoing application boundary."""
 import json
 import unittest
+from unittest.mock import patch
 
 import invoice_export
 import test_invoice_batch as batch
@@ -21,6 +22,47 @@ class IncomingFace(unittest.TestCase):
         self.entries[0].update(in_qty=2, receipt_qty=4, receipt_ref='入库单-001',
                                in_diff_confirmed=True, in_diff_reason='箱规与实收件数不同')
 
+    def confirm_suppliers(self, suppliers=('模拟供应商甲', '模拟供应商甲')):
+        products = [dict(sku=f'JKY:1:{i}', code=row['sku'], barcode=f'100{i}',
+                         name=row['goods_name'], owner='样例货主', spec='')
+                    for i, row in enumerate(self.f.source)]
+        pp = patch('invoice_match.catalog', return_value=products)
+        pp.start()
+        self.addCleanup(pp.stop)
+        for i, (product, supplier) in enumerate(zip(products, suppliers)):
+            if supplier:
+                name = self.f.source[i]['goods_name']
+                self.f.sale('alias_review', i, product=product, supplier=supplier,
+                            incoming=name, ledger=name, outgoing=name, reason='核对模拟供应商票据', confirmed=True)
+
+    def test_no_supplier_or_partial_evidence_rejected_without_writes(self):
+        for suppliers in [(None,None), ('甲', None), ('甲', '乙')]:
+            with self.subTest(suppliers=suppliers):
+                self.confirm_suppliers(suppliers)
+                before = self.b.state()
+                with self.assertRaisesRegex(ValueError, '供应商'):
+                    self.b.submit(self.entries)
+                self.post('invoice_batch', self.entries, expected=400)
+                self.assertEqual(self.b.state(), before)
+
+    def test_legacy_face_without_supplier_cannot_be_reused(self):
+        self.confirm_suppliers()
+        self.b.submit(self.entries)
+        with self.f.db:
+            for entry in self.entries:
+                key = entry['line_id']
+                line = json.loads(self.f.db.execute('SELECT payload FROM sd_lines WHERE line_id=?',
+                                                     (key,)).fetchone()[0])
+                line['invoice']['in_face'].pop('supplier')
+                self.f.db.execute('UPDATE sd_lines SET payload=? WHERE line_id=?',
+                                  (json.dumps(line, ensure_ascii=False),key))
+        group = self.f.groups()['in']
+        self.assertFalse(group['verified'])
+        self.assertIn('供应商',group['issue'])
+        self.assertEqual(self.f.line()['line']['invoice_status'], '需复核')
+        self.assertEqual(self.book()['count'],0)
+        self.f.sale('invoice_handoff', confirmed=True, reference='R1', evidence='交接单', expected=400)
+
     def post(self, action, entries, who=None, expected=200):
         return (who or self.f.fin).call(fixture.SALES, dict(action=action, entries=entries,
                                              version=self.f.report()['version']), expected=expected)
@@ -30,6 +72,7 @@ class IncomingFace(unittest.TestCase):
                                     dict(finance=True))
 
     def test_finance_review_and_issue_cross_period(self):
+        self.confirm_suppliers()
         self.post('invoice_batch', self.entries, self.f.ops, 403)
         self.assertEqual(self.post('invoice_batch', self.entries)['count'], 2)
         group = self.f.groups()['in']
@@ -64,6 +107,7 @@ class IncomingFace(unittest.TestCase):
         self.assertTrue(self.f.groups()['in']['verified'])
 
     def test_failures_are_atomic(self):
+        self.confirm_suppliers()
         before = self.b.state()
         a, b = self.entries
         for patch in [dict(in_amount=4901), dict(in_no='IN-002'), dict(in_face_amount=9599),
@@ -80,6 +124,7 @@ class IncomingFace(unittest.TestCase):
         self.assertEqual(self.b.state(), before)
 
     def test_withdrawal_invalidates_others_and_prevents_appending(self):
+        self.confirm_suppliers()
         self.b.submit(self.entries)
         self.f.sale('invoice_withdraw', 1, confirmed=True, evidence='核实未开票，重新审核')
         group = self.f.groups()['in']
@@ -96,6 +141,7 @@ class IncomingFace(unittest.TestCase):
         self.assertTrue(self.f.groups()['in']['verified'])
 
     def test_no_reallocation_even_if_total_remains_equal(self):
+        self.confirm_suppliers()
         self.b.submit(self.entries)
         with self.f.db:
             for e, amount in zip(self.entries, (4750, 4850)):

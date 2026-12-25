@@ -268,20 +268,32 @@ def read_batch(app, details):
     return prices
 
 
-def sync_price(app, scope, detail, expected_cents, target_cents, *, authorized=False, before_write=None):
-    """Execute at most one adjustment. Never resubmit a pending or mismatched attempt."""
-    if authorized is not True:
-        raise PriceError('unauthorized')
+def adjustment_request(scope, detail, target_cents):
+    """Build one validated, unsigned retail adjustment without credentials or I/O."""
     validate_target(detail, target_cents)
     _scope(scope, detail)
     if scope.get('price1_only') is not True:
         raise PriceError('scope')
+    return dict(companyCode=scope['company_code'], departCode=scope['depart_code'],
+                currencyCode='CNY', salesGoodsPriceAdjustmentList=[
+                    dict(skuBarcode=detail['skuBarcode'], price1=target_cents // 100)])
+
+
+def sync_price(app, scope, detail, expected_cents, target_cents, *, authorized=False, before_write=None):
+    """Execute at most one adjustment. Never resubmit a pending or mismatched attempt."""
+    if authorized is not True:
+        raise PriceError('unauthorized')
+    # Keep the validated request and the two reads on the same scope.
+    if type(scope) is dict:
+        scope = scope.copy()
+    if type(detail) is dict:
+        detail = detail.copy()
+    request = adjustment_request(scope, detail, target_cents)
     if type(expected_cents) is not int or not 0 <= expected_cents <= _MAX_CENTS:
         raise PriceError('amount')
-    # Work with a fixed copy across the two reads and the single submission.
     if type(app) is not dict:
         raise PriceError('scope')
-    app, scope, detail = app.copy(), scope.copy(), detail.copy()
+    app = app.copy()
     before, others = _read(app, scope, detail)
     if before != expected_cents:
         raise PriceError('conflict')
@@ -293,9 +305,6 @@ def sync_price(app, scope, detail, expected_cents, target_cents, *, authorized=F
 
     if before == target_cents:
         return outcome('unchanged', before)
-    request = dict(companyCode=scope['company_code'], departCode=scope['depart_code'],
-                   currencyCode='CNY', salesGoodsPriceAdjustmentList=[
-                       dict(skuBarcode=detail['skuBarcode'], price1=target_cents // 100)])
     # Recheck the approval and claim after the network reads, immediately before
     # submission. A callback exception means no adjustment was attempted.
     if before_write is not None:

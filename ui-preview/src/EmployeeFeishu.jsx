@@ -1,8 +1,9 @@
-import React, {useEffect, useMemo, useRef, useState} from 'react'
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react'
 import {dailyTimes,validSchedule,sameSchedule,saveSchedule,setupReason} from './feishuSchedule.js'
 import qrCode from 'qrcode-generator'
 import {ReportReceipts} from './FeishuReports.jsx'
 import {api, post, useRead} from './liveApi.js'
+import {scheduleRead} from './readCycle.js'
 import {Button, Tag} from './ui.jsx'
 
 const endpoint='/api/employee/feishu'
@@ -30,29 +31,39 @@ function BindingCode({url}) {
 
 export function useFeishu(active,allowed=true) {
   const [info,setInfo]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState('')
+  const [stale,setStale]=useState(false)
   const [deadline,setDeadline]=useState(0)
   const latest=useRef(null)
-  async function refresh(action,extra={}) {
+  const refresh=useCallback(async (action,extra={},cycle)=>{
+    if(cycle&&latest.current)return
     latest.current?.abort()
     const controller=new AbortController()
+    const cancel=()=>controller.abort()
+    cycle?.signal.addEventListener('abort',cancel,{once:true})
     latest.current=controller
     const {signal}=controller
     if(action)setBusy(action)
     setError('')
     try{
       const value=action?await post(endpoint,{action,...extra},{signal}):await api(endpoint,{signal})
-      if(signal.aborted)return
+      if(signal.aborted||cycle&&!cycle.current())return
+      setStale(false)
       // The server issues the URL only on start. Never restore it after a different challenge.
       setInfo(old=>({...value,url:action==='start'?value.url:
         value.stage==='waiting'&&old?.expires_at===value.expires_at?old?.url:null}))
       setDeadline(value.expires_in!=null?Date.now()+Math.max(0,value.expires_in)*1000:
         Number(value.expires_at||0)*1000)
     }catch(e){
-      if(!signal.aborted)setError(e.message)
+      if(signal.aborted)return
+      if(e.status===401||e.status===403){setInfo(null);setStale(false)}
+      else if(cycle){if(cycle.current())setStale(true);return}
+      setError(e.message)
     }finally{
+      cycle?.signal.removeEventListener('abort',cancel)
+      if(latest.current===controller)latest.current=null
       if(!signal.aborted)setBusy('')
     }
-  }
+  },[])
   useEffect(()=>{
     if(allowed)refresh()
     return ()=>latest.current?.abort()
@@ -63,18 +74,24 @@ export function useFeishu(active,allowed=true) {
       return ()=>clearTimeout(timer)
     }
   },[info,busy,error,active])
-  return {info,busy,error,refresh,deadline,allowed}
+  return {info,busy,error,refresh,deadline,allowed,stale}
 }
 
-export function FeishuSettings({link,username,done,session}) {
-  const {info,busy,error,refresh,deadline}=link
+export function FeishuSettings({link,username,done,session,guard,standalone}) {
+  const {info,busy,error,refresh,deadline,stale}=link
   const [unbind,setUnbind]=useState(false),[code,setCode]=useState('')
+  const [reportEditing,setReportEditing]=useState(false)
   const [now,setNow]=useState(Date.now)
   const stage=info?.stage, left=Math.max(0,Math.ceil((deadline-now)/1000))
   const inProgress=pending.includes(stage)
   const canSubscribe=session?.desk_access?.includes(reportPath)&&session?.desk_writes?.includes(reportPath)
   const reason=info&&setupReason(info,canSubscribe)
   const reports=!error&&info?.eligible&&canSubscribe
+  // During a challenge only the fast QR poll above may update the identity.
+  useEffect(()=>{
+    if(!link.allowed||!info?.eligible||busy||error||inProgress||unbind||reportEditing)return
+    return scheduleRead((signal,current)=>refresh(null,{}, {signal,current}))
+  },[link.allowed,info?.eligible,busy,error,inProgress,unbind,reportEditing,refresh])
   useEffect(()=>{
     if(inProgress){
       const timer=setInterval(()=>setNow(Date.now()),1000)
@@ -89,6 +106,17 @@ export function FeishuSettings({link,username,done,session}) {
   }
   const expired=inProgress&&deadline>0&&left===0
   const lost=stage==='waiting'&&!info?.url
+  React.useLayoutEffect(()=>{
+    if(!guard)return
+    const canLeave=()=>{
+      if(busy||reportEditing==='saving')return false
+      if(reportEditing==='draft')return window.confirm('报表订阅还未保存，确定离开吗？')
+      if(inProgress&&!lost&&!expired)return window.confirm('正在绑定飞书，离开后可能需要重新扫码。确定离开吗？')
+      return true
+    }
+    guard.current=canLeave
+    return ()=>{if(guard.current===canLeave)guard.current=null}
+  },[guard,busy,reportEditing,inProgress,lost,expired])
   const step=info?.bound?2:stage==='confirm'?1:0
   return <div className="stack ea-settings">
     <div className="between"><h3>{username} 的飞书账号</h3>
@@ -98,26 +126,25 @@ export function FeishuSettings({link,username,done,session}) {
         <li key={label} aria-current={step===i?'step':undefined}><b>{step>i?'✓':i+1}</b>{label}</li>)}
     </ol>}
     <p>广告消耗仅发到你和飞书应用机器人的私聊，不发到群聊。每次发送前都会核对你的 ERP 权限。</p>
-    {error&&<div role="alert" className="ea-alert">{error} <Button kind="link" disabled={!!busy} onClick={()=>refresh()}>刷新绑定状态</Button></div>}
+    {stale&&<small role="status">绑定状态暂未更新，显示上次记录。</small>}
+    {error&&<div role="alert" className="ea-alert">{error} <Button kind="link" disabled={!!busy} onClick={()=>refresh()}>重试</Button></div>}
     {!info&&!error&&<p role="status">读取绑定状态…</p>}
     {info?.message&&info.eligible&&info.enabled&&!inProgress&&<p role="status">{info.message}</p>}
-    {reports&&!info.bound&&!inProgress&&<p className="ea-status">企业启用定时推送后，扫码绑定即可在这里订阅千川昨日消耗、周报和月报。默认关闭，需本人勾选并保存。</p>}
+    {reports&&!info.bound&&!inProgress&&<p className="ea-status">启用定时推送后，扫码绑定即可在这里订阅千川昨日消耗、周报和月报。默认关闭，需本人勾选并保存。</p>}
     {info&&(
       info.bound?<div className="ea-block stack">
         <strong>飞书 · {info.name}</strong>
-        {!unbind&&!busy&&!reason&&reports&&<ReportDelivery refresh={refresh}/>}
-        {reason&&<><p className="ea-alert">{reason}</p>
-          <div><Button kind="link" disabled={!!busy} onClick={()=>refresh()}>重新检查</Button></div></>}
+        {!unbind&&!busy&&!reason&&reports&&<ReportDelivery refresh={refresh} onEditing={setReportEditing}/>}
+        {reason&&<p className="ea-alert">{reason}</p>}
         {unbind?<><p>解除后将取消个人订阅并停止发送新消息，飞书中的历史消息仍会保留。</p>
           <div className="row"><Button disabled={!!busy} onClick={()=>setUnbind(false)}>取消</Button>
             <Button disabled={!!busy} onClick={()=>perform('unbind')}>确认解除</Button></div></>:
-          <div className="row"><Button kind="primary" onClick={done}>{session?.modules&&!session.modules.includes('assistant')?'完成':'返回查数'}</Button>
+          <div className="row"><Button kind="primary" onClick={done}>{standalone||session?.modules&&!session.modules.includes('assistant')?'完成':'返回查数'}</Button>
             <Button disabled={!!busy} onClick={()=>setUnbind(true)}>解除绑定</Button></div>}
       </div>:!info.eligible?<p className="ea-alert">{reason}</p>:
-      !info.enabled?<div className="ea-block"><h3>需管理员完成企业接入</h3><p>{reason}</p>
-        <ol><li>在企业自建应用中启用机器人。</li><li>配置登录回调与应用发消息权限，发布给使用员工。</li><li>接通 ERP 后，在此处使用飞书扫码。</li></ol>
-        {session?.role==='admin'&&!session.localContext&&<a href="/#feishu-setup">进入飞书企业接入</a>}
-        <Button disabled={!!busy} onClick={()=>refresh()}>重新检查</Button>
+      !info.enabled?<div className="ea-block"><h3>需管理员接入飞书应用</h3><p>{reason}</p>
+        <ol><li>在飞书自建应用中启用机器人。</li><li>配置个人绑定重定向地址和发消息权限，确认账号可使用该应用。</li><li>接通 ERP 后，在此处使用飞书扫码。</li></ol>
+        {session?.role==='admin'&&!session.localContext&&<a href="/#feishu-setup">配置飞书应用</a>}
       </div>:inProgress?<div className="ea-block stack">
         {expired||lost?<><p>{expired?'绑定请求已过期。':'当前窗口未保留上次二维码。'}</p>
           <Button kind="primary" disabled={!!busy} onClick={()=>perform('start')}>重新生成二维码</Button></>:<>
@@ -131,8 +158,7 @@ export function FeishuSettings({link,username,done,session}) {
                 value={code} onChange={e=>setCode(e.target.value.replace(/\D/g,''))}/></label>
             <Button kind="primary" disabled={!!busy||!info.confirmation||code.length!==6} onClick={()=>perform('confirm')}>确认绑定</Button>
           </>}
-          <div className="between">{deadline>0&&<small>剩余 {left} 秒</small>}
-            {stage!=='confirm'&&<Button kind="link" onClick={()=>refresh()} disabled={!!busy}>已授权，检查进度</Button>}</div>
+          {deadline>0&&<small>剩余 {left} 秒</small>}
         </>}
         <Button disabled={!!busy} onClick={()=>perform('cancel')}>{expired?'关闭过期请求':'取消绑定'}</Button>
       </div>:<>
@@ -187,14 +213,27 @@ const reportOptions=[
   ['week','周一 09:30 起收上周周报'],
   ['month','每月 1 日 09:30 起收上月月报']
 ]
-function ReportDelivery({refresh}){
-  const {data,error,retry}=useRead(reportPath)
+function ReportDelivery({refresh,onEditing}){
   const [draft,setDraft]=useState(null)
   const [busy,wait]=useState(false)
   const [expected,verify]=useState(null)
+  const [saved,setSaved]=useState(null)
   const [failure,fail]=useState('')
+  const editing=!!draft||busy||!!failure||!!expected
+  const {data,error,retry,stale}=useRead(reportPath,{auto:true,paused:editing})
+  useEffect(()=>{
+    if(expected&&sameSchedule(data,expected)){
+      setSaved(expected)
+      verify(null)
+    }
+  },[expected,data])
+  useEffect(()=>{
+    onEditing(busy?'saving':draft?'draft':editing)
+    return ()=>onEditing(false)
+  },[busy,draft,editing,onEditing])
   function reload(){
     setDraft(null)
+    setSaved(null)
     verify(null)
     fail('')
     refresh()
@@ -206,10 +245,16 @@ function ReportDelivery({refresh}){
   if(issue)return <p className="ea-alert" role="alert">{issue} <Button kind="link" onClick={reload}>重新核对</Button></p>
   if(!data)return <p role="status">{expected?'正在核对订阅…':'读取订阅…'}</p>
   if(!validSchedule(data))
-    return <p>千川日报、周报和月报的定时推送暂不可用。<Button kind="link" onClick={reload}>重新检查</Button></p>
+    return <p>千川日报、周报和月报的定时推送暂不可用。</p>
   const current=draft||data
-  const changed=current.low_balance!==data.low_balance||reportOptions.some(([key])=>current[key]!==data[key])||current.daily_time!==data.daily_time
-  const update=patch=>{setDraft({...current,...patch});verify(null)}
+  const changed=!sameSchedule(current,data)
+  const update=patch=>{
+    const next={...current,...patch}
+    if(!next.day&&next.excel)next.excel=false
+    setDraft(sameSchedule(next,data)?null:next)
+    setSaved(null)
+    verify(null)
+  }
   const subscribed=current.low_balance||reportOptions.some(([key])=>current[key])
   const receipts=data.receipts||(data.day&&data.daily_status?[{kind:'day',...data.daily_status}]:[])
   const action=changed&&!subscribed?'确认取消全部订阅':'确认保存个人订阅'
@@ -229,9 +274,10 @@ function ReportDelivery({refresh}){
   }
   return <fieldset className="stack ea-reports" disabled={busy}>
     <legend>千川广告消耗日报</legend>
+    {stale&&<small role="status">订阅和回执暂未更新，显示上次记录。</small>}
     <div className="between"><strong>昨日全域消耗</strong>
       <Tag tone={data.day?'green':'gray'}>{data.day?'日报已订阅':'日报未订阅'}</Tag></div>
-    <p>汇总你有权查看的全部千川账户，含全域消耗、较前日增减和有消耗账户数。以下均为北京时间。</p>
+    <p>只推送北京时间前一天的数据，汇总你有权查看的全部千川账户，包含全域消耗、标准推广及有消耗账户数。</p>
     <label className="ea-daily"><input type="checkbox" checked={current.day}
       onChange={e=>update({day:e.target.checked,...(!e.target.checked?{daily_time:data.daily_time}:{})})}/>
       每天 {current.daily_time||'09:30'} 起收昨日消耗</label>
@@ -240,6 +286,15 @@ function ReportDelivery({refresh}){
         {dailyTimes.map(time=><option key={time} value={time}>{time}</option>)}
       </select></label>}
     <p>数据未报齐时每 15 分钟复查，最晚至 23:45。报齐后即使消耗为 0 元也会推送。</p>
+    {current.day&&data.excel_available===true&&<>
+      <label><input type="checkbox" checked={current.excel===true} aria-describedby="ea-excel-privacy"
+        onChange={e=>update({excel:e.target.checked})}/>随日报发送 Excel 明细</label>
+      <p id="ea-excel-privacy">仅私聊发给本人。文件含客户、回款主体、品牌和账户明细，区分赠款与非赠款，请妥善保管。</p>
+    </>}
+    {current.day&&current.excel&&data.excel_available!==true&&<p className="ea-alert">
+      Excel 明细推送已暂停，日报仍按时推送。
+      <Button kind="link" onClick={()=>update({excel:false})}>停订 Excel 明细</Button>
+    </p>}
     <div className="ea-extra">{reportOptions.slice(1).map(([key,label])=>
       <label key={key}><input type="checkbox" checked={current[key]}
         onChange={e=>update({[key]:e.target.checked})}/>{label}</label>)}</div>
@@ -251,13 +306,14 @@ function ReportDelivery({refresh}){
         <p className="ea-alert">当前无广告明细权限，预警暂停。可取消勾选后保存退订。</p>}
     </>}
     {changed&&<p className="ea-status" role="status">{current.day?'保存后将从每天 '+(current.daily_time||'09:30')+' 开始检查昨日消耗。':data.day?'保存后将停发日报。':'日报保持关闭。'}
+      {current.excel!==data.excel&&(current.excel?'将同时发送 Excel 明细。':'将停发 Excel 明细。')}
       {current.low_balance!==data.low_balance&&(current.low_balance?'保存后将启用低余额预警。':'保存后将停发低余额预警。')}</p>}
     <div className="row">
       <Button kind="primary" disabled={!changed} onClick={save}>{busy?'保存中…':action}</Button>
-      {changed?<Button onClick={()=>setDraft(null)}>撤销修改</Button>:<Button kind="link" onClick={reload}>刷新状态</Button>}
+      {changed&&<Button onClick={()=>setDraft(null)}>撤销修改</Button>}
     </div>
     {!changed&&data.day&&<div><Button kind="link" onClick={()=>update({day:false})}>停订消耗日报</Button></div>}
-    {expected&&<p className="ea-status" role="status">{subscribed?'已保存个人订阅。':'已取消全部千川报表订阅。'}</p>}
+    {saved&&sameSchedule(data,saved)&&<p className="ea-status" role="status">{subscribed?'已保存个人订阅。':'已取消全部千川报表订阅。'}</p>}
     <ReportReceipts rows={receipts}/>
   </fieldset>
 }

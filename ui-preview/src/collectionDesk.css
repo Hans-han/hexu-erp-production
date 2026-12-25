@@ -7,7 +7,7 @@
 .cd-drawer summary{cursor:pointer;line-height:1.6;font-size:14px}
 .cd-drawer small{display:block}
 .cd-filter,.cd-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-.cd-filter{grid-template-columns:1.2fr .9fr .85fr 1fr 1.1fr;gap:8px}
+.cd-filter{grid-template-columns:1.2fr .9fr 1.1fr .85fr .9fr 1fr;gap:8px}
 .cd-drawer input,.cd-drawer select{min-width:0;max-width:100%;text-overflow:ellipsis}
 .cd-note,.cd-groups{padding:12px 14px;border-radius:9px;background:#eff6f2;color:#335d53;font-size:13px}
 .cd-groups .table-wrap,.cd-list{max-height:248px;overflow:auto;margin-top:12px}
@@ -66,7 +66,7 @@
 .cd-draft textarea{height:78px;width:100%;resize:vertical}
 @media(max-width:760px){
  .cd-filter{grid-template-columns:repeat(2,minmax(0,1fr))}
- .cd-filter select:first-child{grid-column:1/-1}
+ .cd-filter select[aria-label="核销状态"]{color:var(--pine)}
  .cd-top{gap:8px}
  .cd-summary{grid-template-columns:minmax(0,1fr) minmax(105px,25%) 103px auto;gap:8px}
  .cd-drawer input:not([type=checkbox]),.cd-drawer select,.cd-drawer textarea{font-size:16px;min-height:42px}
@@ -102,4 +102,16 @@
 @media(max-width:580px){
   .cd-candidate{grid-template-columns:minmax(0,1fr) auto;gap:8px}
   .cd-candidate>div:first-child{grid-column:1/-1}
+}
+
+.cd-filter select[aria-label="核销状态"]{color:var(--pine);font-weight:600}
+.cd-form input[type=datetime-local]{min-width:0;width:100%}
+.cd-quick:has(.btn:nth-child(4)){display:grid;grid-template-columns:repeat(2,minmax(80px,1fr));flex-basis:173px}
+.cd-filter{min-width:0}
+@media(min-width:761px) and (max-width:1140px){
+  .cd-filter{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .cd-quick:has(.btn:nth-child(4)){display:flex;flex-basis:85px}
+}
+@media(max-width:600px){
+  .cd-quick:has(.btn:nth-child(4)){display:flex;flex-wrap:wrap}
 }

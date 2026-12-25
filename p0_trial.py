@@ -13,4 +13,6 @@ def sheets(day):
         ads.append(f"{previous}\t'{190000000000987650+j}\t{name}\t{cost}.00\t10.00\t{cost-10}.00\t100.00\t5.00\t95.00\tQC-{j+1}")
     bank=['流水号\t订单号\t到账日\t往来单位\tSKU\t我方主体\t销项票号\t金额（元）',
          f'SIM-BANK-001\tSIM-0001\t{ref}\t青禾优选\tSKN-001\t演练收款主体\tSIM-OUT-001\t78.00']
-    return dict(day=day,price='\r\n'.join(prices),ads='\r\n'.join(ads),bank='\r\n'.join(bank))
+    mapping=dict(supplier='演练供应商甲',
+                 text='白茶沐浴露\t白茶香氛沐浴露500ml\n山茶精华50ml\t山茶花保湿精华液\n产品 3\t\n护手霜\t山茶护手霜')
+    return dict(mapping=mapping,day=day,price='\r\n'.join(prices),ads='\r\n'.join(ads),bank='\r\n'.join(bank))

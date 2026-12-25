@@ -17,10 +17,10 @@ function download(blob,name){
 }
 
 export function priceCheckCsv(items){
-  const rows=[['表格行','订单号','SKU','下游客户','品牌','销售平台','件数','原单件数','表列供货单价','表列对下单价','原单销售额','对下减原单金额','ERP供货单价','ERP对下单价','适用供货价','适用对下价','核对结果','商品行 ID']]
+  const rows=[['表格行','订单编号','网店订单号','SKU','下游客户','品牌','销售平台','件数','原单件数','表列供货单价','表列对下单价','原单销售额','对下减原单金额','ERP供货单价','ERP对下单价','适用供货价','适用对下价','核对结果','商品行 ID']]
   for(const r of items){
     const v=r.values
-    rows.push([r.pos,v.order_no,v.sku,v.client,v.brand,v.platform,v.qty,r.qty,
+    rows.push([r.pos,v.order_no,r.web_order_no||'',v.sku,v.client,v.brand,v.platform,v.qty,r.qty,
       ...[v.supply,v.sale,r.amount,r.delta,r.saved?.supply,r.saved?.sale,r.rule?.supply,r.rule?.sale].map(amount),
       r.issues.join('、')||(r.registered?'已核价一致':'待确认')+(r.variance?' · 需复查金额':''),v.line_id])
   }
@@ -31,7 +31,7 @@ export function PriceChecks({items}){
   return <div className="sb-price-rows">{items.map(r=>{
     const v=r.values
     return <article key={r.pos}>
-      <strong className={r.issues.length?'sd-error':''}>表格第 {r.pos} 行 · {v.order_no} · {v.sku} {r.name} · {v.qty??'缺'} 件
+      <strong className={r.issues.length?'sd-error':''}>表格第 {r.pos} 行 · {v.order_no}{r.web_order_no&&' · 网店 '+r.web_order_no} · {v.sku} {r.name} · {v.qty??'缺'} 件
         {r.qty!=null&&r.qty!==v.qty?'（原单 '+r.qty+' 件）':''}</strong>
       <p>{v.client||'缺客户'} · {v.brand||'缺品牌'} · {v.platform||'缺平台'} ｜ {rate(v)}</p>
       <small>吉客云商品销售额 {money(r.amount)} · 对下减原单 {money(r.delta)} · {r.rule?(r.rule.starts?'活动价':'基础价')+' '+rate(r.rule):'无适用客户价目'}</small>
@@ -42,10 +42,14 @@ export function PriceChecks({items}){
   })}</div>
 }
 
-export default function SalesPriceSheet({filters,retry,wait}){
+export default function SalesPriceSheet({filters,wait,onPause,onSaved,pageRows}){
   const [message,say]=useState(''),[sheet,setSheet]=useState(null),[notice,alert]=useState('')
   const [business,changeBusiness]=useState('')
   const [note,record]=useState(''),[confirmed,agree]=useState(false),[variance,accept]=useState(false)
+  React.useLayoutEffect(()=>{
+    onPause?.(!!sheet)
+    return ()=>onPause?.(false)
+  },[sheet,onPause])
   const items=sheet?.items||[]
   const fresh=items.filter(r=>!r.registered)
   const issues=items.filter(r=>r.issues.length)
@@ -58,8 +62,8 @@ export default function SalesPriceSheet({filters,retry,wait}){
   }
   function template(){
     run(async()=>{
-      const result=await post(endpoint,{action:'price_sheet_template',q:filters.q,offset:filters.offset})
-      download(new Blob([Uint8Array.from(atob(result.content),s=>s.charCodeAt(0))],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}),'客户核价表.xlsx')
+      const result=await post(endpoint,{action:'price_sheet_template',...filters})
+      download(new Blob([Uint8Array.from(atob(result.content),s=>s.charCodeAt(0))],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}),result.filename||'客户核价表.xlsx')
     })
   }
   function upload(file){
@@ -72,6 +76,11 @@ export default function SalesPriceSheet({filters,retry,wait}){
       const input={action:'price_sheet_preview',format:file.name.split('.').pop().toLowerCase(),content:btoa(content)}
       const out=await post(endpoint,input)
       if(!out.items?.length)throw Error('价表没有明细，请检查模板')
+      if(filters.ids||filters.client||filters.q||filters.until){
+        const allowed=new Set(pageRows.map(r=>r.line_id))
+        const selected=filters.ids?new Set(JSON.parse(filters.ids)):null
+        if(out.items.some(row=>!allowed.has(row.values?.line_id)||(selected&&!selected.has(row.values?.line_id))))throw Error('价表含当前订单范围以外的商品行，请使用本页模板。')
+      }
       setSheet({...out,input})
     })
   }
@@ -80,21 +89,25 @@ export default function SalesPriceSheet({filters,retry,wait}){
     run(async()=>{
       const result=await post(endpoint,{action:'batch_sheet',version:sheet.version,rows:fresh.map(r=>r.values),
         confirmed,confirm_variance:variance,note:note.trim(),...(business.trim()?{business_type:business.trim()}:{})})
+      window.dispatchEvent(new Event('invoice-changed'))
       setSheet(null)
       const after=await post(endpoint,sheet.input)
       if(!result.ok||result.version!==after.version||digest(items)!==digest(after.items)||after.items.some(r=>r.issues.length||!r.registered))
         throw Error('提交后无法核对全部明细，请刷新原单再检查，避免重复登记')
+      if(onSaved){
+        try{await onSaved()}catch{alert('核价已保存，清单暂未更新，请稍后核对，勿重复提交。')}
+      }
       say('已新增并回查 '+fresh.length+' 行核价，已核记录保持不变。')
     })
   }
   return <details className="sd-section sb-assign">
     <summary>客户价表核对 · Excel / CSV 批量核价</summary>
-    <p className="sub">下载本页模板，按客户确认的合同填写归属、供货和对下单价。支持在当前同步窗口跨页匹配，每批 1 至 50 行。订单号、SKU 请保留文本格式。同单同货号有多行时，须保留商品行 ID 和原单签名。</p>
+    <p className="sub">下载本页模板，按客户确认的合同填写归属、供货和对下单价。{filters.ids||filters.client||filters.q||filters.until?'已限定查询范围，仅匹配本页商品。':'可在当前同步窗口跨页匹配。'}每批 1 至 50 行。订单编号、网店订单号和 SKU 请保留文本格式。同单同货号有多行时，须保留商品行 ID 和原单签名。</p>
     <div className="row"><Button onClick={template}>下载本页核价模板</Button>
       <label>上传客户价表<input type="file" accept=".xlsx,.csv" onChange={e=>{const file=e.target.files?.[0];e.target.value='';if(file)upload(file)}}/></label>
     </div>
     {notice&&<p role="alert" className="sd-error">{notice}</p>}
-    {message&&<p role="status">{message} <Button onClick={retry}>刷新核价清单</Button></p>}
+    {message&&<p role="status">{message}</p>}
     {sheet&&<>
       <p role="status">共 {items.length} 行 · 已核 {items.length-fresh.length} 行 · 未核 {fresh.length} 行 · 异常 {issues.length} 行</p>
       <Button onClick={()=>download(new Blob([priceCheckCsv(items)],{type:'text/csv;charset=utf-8'}),'客户价表核对结果.csv')}>导出核对结果</Button>

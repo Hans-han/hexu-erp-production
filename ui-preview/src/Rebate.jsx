@@ -37,9 +37,9 @@ export function Rebate({ids,day,setDay,pct:override,setPct,range,setRange,contra
   const selected=range || defaults(day)
   const {start,end,refStart,refEnd}=selected
   const basis=report(ids,day,selected)
-  const path=contractClient&&!basis.missing?'/api/rebate-contracts?'+new URLSearchParams({
+  const path=contractClient&&!basis.missing&&!basis.dailyOwnership?'/api/rebate-contracts?'+new URLSearchParams({
     client:contractClient.name,company_id:contractClient.id,product,accounts:ids.join(','),start,end}):''
-  const terms=useRead(path)
+  const terms=useRead(path,{auto:true,paused:editing})
   useEffect(()=>{
     if(!path)return
     window.addEventListener('hexu:contract-change',terms.retry)
@@ -88,19 +88,20 @@ export function Rebate({ids,day,setDay,pct:override,setPct,range,setRange,contra
       {custom&&<div className="manual-block"><div className="between"><b>手动试算 · 仅本次有效</b><Button kind="link" onClick={()=>choose(null)}>恢复自动核算</Button></div>
        <div className="rb-inputs">{[['prior','参照期'],['now','激励期']].map(([k,l])=><label key={k}>{l}总消耗（元）<input type="text" inputMode="decimal" placeholder="输入金额" maxLength={16} value={manual[k]} onChange={e=>choose({...manual,[k]:e.target.value})}/></label>)}</div>
        <small>本次修改的消耗和扣点只用于试算。调整周期、切换账户或离开本页会恢复原值。</small></div>}
+      {r.dailyOwnership&&!r.missing&&<p className="sub">按每日实际归属的账户计算，仅含增速和增量。素材返点与对客扣点未自动计入。</p>}
       {path&&!custom&&<div className="row">
         <small role="status" className={matched?'':'rb-warn'}>
           {override!=null?(override===''?'已清除扣点 · ':'手填试算 · '):''}{source}
           {matched?' · '+(bps/100).toFixed(2)+'%':''}
         </small>
         {matched&&override!=null&&<Button kind="link" onClick={()=>setPct(undefined)}>恢复合同费率</Button>}
-        {!terms.loading&&<Button kind="link" onClick={terms.retry}>重新核对合同</Button>}
+        {terms.error&&<Button kind="link" onClick={terms.retry}>重试</Button>}
       </div>}
       <div className="rb-result">
         <div className="rb-total">
           <span>平台返点合计</span>
-          <strong>{r.missing?(custom?'请检查金额':'资料不全'):r.zeroBase?'两种试算':money(r.bonus)}</strong>
-          <small>{r.missing?'数据不足，暂不计算':r.zeroBase?'参照期消耗为零':'增速返点与增量返点之和'}</small>
+          <strong>{r.missing?(custom?'请检查金额':'未取得'):r.zeroBase?'两种试算':money(r.bonus)}</strong>
+          <small>{r.missing?'缺报不补零':r.zeroBase?'参照期消耗为零':'增速返点与增量返点之和'}</small>
         </div>
         <div className="rb-field">
           <label htmlFor="rb-pct">对客扣点<span>（选填）</span></label>
@@ -142,7 +143,7 @@ export function Rebate({ids,day,setDay,pct:override,setPct,range,setRange,contra
         <summary><IconInfoCircle size={16}/>查看计算规则<IconChevronDown size={15}/></summary>
         <p>按所选账户合并消耗后，分别计算两个周期的日均消耗。各项奖励独立四舍五入到分。</p>
         <p>增速返点 = 激励期总消耗 × 1% × 达成比例。达成比例按日均增速 ÷ 15% 计算，最低为零，最高为 100%。</p>
-        <p>增量返点 = 两期日均消耗的正差额 × 激励期天数 × 1.5%。素材不重复计奖。</p>
+        <p>增量返点 = 两期日均消耗的正差额 × 激励期天数 × 1.5%。不含素材返点。</p>
         <p>对客返点 = 激励期总消耗 × 对客扣点。未填扣点时只显示平台奖励，明确填写 0 时不扣减。</p>
       </details>
     </div>

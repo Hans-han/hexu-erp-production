@@ -25,7 +25,9 @@ export function parseEvidence(raw,balance,report,rows){
     }
     if(!row.editable_split)fail('昨日全域日报缺失或归属冲突。')
     if(!x&&!y||[x,y].some(v=>v&&!money.test(v)))fail('请至少输入一项有效金额。')
-    if(row.latest.grant_source==='方舟昨日全域'&&x)fail('已有核实的全域赠款，请留空第一项金额。')
+    if((x&&row.latest.roi2_split_issue)||(y&&row.latest.standard_split_issue))fail('推广分项冲突，请先核对同日千川原表。')
+    if(row.latest.standard_official&&y)fail('已有核实的标准推广消耗，请留空第二项金额。')
+    if((row.latest.grant_official||row.latest.grant_source==='方舟昨日全域')&&x)fail('已有核实的全域赠款，请留空第一项金额。')
     const cents=s=>{const [a,b='']=s.split('.');return 100*Number(a)+Number(b.padEnd(2,'0'))}
     if(x&&cents(x)>row.yesterday_cents)fail('全域赠款超过全域消耗。')
     return {...common,action:'split',grant:x,standard:y,cost_cents:row.yesterday_cents,day:report.summary.end,version:row.split_version}

@@ -1,6 +1,6 @@
 """Receivable work queue. Never infer a debt from spend, a sale or a wallet."""
 from access import can_finance, sample_editor
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 import hashlib
 import json
 import os
@@ -30,6 +30,8 @@ def init(db):
         actor TEXT NOT NULL, employee_id INTEGER NOT NULL, day TEXT NOT NULL,
         note TEXT NOT NULL, days INTEGER, next_day TEXT);
     CREATE INDEX IF NOT EXISTS cd_events_item ON cd_events(item,id);
+    CREATE TABLE IF NOT EXISTS cd_reminder_times(
+        event_id INTEGER PRIMARY KEY REFERENCES cd_events(id), at_time TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS cd_assignments(
         event_id INTEGER PRIMARY KEY REFERENCES cd_events(id),
         recipient_id INTEGER NOT NULL REFERENCES erp_users(id), recipient TEXT NOT NULL);
@@ -69,11 +71,15 @@ def _text(data, key, label, size=100):
 
 def _access(who):
     role = who['role']
-    if role not in ('admin','finance','viewer','editor','operations') or (
+    if role not in ('admin','finance','viewer','editor','operations','sales') or (
             'ad_scoped' in who.keys() and who['ad_scoped']):
         raise ValueError('当前账号未开放应收工作台')
     import server
     personal = server.is_unified(who) or employee_feishu._personal(who['name'])
+    if role=='sales':
+        if not personal or who['name'].casefold()=='preview':
+            raise PermissionError('请使用个人销售账号')
+        return dict(finance=False,sales=True,source=False,ads=False,split=False)
     if not personal and who['name'].casefold() != 'preview':
         raise ValueError('请使用员工账号')
     real = os.getenv('ERP_DEMO','0') == '0'
@@ -104,7 +110,7 @@ def _can_tag(row, actor, access):
 
 
 def _assignees(db):
-    """Only active personal sales staff who can actually follow the assigned bill."""
+    """Resolve recipients again on assignment, using their current effective access."""
     import business_desks
     import staff_modules
     import server
@@ -113,17 +119,23 @@ def _assignees(db):
         return []
     members = db.execute("""SELECT u.id, u.name, COALESCE(p.display_name,'') AS display_name,
         COALESCE(j.job,u.role) AS role, 0 AS ad_scoped FROM erp_users u
-        LEFT JOIN erp_job_roles j ON j.user_id=u.id
+        LEFT JOIN erp_job_roles j ON j.user_id=u.id AND u.role='editor'
         LEFT JOIN erp_user_profiles p ON p.user_id=u.id
-        WHERE u.role='editor' AND COALESCE(j.job,u.role) IN ('operations','editor')
-        AND NOT EXISTS(SELECT 1 FROM erp_disabled_users WHERE user_id=u.id)
+        WHERE NOT EXISTS(SELECT 1 FROM erp_disabled_users WHERE user_id=u.id)
         AND NOT EXISTS(SELECT 1 FROM portal_users WHERE user_id=u.id)
         AND NOT EXISTS(SELECT 1 FROM staff_ad_scopes WHERE user_id=u.id AND restricted=1)
         ORDER BY display_name,u.name""")
-    return [dict(name=m['name'], id=m['id'], display_name=m['display_name'], role=m['role'])
-            for m in members if not server.reserved_staff(m['name'])
-            and business_desks.allowed(m, business_desks.COLLECTION, True)
-            and ((selected := staff_modules.selection(db, m)) is None or 'collection' in selected)]
+    recipients = []
+    for member in members:
+        m = server.effective_staff(member)
+        if not server.is_unified(m) and (m['role'] not in ('operations','editor') or server.reserved_staff(m['name'])):
+            continue
+        if not business_desks.allowed(m, business_desks.COLLECTION, True):
+            continue
+        selected = staff_modules.selection(db, m)
+        if selected is None or 'collection' in selected:
+            recipients.append(dict(name=m['name'], id=m['id'], display_name=m['display_name'], role=m['role']))
+    return recipients
 
 
 def _tag_note(raw, row, rows):
@@ -240,7 +252,8 @@ def _lines(db, access, bill_keys=None):
                           client=record['client'], brand=record['brand'], issued=record['issued'],
                           principal=record['principal'], received=record['received'], origin='吉客云',
                           issue=issue, amount=old.get('amount'), writeoff=old.get('writeoff'),
-                          verified_by=record['actor'])
+                          verified_by=record['actor'],
+                          partially_written=bool((comparable.get(item) or {}).get('writeoff')=='部分核销'))
     # Keep like-numbered documents visible but never pursue both sources at once.
     native = {sales_receivables.norm(r['bill'].split(' / ')[0]) for r in rows.values() if r['origin']=='ERP'}
     for r in rows.values():
@@ -249,9 +262,11 @@ def _lines(db, access, bill_keys=None):
     sales_receivables.add_rows(db,rows,access,bill_keys)
     today = trade.today()
     for row in rows.values():
-        row.update(owner=None, owner_id=None, due=None, next_day=None, days=None, note='', event=0, tags=[])
-    for e in db.execute("""SELECT e.*,a.recipient_id,a.recipient FROM cd_events e
-                            LEFT JOIN cd_assignments a ON a.event_id=e.id ORDER BY e.id"""):
+        row.update(owner=None, owner_id=None, due=None, next_day=None, next_at=None,
+                   days=None, note='', event=0, tags=[])
+    for e in db.execute("""SELECT e.*,a.recipient_id,a.recipient,t.at_time FROM cd_events e
+                            LEFT JOIN cd_assignments a ON a.event_id=e.id
+                            LEFT JOIN cd_reminder_times t ON t.event_id=e.id ORDER BY e.id"""):
         row = rows.get(e['item'])
         if row is None:
             continue
@@ -260,16 +275,19 @@ def _lines(db, access, bill_keys=None):
         if e['kind'] == 'claim':
             row.update(owner=e['actor'], owner_id=e['employee_id'])
         if e['kind'] == 'assign':
-            row.update(owner=e['recipient'], owner_id=e['recipient_id'], next_day=None, note='')
+            row.update(owner=e['recipient'], owner_id=e['recipient_id'], next_day=None, next_at=None, note='')
         if e['kind'] == 'release':
             # Follow-up reminders belong to the claimant. Keep the bill tags and audit history.
-            row.update(owner=None, owner_id=None, next_day=None, note='')
+            row.update(owner=None, owner_id=None, next_day=None, next_at=None, note='')
         if e['kind'] == 'tags':
             row['tags'] = e['note'].split('、') if e['note'] else []
         if e['days'] is not None:
             row.update(days=e['days'])
         if e['kind'] == 'follow':
-            row.update(next_day=e['next_day'], note=e['note'])
+            row['note'] = e['note']
+        if e['kind'] in ('follow','reminder','cancel_reminder'):
+            when = e['next_day'] + 'T' + e['at_time'] if e['next_day'] and e['at_time'] else None
+            row.update(next_day=e['next_day'], next_at=when)
         row['event'] = e['id']
     for row in rows.values():
         amount = row['principal']
@@ -288,15 +306,71 @@ def _lines(db, access, bill_keys=None):
         row.setdefault('returned', 0 if amount is not None else None)
         row.update(balance=balance, due=due.isoformat() if due else None, status=status,
                    active=bool(balance and balance > 0 and not row['issue']))
-        row['version'] = _key(row)
+        # Do not invalidate outstanding finance approvals on upgrade. A changed
+        # reminder is already versioned by its immutable event ID.
+        row['version'] = _key({k:v for k,v in row.items() if k not in ('next_at','partially_written')})
+        row['settlement'] = _settlement(row)
+        row.pop('partially_written',None)
+        if not (row['active'] or row['tracking']):
+            row.update(next_day=None, next_at=None)
     return rows, info
+
+
+def _visible_rows(db, actor, access):
+    rows, info = _lines(db,access)
+    if actor['role']!='sales':
+        return rows, info
+    # Calculate duplicate/hold/payment state against the full ledger first,
+    # then project the same permitted set for filters, counts and every write.
+    import sales_scope
+    eligible = {key[1:]:row for key,row in rows.items() if key.startswith('S')
+                and row['origin']=='销售对账' and row['owner_id'] in (None,actor['id'])}
+    visible = sales_scope.visible_ids(db,actor,list(eligible))
+    return {row['item']:row for key,row in eligible.items() if key in visible},dict(state='restricted')
+
+
+def _settlement(row):
+    """Raw writeoff and internal receipt state are independent of collection eligibility."""
+    if row['status'] in ('需复核','多收待核'):
+        return 'review'
+    if row['status'] in ('已收齐','已核销'):
+        return 'paid'
+    if row['principal'] is None:
+        if row['issue']:
+            return 'review'
+        return {'部分核销':'partial','未核销':'unpaid'}.get(row.get('writeoff'),'review')
+    return 'partial' if row['received'] > 0 or row.get('partially_written') else 'unpaid'
+
+
+def _now():
+    return datetime.now(trade.TZ)
+
+
+def _schedule(data, today):
+    value = data.get('next_at')
+    try:
+        at = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        raise ValueError('请填写提醒日期和时间') from None
+    if at.tzinfo is not None or at.isoformat(timespec='minutes') != value or at.second or at.microsecond:
+        raise ValueError('提醒时间请按北京时间填写到分钟')
+    if value <= today + 'T' + _now().strftime('%H:%M'):
+        raise ValueError('请选择晚于当前时间的提醒时间')
+    return value[:10], value[11:]
+
+
+def _reminder(row, actor, access):
+    if (access['sales'] and (access['finance'] or row['owner_id']==actor['id'])
+            and (row['active'] or row['tracking']) and row['owner_id'] and row['next_day']):
+        return row['next_at'] or row['next_day']+'T00:00'
+    return ''
 
 
 def _details(db, row, access):
     item = row['item']
     if access['sales']:
-        row['events'] = trade.rows(db, """SELECT day,kind,actor,note,next_day,days FROM cd_events
-            WHERE item=? ORDER BY id DESC LIMIT 25""", (item,))
+        row['events'] = trade.rows(db, """SELECT day,kind,actor,note,next_day,days,t.at_time FROM cd_events e
+            LEFT JOIN cd_reminder_times t ON t.event_id=e.id WHERE item=? ORDER BY e.id DESC LIMIT 25""", (item,))
         for event in row['events']:
             if event['kind'] == 'tags':
                 event['note'] = '当前标签 ' + event['note'] if event['note'] else '已清空标签'
@@ -374,29 +448,52 @@ def _aging(rows, as_of):
 
 
 def _queue(db, data, actor, access):
-    rows, info = _lines(db, access)
+    rows, info = _visible_rows(db,actor,access)
     today = trade.today().isoformat()
+    now = _now()
+    minute = today + 'T' + now.strftime('%H:%M')
+    next_at = None
+    for row in rows.values():
+        when = _reminder(row, actor, access)
+        row['reminder_due'] = bool(when and when <= minute)
+        if when > minute and (not next_at or when < next_at):
+            next_at = when
+    until_next = None
+    if next_at:
+        until_next = max(1, int((datetime.fromisoformat(next_at) -
+                                 datetime.fromisoformat(minute)).total_seconds()) - now.second)
+    if data.get('view') == 'reminders':
+        return dict(due=sum(r['reminder_due'] for r in rows.values()), seconds_to_next=until_next)
     q = str(data.get('q', '')).strip().casefold()
     # Account handoff links must never mix names like sales1 and sales10.
     owner = None
     if q.startswith('负责人='):
         owner = str(data['q']).strip()[4:]
         q = ''
+    exact_bill = None
+    if q.startswith('应收单号='):
+        exact_bill, q = q[5:], ''
     selected = _tag(data['tag']).casefold() if data.get('tag', '') != '' else ''
     age = data.get('age', '')
     as_of = date.fromisoformat(today)
     if age and age not in _AGING:
         raise ValueError('无效的逾期区间')
     status = data.get('filter', 'all')
+    settlement = data.get('settlement','')
+    settlement_counts = dict.fromkeys(('unpaid','partial','paid','review'),0)
+    if settlement != '' and settlement not in settlement_counts:
+        raise ValueError('无效的核销状态')
     filters = dict(all=lambda r: True, open=lambda r:r['active'],
                    pending=lambda r:r['status'] in ('待确认','需复核'),
                    late=lambda r:r['status'] == '已逾期',
                    near=lambda r:r['status'] in ('临近到期','今日到期'),
                    free=lambda r:r['active'] and not r['owner'],
                    mine=lambda r:(r['active'] or r['tracking']) and r['owner_id']==actor['id'],
-                   follow=lambda r:(r['active'] or r['tracking']) and r['next_day'] and r['next_day']<=today
-                                    and (access['finance'] or r['owner_id']==actor['id']),
+                   follow=lambda r:r['reminder_due'],
                    closed=lambda r:r['status'] in ('已收齐','已核销'))
+    term = order_snapshot.search_query(data.get('q',''),120) if q else ''
+    if isinstance(term,tuple):
+        q = ''
     if status not in filters or len(q)>120:
         raise ValueError('无效的应收筛选条件')
     # Count from the unpaginated, permission-scoped pool. A second tag does not
@@ -406,14 +503,22 @@ def _queue(db, data, actor, access):
     tag_counts = dict.fromkeys(tag_names.values(), 0)
     matches = []
     for r in rows.values():
+        if exact_bill is not None and (r['origin'] != '销售对账' or r['bill'].casefold() != exact_bill):
+            continue
         if owner is not None and (r['owner'] != owner or not (r['active'] or r['tracking'])):
             continue
         if age and _age_band(r, as_of) != age:
             continue
         if any(data.get(k) and data[k] != r[k] for k in ('client','brand','origin')):
             continue
-        if (q and not any(q in (r.get(k) or '').casefold() for k in ('client','brand','bill','owner','company','order_no','sku'))
+        if isinstance(term,tuple) and not order_snapshot.matches_pair(r,term):
+            continue
+        if (q and not any(q in (r.get(k) or '').casefold() for k in ('client','brand','bill','owner','company','order_no','sku','web_order_no'))
                 and not any(q in name.casefold() for name in r['tags'])):
+            continue
+        if filters[status](r) and (not selected or any(selected == name.casefold() for name in r['tags'])):
+            settlement_counts[r['settlement']] += 1
+        if settlement and r['settlement'] != settlement:
             continue
         if filters[status](r):
             for name in r['tags']:
@@ -430,6 +535,8 @@ def _queue(db, data, actor, access):
     order = ['已逾期','今日到期','临近到期','未设账期','未到期','需复核','待确认']
     matches.sort(key=lambda r:(order.index(r['status']) if r['status'] in order else 10,
                                 r['due'] or '', r['client'], r['brand'], r['bill']))
+    if status == 'follow':
+        matches.sort(key=lambda r:_reminder(r,actor,access))
     offset = trade.integer(data.get('offset', 0), '起始位置', 0, 1_000_000)
     if data.get('view') == 'assistant_pool':
         from assistant_collection import pool_page
@@ -452,10 +559,20 @@ def _queue(db, data, actor, access):
         _details(db, row, access)
         row['can_tag'] = _can_tag(row, actor, access)
         row['mine'] = row.pop('owner_id') == actor['id']
+        if actor['role']=='sales':
+            row['can_tag'] = False
+            row.pop('verified_by',None)
+            row['events'] = [e for e in row.get('events',()) if e['actor']==actor['name']
+                             and e['kind'] in ('claim','release','follow','reminder','cancel_reminder')]
+            row['note'] = next((e['note'] for e in row['events'] if e['kind']=='follow'), '') if row['mine'] else ''
+        if not (access['finance'] or row['mine']):
+            row.update(next_at=None, next_day=None)
+            for event in row.get('events', []):
+                event.update(next_day=None, at_time=None)
         row.pop('snapshot',None)
     tags = [dict(name=k, count=v) for k, v in sorted(tag_counts.items(), key=lambda t:(-t[1],t[0]))]
     basis = None
-    if not rows and (access['sales'] or access['ads']):
+    if not rows and actor['role']!='sales' and (access['sales'] or access['ads']):
         # Show why the pool can be empty alongside thousands of sales. No
         # customer, amount or line detail is pulled into this unfiltered count.
         snap = order_snapshot.page(os.getenv('ERP_JKY_ORDERS_FILE'))
@@ -464,10 +581,12 @@ def _queue(db, data, actor, access):
             basis['registered'] = db.execute('SELECT count(*) FROM sd_lines').fetchone()[0]
     return dict(rows=shown, total=len(matches), offset=offset, today=today, source=info, basis=basis,
                 assignees=_assignees(db) if actor['role']=='admin' and access['sales'] else None,
-                counts=counts, tags=tags,
+                counts=counts, tags=tags, settlement_counts=settlement_counts,
+                seconds_to_next=until_next, now=minute,
                 pending=sum(r['status'] in ('待确认','需复核') for r in matches),
                 clients=sorted({r['client'] for r in rows.values()}),
-                brands=sorted({r['brand'] for r in rows.values() if r['brand']}),
+                brands=sorted({r['brand'] for r in rows.values() if r['brand']
+                               and (not data.get('client') or r['client']==data['client'])}),
                 groups=list(summary.values()), aging=_aging(matches, as_of))
 
 
@@ -567,7 +686,7 @@ def _allocate(db, who, data, today):
 def _write(db, who, data, access, dual):
     today = trade.today().isoformat()
     action = data.get('action')
-    if action not in ('claim','assign','release','follow','tags','term','verify','recheck','collect','split'):
+    if action not in ('claim','assign','release','follow','reminder','cancel_reminder','tags','term','verify','recheck','collect','split'):
         raise ValueError('未知催收操作')
     if not access['sales'] or (action in ('term','verify','recheck','collect','split') and not access['finance']):
         raise PermissionError('当前岗位未开放该操作')
@@ -583,14 +702,14 @@ def _write(db, who, data, access, dual):
             raise ValueError('该岗位无权分配千川回款')
         return _allocate(db, who, data, today)
     item = _text(data,'item','应收单')
-    rows, _ = _lines(db, access)
+    rows, _ = _visible_rows(db,who,access)
     row = rows.get(item)
     if not row or row['version'] != data.get('version'):
         raise ValueError('应收版本已变化，请刷新核对账单和负责人')
     if (action not in ('verify','recheck') and not row['active']
-            and not (row['tracking'] and action in ('follow','release'))):
+            and not (row['tracking'] and action in ('follow','release','reminder','cancel_reminder'))):
         raise ValueError('仅可处理已确认且尚有未收余额的单据')
-    note, days, next_day = '', None, None
+    note, days, next_day, at_time = '', None, None, None
     if action == 'recheck':
         if not row.get('can_review') or data.get('confirmed') is not True:
             raise ValueError('仅可复核已超出当月同步范围的历史应收，须另行核实原单')
@@ -606,7 +725,7 @@ def _write(db, who, data, access, dual):
             raise ValueError('请确认新的跟进责任人')
         recipient = next((m for m in _assignees(db) if m['name'] == data.get('assignee')), None)
         if not recipient:
-            raise ValueError('请选择在职且可以跟进应收的运营或编辑账号')
+            raise ValueError('请选择已启用且有应收跟进权限的内部账号')
         if row['owner_id'] == recipient['id']:
             raise ValueError('该员工已是本单负责人')
         note = f"{row['owner'] or '待认领'} → {recipient['name']} · " + _text(data,'note','分配原因',180)
@@ -616,12 +735,27 @@ def _write(db, who, data, access, dual):
         if data.keys() - {'_actor','item','version','action','tags'}:
             raise ValueError('应收标签表单含额外字段，请刷新后重试')
         note = _tag_note(data.get('tags'), row, rows)
-    elif action in ('release','follow'):
+    elif action in ('release','follow','reminder','cancel_reminder'):
         if not row['owner'] or (row['owner_id'] != who['id'] and who['role'] != 'admin'):
+            if action in ('reminder','cancel_reminder'):
+                raise PermissionError('请由认领人或管理员设置提醒')
             raise ValueError('请由认领人跟进或释放')
+        if action in ('reminder','cancel_reminder'):
+            allowed = {'_actor','item','version','action'}
+            if action=='reminder':
+                allowed.add('next_at')
+                next_day, at_time = _schedule(data,today)
+            elif not row['next_day']:
+                raise ValueError('该账单没有待处理的提醒')
+            if data.keys() - allowed:
+                raise ValueError('提醒表单含额外字段，请刷新后重试')
         if action == 'follow':
             note = _text(data, 'note', '跟进记录', 240)
-            if data.get('next_day'):
+            if data.get('next_at'):
+                if data.get('next_day'):
+                    raise ValueError('只能指定一个提醒时间')
+                next_day, at_time = _schedule(data,today)
+            elif data.get('next_day'):
                 next_day = trade.date_value(data['next_day'], '下次跟进日')
                 if next_day < today:
                     raise ValueError('下次跟进日不能早于今天')
@@ -658,11 +792,14 @@ def _write(db, who, data, access, dual):
         _record(db, proof)
     event = db.execute("""INSERT INTO cd_events(item,kind,actor,employee_id,day,note,days,next_day)
         VALUES(?,?,?,?,?,?,?,?)""", (item,action,who['name'],who['id'],today,note,days,next_day))
+    if at_time:
+        db.execute('INSERT INTO cd_reminder_times(event_id,at_time) VALUES(?,?)',(event.lastrowid,at_time))
     if action == 'assign':
         db.execute('INSERT INTO cd_assignments VALUES(?,?,?)',
                    (event.lastrowid, recipient['id'], recipient['name']))
         return '已分配给 ' + recipient['name'] + '，原标签和跟进历史已保留'
     return {'claim':'已认领，进入我的跟进','release':'已释放认领','follow':'已保存跟进记录',
+            'reminder':f'将于 {next_day} {at_time} 在 ERP 内提醒（北京时间）','cancel_reminder':'已取消本单提醒',
             'tags':'已更新应收标签','term':'已更新本单账期','verify':'已加入内部催收清单，未改吉客云',
             'recheck':'历史应收已按外部凭据复核，仅当日有效',
             'collect':'已登记核销，未改吉客云'}[action]
@@ -670,6 +807,20 @@ def _write(db, who, data, access, dual):
 
 def handle(db, who, method, data):
     access = _access(who)
+    if who['role']=='sales':
+        if method=='GET':
+            if data.get('view','') not in ('','reminders'):
+                raise PermissionError('请通过本人的销售应收清单查询')
+        elif method!='POST' or data.get('action') not in ('claim','release','follow','reminder','cancel_reminder'):
+            raise PermissionError('仅允许本人跟进已归属订单')
+    if method == 'GET' and data.get('view') == 'reminders':
+        if not access['sales']:
+            raise PermissionError('当前岗位未开放跟进提醒')
+        if data.keys()-{'view'}:
+            raise ValueError('提醒概览不接受筛选参数')
+        if not db.execute('SELECT 1 FROM cd_events WHERE next_day IS NOT NULL LIMIT 1').fetchone():
+            return dict(due=0,seconds_to_next=None)
+        return _queue(db,data,who,access)
     if method == 'GET' and data.get('view') in ('assistant_pool', 'assistant_split'):
         import assistant_collection
         return assistant_collection.read(db, who, data, access, _queue)

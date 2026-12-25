@@ -45,6 +45,15 @@ class QcScheduleTests(unittest.TestCase):
         mock_collect.assert_called_once()
         self.assertEqual(mock_collect.call_args.kwargs["day"], "2026-12-13")
 
+    def test_normal_schedule_ignores_historical_gaps_even_with_start_day(self):
+        self._write_start_day("2026-12-01")
+        with patch("qc_collect._beijing_today",return_value=dt.date(2026,12,14)),patch(
+            "qc_collect.run_collect",return_value={"status":"created"}
+        ) as collect:
+            result=qs.run_schedule(state_dir=self.state_dir,start_day_path=self.start_day_path,min_request_interval=0)
+        self.assertEqual(result["backfilled"],[])
+        self.assertEqual([call.kwargs["day"] for call in collect.call_args_list],["2026-12-13"])
+
     def test_backfill_most_recent_max_two_cross_month_and_respects_start_day(self):
         # Today 2026-12-02 -> yesterday is 2026-12-01.
         # start-day = 2026-11-28. 2026-11-30 already exists.
@@ -62,7 +71,7 @@ class QcScheduleTests(unittest.TestCase):
         ):
             res = qs.run_schedule(
                 state_dir=self.state_dir,
-                start_day_path=self.start_day_path,
+                start_day_path=self.start_day_path, backfill=True,
                 min_request_interval=0,
             )
         self.assertEqual(called_days, ["2026-12-01", "2026-11-29", "2026-11-28"])
@@ -86,7 +95,7 @@ class QcScheduleTests(unittest.TestCase):
         ):
             qs.run_schedule(
                 state_dir=self.state_dir,
-                start_day_path=self.start_day_path,
+                start_day_path=self.start_day_path, backfill=True,
                 min_request_interval=0,
             )
         self.assertEqual(called_days, ["2026-12-13", "2026-12-12"])
@@ -99,7 +108,7 @@ class QcScheduleTests(unittest.TestCase):
         ):
             qs.run_schedule(
                 state_dir=self.state_dir,
-                start_day_path=self.start_day_path,
+                start_day_path=self.start_day_path, backfill=True,
                 min_request_interval=0,
             )
         self.assertEqual(called_days, ["2026-12-13", "2026-12-12", "2026-12-11"])
@@ -120,7 +129,7 @@ class QcScheduleTests(unittest.TestCase):
             with self.assertRaises(qc.CollectError):
                 qs.run_schedule(
                     state_dir=self.state_dir,
-                    start_day_path=self.start_day_path,
+                    start_day_path=self.start_day_path, backfill=True,
                     min_request_interval=0,
                 )
         self.assertEqual(called_days, ["2026-12-13", "2026-12-12"])
@@ -133,7 +142,7 @@ class QcScheduleTests(unittest.TestCase):
             with self.assertRaises(qc.CollectError):
                 qs.run_schedule(
                     state_dir=self.state_dir,
-                    start_day_path=self.start_day_path,
+                    start_day_path=self.start_day_path, backfill=True,
                     min_request_interval=0,
                 )
             mock_y.assert_called_once()
@@ -144,14 +153,14 @@ class QcScheduleTests(unittest.TestCase):
             "qc_collect.run_collect", return_value={"status": "created"}
         ):
             with self.assertRaises(qs.ScheduleError):
-                qs.run_schedule(state_dir=self.state_dir, start_day_path=self.start_day_path, min_request_interval=0)
+                qs.run_schedule(state_dir=self.state_dir, start_day_path=self.start_day_path, backfill=True, min_request_interval=0)
 
         self._write_start_day("not-a-date", mode=0o600)
         with patch("qc_collect._beijing_today", return_value=dt.date(2026, 12, 14)), patch(
             "qc_collect.run_collect", return_value={"status": "created"}
         ):
             with self.assertRaises(qs.ScheduleError):
-                qs.run_schedule(state_dir=self.state_dir, start_day_path=self.start_day_path, min_request_interval=0)
+                qs.run_schedule(state_dir=self.state_dir, start_day_path=self.start_day_path, backfill=True, min_request_interval=0)
 
 
 if __name__ == "__main__":

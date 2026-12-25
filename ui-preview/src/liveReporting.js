@@ -1,5 +1,5 @@
 // Queries on the currently selected day's company/account directory. Monetary values are fen.
-import {allIds, calc, companyAccounts, companyCost, ownedSpend, overviewCost, shift, spend} from './liveModel.js'
+import {allIds, calc, calculateDailyOwnership, companyAccounts, companyCost, ownedSpend, overviewCost, shift, spend} from './liveModel.js'
 
 export {allIds, accountList, overviewCost} from './liveModel.js'
 
@@ -25,9 +25,11 @@ export const monthStart = day => day.slice(0,8)+'01'
 export const defaults = (day,n=7) => ({
   start:shift(day,1-n), end:day, refStart:shift(day,1-2*n), refEnd:shift(day,-n)
 })
-export function period(ids, day, range=null, pct=null) {
+export function period(ids, day, range=null, pct=null, {fixedOnly=false}={}) {
   const {start,end,refStart,refEnd} = range || defaults(day)
-  return calc(ids,start,end,refStart,refEnd,pct)
+  const strict = calc(ids,start,end,refStart,refEnd,pct)
+  if (!strict.missing || strict.invalidPeriod || !ids?.companyId || ids.fixed || fixedOnly) return strict
+  return calculateDailyOwnership(ids.companyId,start,end,refStart,refEnd,pct)
 }
 
 export function cost(ids, day) {

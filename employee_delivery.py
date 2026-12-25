@@ -1,4 +1,5 @@
 """Personal ERP cards. No external recipient, model output or table supplied by the client."""
+import base64
 import hashlib
 import hmac
 import json
@@ -20,6 +21,8 @@ MESSAGES = {
     'failed': '本次未发出，请检查应用配置和绑定状态。',
 }
 LIMIT = 96 * 1024
+XLSX_LIMIT = 4 * 1024 * 1024
+XLSX_RPC_LIMIT = 4 * ((XLSX_LIMIT + 2) // 3) + 4096
 
 
 def init(db):
@@ -57,10 +60,11 @@ def _rpc(path, payload):
     if not path or not os.path.isabs(path):
         raise ValueError('飞书服务尚未启用')
     raw = _bytes(payload)
-    if len(raw) > LIMIT:
+    attachment = payload.get('action') == 'daily_xlsx'
+    if len(raw) > (XLSX_RPC_LIMIT if attachment else LIMIT):
         raise ValueError('请缩小查询范围')
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-        sock.settimeout(20)
+        sock.settimeout(45 if attachment else 20)
         sock.connect(path)
         sock.sendall(raw)
         sock.shutdown(socket.SHUT_WR)
@@ -89,6 +93,14 @@ def _call(body):
 def exchange(code, verifier):
     try:
         reply = _call(dict(action='exchange', code=code, verifier=verifier))
+        if set(reply) == {'pairing_error'}:
+            reasons = {'token': '飞书授权码兑换失败，请重新扫码授权',
+                       'profile': '读取飞书身份失败，请检查应用可用范围和用户信息权限',
+                       'missing': '飞书未返回完整身份，请检查应用的用户信息权限',
+                       'tenant': '请切换到接入应用所属的飞书账号或组织'}
+            reason = reply['pairing_error']
+            if reason in reasons:
+                raise feishu_sso.Denied(403 if reason == 'tenant' else 502, reasons[reason])
         if set(reply) == {'tenant_key', 'open_id', 'name'}:
             return reply
     except (TypeError, ValueError, OSError, RecursionError):
@@ -153,11 +165,26 @@ def _status(row):
 
 
 def _outbound(db, who, target, request_id, card, env=None, *, guard=None):
+    return _dispatch(db, who, target, request_id, dict(action='send', card=render(card)), env, guard)
+
+
+def _daily_file(db, who, target, request_id, day, workbook, *, guard):
+    """Internal scheduler only. The HTTP endpoint has no file, path or recipient parameter."""
+    if not isinstance(workbook, bytes) or not 0 < len(workbook) <= XLSX_LIMIT:
+        raise ValueError('日报文件为空或超过 4 MiB')
+    payload = dict(action='daily_xlsx', day=day, workbook=base64.b64encode(workbook).decode('ascii'))
+    return _dispatch(db, who, target, request_id, payload, None, guard)
+
+
+def _fingerprint(content):
+    return hashlib.sha256(_bytes(content)).hexdigest()
+
+
+def _dispatch(db, who, target, request_id, payload, env, guard):
     """Commit intent first. Never hold the SQLite writer lock during external I/O."""
     from server import ResponseError
     now = int(time.time())
-    body = render(card)
-    fingerprint = hashlib.sha256(_bytes(body)).hexdigest()
+    fingerprint = _fingerprint(payload.get('card', payload))
     found = db.execute('SELECT * FROM employee_sends WHERE request_id=?', (request_id,)).fetchone()
     if found:
         if (found['user_id'], found['binding_id'], found['fingerprint']) != (
@@ -195,7 +222,7 @@ def _outbound(db, who, target, request_id, card, env=None, *, guard=None):
         db.commit()
         if current == target and enabled():
             status = 'unknown'
-            reply = _call(dict(action='send', open_id=target['open_id'], event_id=request_id, card=body))
+            reply = _call(dict(payload, open_id=target['open_id'], event_id=request_id))
             if reply.get('status') == 'accepted' and re.fullmatch(r'om_[a-zA-Z0-9_-]{1,128}', str(reply.get('message_id'))):
                 status = 'accepted'
             elif reply.get('status') == 'failed':

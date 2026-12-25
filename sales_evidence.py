@@ -85,14 +85,16 @@ def _validate_row(row):
     _check_text(goods_name, allow_empty=True)
     if not sku and not goods_name:
         raise ValueError('商品编码与名称不能同时为空')
-    if type(ordered_at) is not str or not _DT_RE.fullmatch(ordered_at):
-        raise ValueError('下单时间格式无效')
-    dt.datetime.fromisoformat(ordered_at)
+    if ordered_at != '' or not snapshot.LOCAL_EXPORT_END:
+        if type(ordered_at) is not str or not _DT_RE.fullmatch(ordered_at):
+            raise ValueError('下单时间格式无效')
+        dt.datetime.fromisoformat(ordered_at)
     if type(status) is not str or not _STATUS_RE.fullmatch(status):
         raise ValueError('状态码无效')
     if type(qty) is not int or not 1 <= qty <= 999999999:
         raise ValueError('销售件数无效')
-    amounts = dict(zip(snapshot.COLUMNS[7:], row[7:-1]))
+    amounts = dict(zip(snapshot.BASE_COLUMNS[7:],row[7:len(snapshot.BASE_COLUMNS)]))
+    snapshot.validate_extras(dict(zip(snapshot.EXTRA_DEFAULTS, row[len(snapshot.BASE_COLUMNS):-1])))
     validate_amounts(amounts)
     if type(words) is not str:
         raise ValueError('检索索引无效')
@@ -172,7 +174,7 @@ def _scan_snapshot(db, group, scope, term, offset, detail, cutoff):
         _, order_no, sku, goods_name, ordered_at, status, qty = row[:7]
         words = row[-1]
 
-        if cutoff and ordered_at > cutoff:
+        if cutoff and (ordered_at or snapshot.LOCAL_EXPORT_END) > cutoff:
             continue
         if term and term not in words:
             continue

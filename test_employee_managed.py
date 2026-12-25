@@ -56,10 +56,11 @@ class Managed(unittest.TestCase):
         self.addCleanup(mock.stop)
         os.environ.update(ERP_EMPLOYEE_MANAGED='1', ERP_EMPLOYEE_FEISHU_SOCKET=sock,
                           ERP_EMPLOYEE_FEISHU_SEND='1', ERP_EMPLOYEE_REPORTS='1')
-        self.params = dict(action='configure', confirm=True, company='本企业测试企业',
+        self.params = dict(action='configure', confirm=True,
                            app_id=fx.APP, app_secret='mock-application-secret')
+        self.display_name = '小破熊测试企业'
         self.responses = [dict(tenant_access_token='mock-bearer'),
-            dict(data=dict(tenant=dict(tenant_key=fx.TENANT, name=self.params['company']))),
+            dict(data=dict(tenant=dict(tenant_key=fx.TENANT, name=self.display_name))),
             dict(bot=dict(activate_status=2, open_id='ou_bot'))]
 
     def call(self, who='owner', data=None, status=200, origin=fx.ORIGIN):
@@ -87,12 +88,15 @@ class Managed(unittest.TestCase):
                          self.responses[:2]+[dict(bot=dict(activate_status=1))]):
             with patch.object(sso,'_request',side_effect=response):
                 self.call(data=self.params,status=400)
-        with patch.object(sso,'_request',side_effect=self.responses):
-            self.call(data=dict(self.params,company='其他公司'),status=400)
+        for bad in (dict(app_id=''), dict(app_secret=' '), dict(tenant_key=fx.TENANT)):
+            self.call(data=dict(self.params, **bad), status=400)
+        with patch.dict(os.environ, ERP_EMPLOYEE_EXCLUDED_APP=fx.APP):
+            self.call(data=self.params, status=400)
+        self.tls.assert_not_called()
         self.assertFalse(self.state.exists())
         with patch.object(sso,'_request',side_effect=self.responses) as provider:
             reply = self.call(data=self.params)
-            self.assertEqual(reply['setup']['company'],self.params['company'])
+            self.assertEqual(reply['setup']['company'], self.display_name)
             self.call(data=self.params,status=409)
             self.assertEqual(provider.call_count,3)
         self.assertEqual(self.state.stat().st_mode & 0o777,0o600)
@@ -101,6 +105,57 @@ class Managed(unittest.TestCase):
         self.assertNotIn('company',self.call('alice')['setup'])
         self.assertEqual(self.bind()['open_id'],fx.IDENTITY['open_id'])
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM period_subscriptions').fetchone()[0],0)
+
+    def test_legacy_name_cannot_choose_the_tenant_or_override_its_display_name(self):
+        tenant = self.responses[1]['data']['tenant']
+        tenant.update(name='用户123的组织', tenant_tag=2)
+        with patch.dict(os.environ, ERP_EMPLOYEE_FEISHU_COMPANY='过去指定的名称',
+                        ERP_EMPLOYEE_FEISHU_TENANT_KEY=''):
+            self.assertEqual(self.call()['setup']['company'], '')
+            with patch.object(sso, '_request', side_effect=self.responses):
+                reply = self.call(data=dict(self.params, company='浏览器缓存的旧名称'))
+        self.assertEqual(reply['setup']['company'], tenant['name'])
+        self.assertEqual(link._config()['tenant_key'], fx.TENANT)
+        self.assertNotIn('浏览器缓存的旧名称', self.state.read_text())
+        self.assertEqual(self.bind()['open_id'], fx.IDENTITY['open_id'])
+
+    def test_pairing_reasons_redact_provider_data(self):
+        with patch.object(sso, '_request', side_effect=self.responses):
+            self.call(data=self.params)
+        for replies, expected in [
+                ([sso.Denied(502, 'secret')], '授权码兑换失败'),
+                ([{'access_token':'secret'}, sso.Denied(502,'secret')], '读取飞书身份失败'),
+                ([{'access_token':'secret'}, {'data':{}}], '未返回完整身份'),
+                ([{'access_token':'secret'}, {'data':dict(fx.IDENTITY,tenant_key='other')}], '切换')]:
+            with patch.object(sso, '_request', side_effect=replies), self.assertRaises(sso.Denied) as err:
+                delivery.exchange('fixture','a'*43)
+            self.assertIn(expected, str(err.exception))
+            self.assertNotIn('secret', str(err.exception))
+
+    def test_missing_display_name_does_not_block_an_identified_account(self):
+        del self.responses[1]['data']['tenant']['name']
+        with patch.object(sso, '_request', side_effect=self.responses):
+            setup = self.call(data=self.params)['setup']
+        self.assertTrue(setup['configured'])
+        self.assertEqual(setup['company'], '')
+        self.assertEqual(self.bind()['open_id'], fx.IDENTITY['open_id'])
+
+    def test_tenant_identity_is_required_even_when_the_name_matches(self):
+        for bad in (None, '', 'invalid key', 'other_tenant'):
+            self.responses[1]['data']['tenant']['tenant_key'] = bad
+            with patch.object(sso, '_request', side_effect=self.responses) as api:
+                self.call(data=dict(self.params, company=self.display_name), status=400)
+                self.assertEqual(api.call_count, 2)
+            self.assertFalse(self.state.exists())
+
+    def test_existing_employee_link_prevents_setup_even_if_state_is_missing(self):
+        with self.db:
+            self.db.execute('INSERT INTO employee_feishu_links VALUES(?,?,?,?,?,?,?)',
+                            (2, fx.APP, fx.TENANT, 'ou_existing', '员***', 'existing', 1))
+        self.call(data=self.params, status=409)
+        self.call(data=dict(action='setup_start', confirm=True), status=409)
+        self.assertFalse(self.state.exists())
+        self.tls.assert_not_called()
 
     def test_relay_uses_verified_app_and_personal_recipient(self):
         with patch.object(sso,'_request',side_effect=self.responses):

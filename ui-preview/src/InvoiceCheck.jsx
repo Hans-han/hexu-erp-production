@@ -1,6 +1,6 @@
 import React, {useState} from 'react'
 import {Button, Tag, money} from './ui.jsx'
-import FourNames from './FourNames.jsx'
+import {NameSummary} from './FourNames.jsx'
 import InvoiceEvents from './InvoiceEvents.jsx'
 import './invoice-check.css'
 
@@ -12,8 +12,8 @@ function Fact({label,children}){
  return <div className="ic-fact"><small>{label}</small><strong>{children || '—'}</strong></div>
 }
 
-function NewTitle({save}){
- const [title,setTitle]=useState(''), [tax,setTax]=useState('')
+function NewTitle({save,preset=''}){
+ const [title,setTitle]=useState(preset), [tax,setTax]=useState('')
  const valid=!tax.trim() || /^[A-Za-z0-9]{8,24}$/.test(tax.trim())
  return <div className="sd-grid">
    <label>抬头名称<input value={title} onChange={e=>setTitle(e.target.value)} maxLength={120}/></label>
@@ -89,7 +89,7 @@ function checkTicket(p,actual,ledger,selected,cents,retain){
  return failures
 }
 
-export default function InvoiceCheck({data,row,save,readOnly=false,value,openIncoming}){
+export default function InvoiceCheck({data,row,save,readOnly=false,value,openIncoming,openNames}){
  const {line,totals,titles=[]}=data
  const last=line.invoice, issued=last?.issued
  const recheck=!!(last?.review||last?.flags?.length)
@@ -103,7 +103,9 @@ export default function InvoiceCheck({data,row,save,readOnly=false,value,openInc
  const incoming=retain?last:recorded
  const carry=actual?null:incoming
  const notNeeded=line.invoice_need==='none'&&!last
- const [p,set]=useState({title_id:actual?'':String(requested?request.title_id:last?.title?.id||''),kind:actual?'':kind,
+ const validTitles=titles.filter(t=>kind!=='专票'||!!t.tax)
+ const needsTax=kind==='专票'&&!!titles.length&&!validTitles.length
+ const [p,set]=useState({title_id:actual?'':String(requested?request.title_id:last?.title?.id||(validTitles.length===1?validTitles[0].id:'')),kind:actual?'':kind,
    no:carry?.in_no||'',name:carry?carry.incoming:actual?'':line.name_map?.incoming||'',
    qty:carry?String(carry.in_qty):'',amount:carry?(carry.in_amount/100).toFixed(2):'',
    receipt_qty:carry?String(carry.receipt_qty??''):'',receipt_ref:carry?.receipt_ref||'',
@@ -127,8 +129,8 @@ export default function InvoiceCheck({data,row,save,readOnly=false,value,openInc
  try{cents=value(p.amount,true)}catch{/* Show bad input beside the ticket before submitting. */}
  const failures=checkTicket(p,actual,{row,totals,line},selected,cents,retain)
  const matched=filling&&selected&&p.kind&&p.no.trim()&&p.name.trim()&&p.qty&&cents!=null&&!failures.length
- const invalidMapping=!last&&line.name_map&&data.alias_options&&!data.alias_options.products.some(product=>
-    Object.keys(line.name_map.product).every(k=>product[k]===line.name_map.product[k]))
+ const invalidMapping=!last&&line.name_map&&data.alias_options&&(data.alias_options.conflict||!data.alias_options.products.some(product=>
+    Object.keys(line.name_map.product).every(k=>product[k]===line.name_map.product[k])))
  const ready=!invalidMapping&&matched&&(!diff||(p.reason.trim()&&p.confirmed))&&(!actual||p.confirmed)
  const submit=()=>{
    if(!ready)return
@@ -151,10 +153,13 @@ export default function InvoiceCheck({data,row,save,readOnly=false,value,openInc
   {notNeeded?<p className="sd-hint">下游无需开票，仍可独立登记供方进项票。如需开票，请返回销售单调整「下游开票需求」。</p>:
    <p className="sub">{line.client} · 异名须由财务确认同一商品。进票对供货额，销票对售后净额。ERP 仅登记，不对外开票。</p>}
   {!last&&openIncoming&&<div className="row">
-    <Button kind="soft" onClick={openIncoming}>{recorded?'查看已登记进项':'单独登记进项票'}</Button>
-    {recorded&&<small>已带入供方票面资料。更正请到「进项与品名」。</small>}
+    <Button kind="soft" onClick={openIncoming}>{recorded?'查看已登记进项':data.incoming_draft?'核对进项草稿':'单独登记进项票'}</Button>
+    {data.incoming_draft&&<small>本行有进项草稿，尚未登记。在这里直接确认进销票会以本次核对为准并清除草稿。</small>}
+    {recorded&&<small>供方和进项品名取自已登记的进项发票。更正请到「进项与品名」。</small>}
   </div>}
-  <FourNames line={line} options={data.alias_options} save={save} edit={canAct&&!last}/>
+  <NameSummary mapping={last?.name_map||line.name_map}/>
+  {!last&&openNames&&<div className="between sd-hint"><span>开票品名　{line.name_map?.outgoing||row.goods_name}</span>
+   <Button kind="link" onClick={openNames}>核对四方品名</Button></div>}
   {!notNeeded&&block&&<p className="sd-error">{block}</p>}
   {recheck&&<p className="sd-error">{last.flags?.join('、')||'售后有变，请复核原申请'}。
     {reissue?'请按当前净额重新申请，原票与红字凭据保留在历史中。':
@@ -173,9 +178,10 @@ export default function InvoiceCheck({data,row,save,readOnly=false,value,openInc
     {recheck&&!issued&&edit&&<div>原进票 {last.in_no||'无票号'} · {last.incoming||'无品名'} · {pieces(last.in_qty)} · {money(last.in_amount)}</div>}
   </div>}
   <InvoiceEvents {...{line,totals,canAct,save,value}}/>
-  {edit&&!actual&&!line.closed&&<details open={!titles.length}>
-   <summary>新增客户抬头</summary>
-   <NewTitle save={save}/>
+  {edit&&!actual&&!line.closed&&<details open={!titles.length||needsTax}>
+   <summary>{needsTax?'专票需补充税号':'新增客户抬头'}</summary>
+   {needsTax&&<p>请核实抬头及税号，保存后可在销售单申请专票。原有抬头记录保留。</p>}
+   <NewTitle save={save} preset={needsTax&&titles.length===1?titles[0].title:''}/>
   </details>}
   {filling&&<KindAndTitle {...{actual,titles,p,change,requested}} locked={!actual&&!!kind}/>}
   <div className="ic-grid">
@@ -225,7 +231,7 @@ export default function InvoiceCheck({data,row,save,readOnly=false,value,openInc
      <label>开票备注<input value={p.note} maxLength={200} placeholder="选填" onChange={e=>set({...p,note:e.target.value})}/></label>}
    <div className="between">
     <small>{actual?'登记后锁定票面信息。':recorded?'本次沿用已登记进项，核对下游申请后提交。':'请按上游发票填写号码、品名、数量和金额。'}</small>
-    <Button kind="primary" disabled={!ready} onClick={submit}>{actual?'登记下游实票':reissue?'提交重开申请':last?'更新原开票申请':requested?'审核通过，加入待开票':'提交财务开票申请'}</Button>
+    <Button kind="primary" disabled={!ready} onClick={submit}>{actual?'登记下游实票':reissue?'提交重开申请':last?'更新原开票申请':requested?'审核通过，加入待开票':'财务确认，加入待开票'}</Button>
    </div>
   </>}
  </section>

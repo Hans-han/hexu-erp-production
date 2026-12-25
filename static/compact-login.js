@@ -17,7 +17,7 @@
 
   function init() {
     const form = document.getElementById("login");
-    const purpose = {"#feishu-setup":"飞书企业接入 · 请使用 ERP 管理员账号登录",
+    const purpose = {"#materials":"本机资料空间 · 请使用启动窗口显示的本次账号和密码","#feishu-setup":"飞书应用接入 · 请使用 ERP 管理员账号登录",
       "#wechat":"微信收单 · 请使用本地 ERP 账号登录",
       "#feishu":"我的飞书 · 请使用本人 ERP 员工账号登录"}[location.hash];
     if (purpose && form) {
@@ -147,7 +147,7 @@
           clearPassword();
           // A fragment-only redirect can leave the login document mounted.
           // Retain only named workspace shortcuts.
-          const target = ["#stock-alerts", "#invoice-names", "#feishu-setup", "#feishu", "#wechat"].includes(window.location.hash) ? "/" + window.location.hash : "/";
+          const target = ["#stock-alerts", "#invoice-names", "#feishu-setup", "#feishu", "#wechat", "#staff", "#settings", "#assistant", "#ai-settings", "#product-library", "#rebate-contracts", "#tax-export", "#materials"].includes(window.location.hash) ? "/" + window.location.hash : "/";
           window.history.replaceState(null, "", target);
           window.location.reload();
           return;

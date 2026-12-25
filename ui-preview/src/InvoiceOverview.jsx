@@ -26,7 +26,7 @@ export function InvoiceCards({data,active,select}){
  </nav>
 }
 export default function InvoiceOverview({openDesk}){
- const {data,loading,error,retry}=useRead('/api/sales-desk?view=invoice_summary')
+ const {data,loading,error,retry}=useRead('/api/sales-desk?view=invoice_summary',{auto:true})
  useEffect(()=>{
    const update=()=>retry()
    window.addEventListener('invoice-changed',update)

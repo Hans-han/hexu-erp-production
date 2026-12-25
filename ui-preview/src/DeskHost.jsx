@@ -28,11 +28,11 @@ export function DeskHost({desk,session,close,openDesk,day,adPriority,setAdPriori
   const observation=through&&through<session.today?shift(through,1):session.today
   return <DeskBoundary key={name} close={close}>
     <Suspense fallback={<Drawer title="正在打开业务面板" onClose={close}><p role="status">正在加载…</p></Drawer>}>
-      {name==='sales-desk'?<Sales {...props} order={order} initial={initial} stage={desk.stage}
-         onCollection={collection?(client,initialBill)=>openDesk('collection-desk',{client,initialBill}):null}/>:
+      {name==='sales-desk'?<Sales {...props} order={order} initial={initial} stage={desk.stage} batchScope={desk.batchScope} keyword={desk.keyword} bank={desk.bank}
+         onCollection={collection?(client,bill)=>openDesk('collection-desk',{client,initialBill:'应收单号='+bill}):null}/>:
        name==='collection-desk'?<Collections {...props} account={account} client={client} initial={initial} initialDay={desk.initialDay} initialBill={desk.initialBill}
          onSales={session.desk_access.includes('/api/sales-desk')?(line_id,initial)=>openDesk('sales-desk',line_id?{order:{line_id},initial}:{initial:'report'}):null}/>:
-       <Monitor {...props} {...{adPriority,setAdPriority}} account={account} client={client} day={desk.through?observation:session.today}
+       <Monitor {...props} {...{adPriority,setAdPriority}} scopeIds={desk.scopeIds} scopeOwners={desk.scopeOwners} companyId={desk.companyId} scopeLabel={desk.scopeLabel} initialStatus={desk.status} initialKind={desk.reportKind} account={account} client={client} day={desk.through?observation:session.today}
         onCollection={collection?(id,initialDay,client)=>openDesk('collection-desk',{account:id,initialDay,client,initial:'split'}):null}/>}
     </Suspense>
   </DeskBoundary>

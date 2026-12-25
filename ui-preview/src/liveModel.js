@@ -34,12 +34,13 @@ function clearState(fallbackDay = '') {
   allIds = [];
 }
 
-function fail() {
-  clearState('');
-  throw new Error(INVALID_MSG);
-}
-
-export function initializeAds(payload, fallbackDay = '') {
+export function initializeAds(payload, fallbackDay = '', {background=false}={}) {
+  // Build and validate the whole day index before replacing a working snapshot.
+  const previousDay = selectedDay;
+  function fail() {
+    if (!background) clearState('');
+    throw new Error(INVALID_MSG);
+  }
   if (typeof fallbackDay !== 'string' || (fallbackDay !== '' && !isValidDay(fallbackDay))) {
     fail();
   }
@@ -192,7 +193,7 @@ export function initializeAds(payload, fallbackDay = '') {
   selectedRecords = null;
   FIRST_DAY = firstDay || fallbackDay;
   LAST_DAY = lastDay || fallbackDay;
-  selectAdsDay(LAST_DAY);
+  selectAdsDay(background && previousDay ? previousDay : LAST_DAY);
 }
 
 const customerLabel = rec => rec.customerName || `未命名客户 · ${rec.companyId}`;
@@ -388,4 +389,31 @@ export function calc(accountIds, start, end, refStart, refEnd, deductionPct=null
   const result=calculatePeriods(current.total,prior.total,current.days,prior.days,deductionPct)
   if(result.missing) result.missingReason=current.reason || prior.reason
   return result
+}
+
+// Whole-customer operating estimate: use each day's verified roster instead
+// of backdating the cutoff-day roster. Keep the strict fixed-cohort path in calc.
+export function calculateDailyOwnership(companyId, start, end, refStart, refEnd, pct) {
+  const atCutoff = dayIndex.get(end);
+  const name = [...(atCutoff?.records.values() || [])].find(r => r.companyId === companyId && !r.mismatch)?.customerName;
+  const read = (from, through) => {
+    const days = (timestamp(through) - timestamp(from)) / millis + 1;
+    const incomplete = day => ({days, total:null, reason:day+' 客户日报缺报或归属待核。'});
+    if (!name || !Number.isInteger(days) || days < 1 || days > 366) return incomplete(from);
+    let total = 0;
+    for (let i=0; i<days; i++) {
+      const day = shift(from,i), entry = dayIndex.get(day);
+      const amount = companyCost(companyId,day);
+      if (amount == null) return incomplete(day); // Includes known accounts absent from the daily report.
+      for (const r of entry.records.values()) {
+        if (r.companyId === companyId && (r.mismatch || r.customerName !== name)) return incomplete(day);
+      }
+      total += amount;
+      if (!Number.isSafeInteger(total)) return incomplete(day);
+    }
+    return {days,total};
+  };
+  const current = read(start,end), prior = read(refStart,refEnd);
+  const result = calculatePeriods(current.total,prior.total,current.days,prior.days,pct);
+  return {...result, dailyOwnership:true, ...(result.missing && {missingReason:current.reason || prior.reason})};
 }

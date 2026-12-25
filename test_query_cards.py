@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import jackyun_report
+import query_cards
 import server
 import trade
 import workbench_mcp
@@ -283,3 +284,45 @@ class QueryCards(unittest.TestCase):
         self.assertIn('Client-8',result['answer'])
         self.assertNotIn('Client-0',result['answer'])
         self.assertEqual(dict(result['detail']['card']['metrics'])['未回款总额'],'未知')
+
+
+class PagedCardMetrics(unittest.TestCase):
+    def test_order_and_pending_totals_follow_visible_rows_only(self):
+        rows = [dict(order_no="QA-ORDER", qty=1, net_sales_cents=1_000) for _ in range(12)]
+        for builder, label in ((query_cards._build_find_order, "订单行数"),
+                               (query_cards._build_pending_claims, "待认领行数")):
+            for offset, count in ((0, 8), (8, 4), (16, 0)):
+                with self.subTest(builder=builder.__name__, offset=offset):
+                    card = builder(dict(order_no="QA-ORDER"), dict(rows=rows, total=12), offset)
+                    self.assertEqual(len(card["rows"]), count)
+                    metrics = dict(card["metrics"])
+                    self.assertEqual(metrics[label], "12 行")
+                    self.assertEqual(metrics["本页件数"], f"{count} 件" if count else "未知")
+                    if builder is query_cards._build_find_order:
+                        self.assertEqual(metrics["本页净销售"], query_cards._cents_text(1000 * count if count else None))
+
+    def test_nonzero_upstream_offset_and_unknown_values(self):
+        rows = [dict(qty=2, net_sales_cents=500) for _ in range(10)]
+        rows[-1]["net_sales_cents"] = None
+        result = dict(rows=rows, total=18)
+        for builder in (query_cards._build_find_order, query_cards._build_pending_claims):
+            with self.subTest(builder=builder.__name__):
+                args = dict(order_no="QA-ORDER", offset=8)
+                first = builder(args, result, 8)
+                tail = builder(args, result, 16)
+                self.assertEqual(dict(first["metrics"])["本页件数"], "16 件")
+                self.assertEqual(dict(tail["metrics"])["本页件数"], "4 件")
+                if builder is query_cards._build_find_order:
+                    self.assertEqual(dict(first["metrics"])["本页净销售"], query_cards._cents_text(4_000))
+                    self.assertEqual(dict(tail["metrics"])["本页净销售"], "未知")
+
+    def test_advance_overdue_unknown_is_not_a_confirmed_zero(self):
+        builder = query_cards._build_advances
+        def metrics(*days):
+            return dict(builder({}, {"rows": [{"overdue": day} for day in days]}, 0)["metrics"])
+        self.assertEqual(metrics(None)["已确认逾期"], "未知")
+        self.assertEqual(metrics(None)["逾期无法判定"], "1 笔")
+        self.assertEqual(metrics(0, None)["已确认逾期"], "0 笔")
+        self.assertEqual(metrics(3, 0, None, True, -1)["已确认逾期"], "1 笔")
+        self.assertEqual(metrics(3, 0, None, True, -1)["逾期无法判定"], "3 笔")
+        self.assertEqual(metrics()["逾期无法判定"], "0 笔")

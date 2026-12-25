@@ -16,6 +16,7 @@ import feishu_sso as sso
 from feishu_sso import Denied
 
 API = '/api/employee/feishu'
+SETUP_ACTIONS = ('configure', 'setup_start', 'setup_poll', 'setup_cancel', 'setup_check')
 START, CALLBACK = PATHS = ('/auth/employee/feishu/start', '/auth/employee/feishu/callback')
 COOKIE = '__Host-erp_employee_scan'
 TTL = 300
@@ -56,43 +57,154 @@ def managed_site(host):
             and origin[8:].lower() == host.lower())
 
 
-def _configure(db, current, eligible, data, environ):
+def _admin(current, eligible, environ):
     import server
-    from employee_delivery import _rpc
     origin = os.getenv('ERP_EMPLOYEE_FEISHU_ORIGIN', '').rstrip('/')
     if (not eligible or current['role'] != 'admin' or not managed_site(environ.get('HTTP_HOST',''))
             or environ.get('HTTP_ORIGIN') != origin):
         raise server.ResponseError(403, '请使用正式站个人管理员账号操作')
+
+
+def _configure(db, data, environ):
+    import server
+    from employee_delivery import _rpc
     environ['erp.info'] = dict(action='configure')
-    if (data.keys() - {'action', '_actor', 'company', 'app_id', 'app_secret', 'confirm'}
+    if (data.keys() - {'action', '_actor', 'app_id', 'app_secret', 'confirm'}
             or data.get('confirm') is not True
-            or not all(isinstance(data.get(k), str) and 0 < len(data[k]) <= 256
-                       for k in ('company', 'app_id', 'app_secret'))):
-        raise server.ResponseError(400,'请填全企业名称、应用信息并确认归属')
-    if db.execute('SELECT 1 FROM employee_feishu_links LIMIT 1').fetchone():
-        raise server.ResponseError(409,'已有个人绑定，请联系运维核对原应用')
+            or not all(isinstance(data.get(k), str) and data[k].strip() and len(data[k]) <= 256
+                       for k in ('app_id', 'app_secret'))):
+        raise server.ResponseError(400, '请填写 App ID 和 App Secret，并确认有权接入该应用')
+    _unlinked(db)
     # No ERP rows to mutate. Release the read snapshot during provider checks.
     db.commit()
     try:
         result = _rpc(os.environ['ERP_EMPLOYEE_FEISHU_SOCKET'],
-                      dict(action='setup', company=data['company'].strip(),
-                           app_id=data['app_id'].strip(), app_secret=data['app_secret'].strip()))
+                      dict(action='setup', app_id=data['app_id'].strip(),
+                           app_secret=data['app_secret'].strip()))
     except (ValueError, OSError, RecursionError):
         result = {}
     errors = {
-        'fields': '请核对企业全称、App ID 和 App Secret 的格式',
+        'fields': '请核对 App ID 和 App Secret 的格式',
         'app': '飞书未验证应用，请核对自建应用的 App ID 和 App Secret 或稍后重试',
-        'tenant': '暂时无法读取企业信息，请核对飞书应用的企业信息权限及发布状态',
-        'company': '应用所属企业与目标企业不符，请核对本企业在飞书显示的企业全称',
+        'tenant': _SETUP_MESSAGES['tenant'],
+        'company': _SETUP_MESSAGES['company'],
         'bot': '无法确认机器人已启用，请检查应用能力、版本发布和管理员审批',
-        'exists': '已接入企业应用，请刷新检查。更换应用请联系运维',
+        'exists': '已接入飞书应用，请刷新检查。更换应用请联系运维',
     }
     error = result.get('error')
     if error in errors:
         raise server.ResponseError(409 if error == 'exists' else 400, errors[error])
     if result.get('saved') is not True:
-        raise server.ResponseError(503,'尚未确认接入结果，请先刷新检查企业配置')
-    return dict(enabled=True, eligible=True, bound=False, message='已接入企业机器人，请用本人账号扫码验证')
+        raise server.ResponseError(503,'尚未确认接入结果，请先刷新检查飞书配置')
+    return dict(enabled=True, eligible=True, bound=False, message='已接入飞书机器人，请用本人账号扫码验证')
+
+
+_SETUP_MESSAGES = {
+    'checking': '已扫码，正在核对飞书应用、机器人和发信权限。',
+    'retry': '飞书暂时无响应，稍后自动重试。',
+    'slow_down': '正在等待飞书确认，已按要求降低检查频率。',
+    'company': '本站不允许接入此应用，请核对飞书账号和应用归属。',
+    'access_denied': '飞书授权已拒绝，未接入。',
+    'app': '应用暂不可用。请确认已在飞书完成创建和审批，再重新检测。',
+    'tenant': '无法读取飞书租户标识，请检查应用身份权限「获取企业信息」tenant:tenant:readonly 和发布状态。',
+    'bot': '请启用机器人并完成审核发布，再重新检测。',
+    'scopes': '尚未核实权限，请检查应用自身管理权限 application:application:self_manage 和发布状态。',
+    'send': '请开通以应用身份发消息 im:message:send_as_bot 并完成审核发布。',
+    'expired': '配置已过期或不属于当前登录窗口。若已创建应用，请通过已有应用接入。',
+    'failed': '未能核实飞书授权，未保存配置。',
+    'cancelled': '已取消 ERP 接入。如已在飞书创建应用，可稍后通过已有应用接入。',
+    'complete': '飞书应用和机器人发信权限已核对，请继续检查个人绑定设置。',
+}
+
+
+def _setup_rpc(payload):
+    import server
+    from employee_delivery import _rpc
+    try:
+        reply = _rpc(os.environ['ERP_EMPLOYEE_FEISHU_SOCKET'], payload)
+    except (ValueError, OSError, RecursionError, KeyError):
+        reply = {}
+    if reply.get('error') == 'busy':
+        raise server.ResponseError(409, '已有管理员正在接入，请等本次配置结束后再试')
+    if reply.get('error') == 'exists':
+        raise server.ResponseError(409, '已接入飞书应用，请刷新检查')
+    if not reply or reply.get('error') or reply.get('status') == 'unknown':
+        raise server.ResponseError(503, '飞书接入服务暂不可用，请刷新检查后再试')
+    return reply
+
+
+def _unlinked(db):
+    import server
+    if db.execute('SELECT 1 FROM employee_feishu_links LIMIT 1').fetchone():
+        raise server.ResponseError(409, '已有个人绑定，请联系运维核对原应用')
+
+
+def _public_checks(reply):
+    checks = reply.get('checks') or {}
+    return {k: checks[k] if type(checks.get(k)) is bool else None for k in ('send', 'redirect', 'upload')}
+
+
+def _registration(db, current, cfg, sid, data, environ):
+    import server
+    action = data['action']
+    environ['erp.info'] = dict(action=action)
+    fields = data.keys() - {'action', '_actor'}
+    owner = _digest(str(current['id']) + '/' + sid)
+    payload = dict(action=action, owner=owner)
+    if action == 'setup_start':
+        if fields != {'confirm'} or data.get('confirm') is not True:
+            raise server.ResponseError(400, '请确认有权创建并接入飞书应用')
+    elif action == 'setup_check':
+        if fields or not cfg:
+            raise server.ResponseError(400, '请先接入飞书机器人')
+        payload = dict(action=action, app_id=cfg['app_id'], tenant_key=cfg['tenant_key'])
+    else:
+        if fields != {'id'} or not isinstance(data['id'], str) or not _TOKEN.fullmatch(data['id']):
+            raise server.ResponseError(400, '飞书配置参数无效')
+        payload.update(id=data['id'])
+    if action != 'setup_check':
+        if cfg:
+            raise server.ResponseError(409, '已接入飞书应用，请刷新检查')
+        _unlinked(db)
+    # No SQLite transaction while the relay waits for Feishu. Only the final
+    # local, atomic publish is serialized with account and binding changes.
+    db.commit()
+    reply = _setup_rpc(payload)
+    publish = action == 'setup_poll' and reply.get('stage') == 'ready'
+    db.execute('BEGIN IMMEDIATE' if publish else 'BEGIN')
+    try:
+        server.assert_same_staff(db, environ, current)
+        _admin(current, _employee(db, current['id']), environ)
+        if publish:
+            _unlinked(db)
+    except server.ResponseError:
+        db.rollback()
+        # Do not retain newly issued credentials once the initiating session
+        # loses authorization. The relay also expires abandoned jobs itself.
+        job_id = payload.get('id') or reply.get('id')
+        if job_id and action in ('setup_start', 'setup_poll'):
+            try:
+                _setup_rpc(dict(action='setup_cancel', owner=owner, id=job_id))
+            except server.ResponseError:
+                pass
+        raise
+    result = dict(enabled=bool(cfg), eligible=True, bound=False)
+    if action == 'setup_check':
+        return dict(result, checks=_public_checks(reply))
+    if publish:
+        reply = _setup_rpc(dict(payload, action='setup_commit'))
+    stage = reply.get('stage')
+    if stage not in ('waiting', 'blocked', 'complete', 'expired', 'failed', 'cancelled'):
+        raise server.ResponseError(503, '未确认接入状态，请刷新检查')
+    public = dict(stage=stage, message=_SETUP_MESSAGES.get(reply.get('reason'), _SETUP_MESSAGES.get(stage, '')))
+    if stage in ('waiting', 'blocked'):
+        public.update({k: reply[k] for k in ('id', 'interval', 'expires_in', 'scanned')})
+        if action == 'setup_start' and reply.get('url'):
+            public['url'] = reply['url']
+    if stage == 'complete':
+        result['enabled'] = True
+        public['checks'] = _public_checks(reply)
+    return dict(result, registration=public)
 
 
 def _config():
@@ -109,9 +221,11 @@ def _config():
             info = _rpc(os.environ['ERP_EMPLOYEE_FEISHU_SOCKET'], dict(action='info'))
         except (OSError, ValueError, RecursionError):
             return None
-        if not all(isinstance(info.get(k), str) for k in ('app_id', 'tenant_key', 'company')):
+        if not all(isinstance(info.get(k), str) for k in ('app_id', 'tenant_key')):
             return None
-        cfg.update(app_id=info['app_id'], tenant_key=info['tenant_key'], company=info['company'], app_secret='')
+        name = info.get('company')
+        cfg.update(app_id=info['app_id'], tenant_key=info['tenant_key'],
+                   company=name if isinstance(name, str) else '', app_secret='')
     if (not re.fullmatch(r'https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?', cfg['origin'])
             or not re.fullmatch('cli_[A-Za-z0-9_-]{1,128}', cfg['app_id'])
             or not re.fullmatch('[A-Za-z0-9_-]{1,128}', cfg['tenant_key'])
@@ -125,7 +239,7 @@ def _digest(value):
 
 
 def _scope(cfg):
-    return _digest(json.dumps(cfg, sort_keys=True))
+    return _digest(json.dumps({k: v for k, v in cfg.items() if k != 'company'}, sort_keys=True))
 
 
 def _production(db):
@@ -159,7 +273,7 @@ def _employee(db, uid, *, business=False):
         FROM erp_users u LEFT JOIN erp_job_roles j ON j.user_id=u.id
         WHERE u.id=? AND NOT EXISTS(SELECT 1 FROM portal_users WHERE user_id=u.id)
         AND NOT EXISTS(SELECT 1 FROM erp_disabled_users WHERE user_id=u.id)""", (uid,)).fetchone()
-    if user and server.internal_workspace(user) and _production(db):
+    if user and user['role'] != 'sales' and server.internal_workspace(user) and _production(db):
         if _personal(user['name']) or (business and server.unified_staff(user)):
             return server.effective_staff(user)
     return None
@@ -214,8 +328,14 @@ def manage(db, who, method, data, environ):
                   expires_at=0, expires_in=0, url='', confirmation='', message='')
     action = data.get('action') if method == 'POST' else None
     environ['erp.info'] = {}
-    if action == 'configure':
-        return _configure(db, current, eligible, data, environ)
+    if action in SETUP_ACTIONS:
+        _admin(current, eligible, environ)
+        # Cached clients still send a display name. Never forward it to the relay.
+        if action in ('configure', 'setup_start') and 'company' in data:
+            data = {k: v for k, v in data.items() if k != 'company'}
+        if action == 'configure':
+            return _configure(db, data, environ)
+        return _registration(db, current, cfg, sid, data, environ)
     if method == 'POST':
         fields = {'action', '_actor'} | ({'confirmation', 'match_code'} if action == 'confirm' else set())
         if action not in ('start', 'cancel', 'confirm', 'unbind') or data.keys() - fields:
@@ -238,8 +358,8 @@ def manage(db, who, method, data, environ):
         return dict(result, bound=True, name=link['masked_name'], stage='bound', message='已绑定本人的飞书')
     if not same_site:
         if method == 'POST':
-            raise server.ResponseError(503, '请先完成企业飞书配置，再从正式站绑定')
-        return dict(result, message='请管理员配置企业飞书应用')
+            raise server.ResponseError(503, '请先完成飞书应用配置，再从正式站绑定')
+        return dict(result, message='请管理员配置飞书应用')
     scope = _scope(cfg)
     if action == 'cancel':
         db.execute('DELETE FROM employee_feishu_scans WHERE user_id=? AND session_hash=?', (uid, sid))
@@ -289,31 +409,25 @@ def _identity(cfg, code, verifier):
     if (not cfg.get('app_secret') or not isinstance(code, str) or not 0 < len(code) <= 2048
             or not isinstance(verifier, str) or not _TOKEN.fullmatch(verifier)):
         raise Denied(403, '飞书授权参数无效')
-    form = urlencode(dict(client_id=cfg['app_id'], client_secret=cfg['app_secret'],
-                          redirect_uri=cfg['origin'] + CALLBACK, grant_type='authorization_code',
-                          code=code, code_verifier=verifier)).encode()
+    body = dict(client_id=cfg['app_id'], client_secret=cfg['app_secret'],
+                redirect_uri=cfg['origin'] + CALLBACK, grant_type='authorization_code',
+                code=code, code_verifier=verifier)
     try:
-        with closing(http.client.HTTPSConnection('accounts.feishu.cn', timeout=6)) as conn:
-            conn.request('POST', '/oauth/v3/token', body=form,
-                         headers={'Content-Type': 'application/x-www-form-urlencoded'})
-            response = conn.getresponse()
-            if response.status != 200:
-                raise ValueError
-            raw = response.read(65537)
-            if len(raw) > 65536:
-                raise ValueError
-            payload = json.loads(raw)
-            if not isinstance(payload, dict) or payload.get('code', 0) != 0 or 'error' in payload:
-                raise ValueError
-            token = payload.get('access_token')
-            if not isinstance(token, str) or not re.fullmatch('[!-~]{1,8192}', token):
-                raise ValueError
-    except (ValueError, OSError, http.client.HTTPException, RecursionError):
-        raise Denied(502, '飞书授权未完成') from None
-    user = sso._request('GET', '/open-apis/authen/v1/user_info', {'Authorization': 'Bearer ' + token}).get('data')
-    if (not isinstance(user, dict) or user.get('tenant_key') != cfg['tenant_key']
+        token = sso._request('POST', '/open-apis/authen/v2/oauth/token',
+                             {'Content-Type': 'application/json'}, json.dumps(body).encode()).get('access_token')
+        if not isinstance(token, str) or not re.fullmatch('[!-~]{1,8192}', token):
+            raise ValueError
+    except (Denied, ValueError):
+        raise Denied(502, '飞书授权码兑换失败，请重新扫码授权') from None
+    try:
+        user = sso._request('GET', '/open-apis/authen/v1/user_info', {'Authorization': 'Bearer ' + token}).get('data')
+    except Denied:
+        raise Denied(502, '读取飞书身份失败，请检查应用可用范围和用户信息权限') from None
+    if (not isinstance(user, dict) or not user.get('tenant_key')
             or not isinstance(user.get('open_id'), str) or not _OPEN_ID.fullmatch(user['open_id'])):
-        raise Denied(403, '请使用本企业的飞书账号')
+        raise Denied(502, '飞书未返回完整身份，请检查应用的用户信息权限')
+    if user['tenant_key'] != cfg['tenant_key']:
+        raise Denied(403, '请切换到接入应用所属的飞书账号或组织')
     return dict(open_id=user['open_id'], tenant_key=user['tenant_key'], name=user.get('name'))
 
 
@@ -378,9 +492,9 @@ def _callback(db, cfg, env, query):
             identity = _identity(cfg, code, verifier)
         if (not isinstance(identity, dict) or identity.get('tenant_key') != cfg['tenant_key']
                 or not isinstance(identity.get('open_id'), str) or not _OPEN_ID.fullmatch(identity['open_id'])):
-            raise Denied(403, '请使用本企业的飞书账号')
+            raise Denied(403, '请切换到接入应用所属的飞书账号或组织')
         name = identity.get('name')
-        masked = name.strip()[:1] + '***' if isinstance(name, str) and name.isprintable() and name.strip() else '企业成员'
+        masked = name.strip()[:1] + '***' if isinstance(name, str) and name.isprintable() and name.strip() else '飞书用户'
         numeric = f'{secrets.randbelow(1000000):06d}'
         confirmation = secrets.token_urlsafe(32)
         with db:

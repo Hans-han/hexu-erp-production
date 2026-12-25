@@ -1,14 +1,18 @@
 import React,{useState} from 'react'
+import ArchiveLink from './ArchiveLink.jsx'
 import {Button,Drawer,Tag,Tabs,money} from './ui.jsx'
 import {api,post,useRead} from './liveApi.js'
-import {canUseFinance} from './moduleAccess.js'
+import {canUseFinance,unifiedAdmin} from './moduleAccess.js'
+import {useReminderClock} from './CollectionReminder.jsx'
 import './collectionDesk.css'
 
 const path='/api/collection-desk'
-const filters={all:'全部单据',open:'未收齐',late:'已逾期',near:'今日 / 近 3 天到期',free:'待认领',mine:'我认领的',follow:'今天需跟进',pending:'待确认 / 复核',closed:'已结清'}
+const assigneeRoles={admin:'管理员',operations:'运营',editor:'编辑',finance:'财务'}
+const settlementLabels={unpaid:'未核销',partial:'部分核销',paid:'已核销',review:'待复核'}
+const filters={all:'全部单据',open:'未收齐',late:'已逾期',near:'今日 / 近 3 天到期',free:'待认领',mine:'我认领的',follow:'到时提醒',pending:'待确认 / 复核',closed:'已结清'}
 const ageBands={over90:'逾期超过 90 天',d61:'逾期 61–90 天',d31:'逾期 31–60 天',d8:'逾期 8–30 天',d1:'逾期 1–7 天',today:'今日到期',future:'尚未到期',unset:'未设账期'}
 const reviewActions=['verify','recheck','collect','split']
-const labels={sales_return:'关联凭证退回',sales_ar:'核定销售应收',claim:'我来认领',assign:'分配负责人',tags:'编辑标签',release:'释放认领',term:'设置账期',verify:'确认应收',recheck:'复核跨月应收',follow:'记录跟进',collect:'凭证核销',split:'保存分账'}
+const labels={sales_return:'关联凭证退回',sales_ar:'核定销售应收',claim:'我来认领',assign:'分配负责人',tags:'编辑标签',release:'释放认领',term:'设置账期',verify:'确认应收',recheck:'复核跨月应收',follow:'记录跟进',reminder:'设置提醒',cancel_reminder:'取消提醒',collect:'凭证核销',split:'保存分账'}
 const states={unconfigured:'未接入',ready:'最近快照',stale:'快照超过 24 小时',error:'同步异常',restricted:'当前岗位仅查看内部应收'}
 const yuan=v=>Number.isSafeInteger(v)?money(v):'—'
 function cents(v){
@@ -87,9 +91,19 @@ function TagForm({row,catalog,commit,cancel,busy}){
   </form>
 }
 
-function Entry({row:r,catalog,draft,access,dual,today,session,submit,busy,onSales,assignees}){
-  const [open,expand]=useState(false)
+// Several bills may have unsubmitted forms, including collapsed rows.
+function useEditing(active,setEditing){
+  React.useLayoutEffect(()=>{
+    if(!active)return
+    setEditing(n=>n+1)
+    return ()=>setEditing(n=>n-1)
+  },[active,setEditing])
+}
+
+function Entry({focused,row:r,catalog,draft,access,dual,today,now,session,submit,busy,onSales,assignees,setEditing}){
+  const [open,expand]=useState(!!focused)
   const [action,pick]=useState('')
+  useEditing(!!action,setEditing)
   const [error,fail]=useState('')
   const allowed=access.sales&&session.desk_writes?.includes(path)
   const finance=allowed&&access.finance
@@ -97,7 +111,7 @@ function Entry({row:r,catalog,draft,access,dual,today,session,submit,busy,onSale
   const assign=allowed&&r.active&&session.role==='admin'&&Array.isArray(assignees)
   const candidates=assign?assignees.filter(a=>a.name!==r.owner):[]
   const quick=allowed?[
-    ...(r.active&&!r.owner?['claim']:canFollow?['follow']:[]),
+    ...(r.active&&!r.owner?['claim']:canFollow?['follow','reminder']:[]),
     ...(assign?['assign']:[]),
     ...(r.can_tag?['tags']:[])
   ]:[]
@@ -129,7 +143,8 @@ function Entry({row:r,catalog,draft,access,dual,today,session,submit,busy,onSale
   }
   const recovery=draft?.item===r.item&&r.mine?draft:null
   const stamped=r.active||r.tracking
-  const due=stamped&&r.next_day&&r.next_day<=today
+  const due=stamped&&r.reminder_due
+  const reminder=r.next_at?.replace('T',' ')||r.next_day
   const urgent=r.status==='已逾期'||(due&&r.next_day<today)
   const soon=due||r.status==='今日到期'
   return <article className={'cd-bill'+(urgent?' cd-urgent':soon?' cd-today':'')} aria-label={r.client+' · '+r.bill}>
@@ -137,36 +152,37 @@ function Entry({row:r,catalog,draft,access,dual,today,session,submit,busy,onSale
       <button type="button" className="cd-summary" aria-expanded={open} onClick={()=>expand(!open)}>
         <span><b>{r.client}</b> · {r.brand||'品牌待确认'}
           <small>{r.origin} · {r.bill} · {r.issued}</small>
-          {r.origin==='销售对账'&&r.order_no&&<small>订单 {r.order_no} · SKU {r.sku||'未提供'}</small>}
+          {r.origin==='销售对账'&&r.order_no&&<small>订单编号 {r.order_no} · 网店订单号 {r.web_order_no||'未提供'} · SKU {r.sku||'未提供'}</small>}
           {!!r.tags?.length&&<span className="cd-tag-strip">{r.tags.map(t=><span key={t}>{t}</span>)}</span>}
         </span>
         <span className="num"><b>{r.excess>0?'超收 '+yuan(r.excess):r.balance===null?'原单 '+yuan(r.amount):r.issue?'余额待复核':'未收 '+yuan(r.balance)}</b>
-          <small>{r.due?'到期 '+r.due:''}</small></span>
+          <small>{settlementLabels[r.settlement]}{r.due?' · 到期 '+r.due:''}</small></span>
         <span className="cd-owner">
           <Tag tone={r.status==='已逾期'?'red':r.issue||soon||r.status==='待确认'||r.status==='多收待核'?'amber':r.active?'gray':'green'}>{r.status}</Tag>
           <small>{r.owner?(r.mine?'我 · ':'')+r.owner:r.active?'待认领':''}</small>
-          {stamped&&r.next_day&&<small className={due?'cd-due':''}>{due?r.next_day===today?'今天跟进':'跟进已逾期':'下次跟进'} {r.next_day}</small>}
+          {stamped&&r.next_day&&<small className={due?'cd-due':''}>{due?'已到提醒时间':'下次跟进'} {reminder}</small>}
         </span>
         <span className="cd-more">{open?'收起':'详情'}</span>
       </button>
       {allowed&&<div className="cd-quick">{quick.map(a=>
         <Button key={a} kind={a==='claim'?'primary':a==='follow'?'soft':'link'}
-          disabled={busy||!!action} onClick={()=>choose(a)}>{labels[a]}</Button>)}</div>}
+          disabled={busy||!!action} onClick={()=>choose(a)}>{a==='reminder'&&reminder?'调整提醒':labels[a]}</Button>)}</div>}
     </div>
     {r.needs_source_review&&r.balance>0&&<div className="cd-review">
       核销前请先在销售对账单复核历史原单
       {finance&&onSales&&<Button kind="link" disabled={busy} onClick={()=>onSales(r.item.slice(1))}>去销售对账</Button>}
     </div>}
     {(open||action)&&<div className="cd-body" hidden={!open}>
-      {r.origin==='销售对账'&&<small>财务已按对账凭据核定未收。{finance&&onSales&&<Button kind="link" disabled={busy} onClick={()=>onSales(r.item.slice(1))}>查看销售原单</Button>}</small>}
+      {r.origin==='销售对账'&&<small>财务已按对账凭据核定未收。{(finance||session.role==='sales')&&onSales&&!r.needs_source_review&&<Button kind="link" disabled={busy} onClick={()=>onSales(r.item.slice(1),'sale')}>查看销售原单</Button>}</small>}
       {r.company&&<p>{r.company}{r.origin==='吉客云'&&access.source&&r.amount!==undefined&&<> · 原单 {yuan(r.amount)} · {r.writeoff||'未返回核销状态'}</>}</p>}
+      <ArchiveLink order={r.order_no} party={r.client} batch={r.bill} kind="回款凭证">回款凭证</ArchiveLink>
       {r.principal!==null&&<p>{r.origin==='ERP'?'应收':'确认时未收'} {yuan(r.principal)}　已核销 {yuan(r.received)}
         {r.days!=null&&'　账期 '+r.days+' 天'}</p>}
       {!!r.returned&&<p>已收 {yuan(r.gross_received)} · 已退回 {yuan(r.returned)} · 净收 {yuan(r.received)}</p>}
       {r.returns?.map(p=><p key={p.ref}>退回 {p.ref} · 原收款 {p.original} · {p.paid_on} · {yuan(p.amount)} · {p.actor} · {p.evidence}</p>)}
       {r.issue&&<p className="cd-note">{r.issue}。不纳入未收汇总。{r.can_review&&'请财务核对历史单据，当日复核通过后方可核销。'}</p>}
       {r.reviewed&&<p className="cd-note">跨月原单已由财务按外部凭据复核，仅今日有效。</p>}
-      {r.note&&<p>上次跟进 · {r.note}{stamped&&r.next_day&&'　下次 '+r.next_day}</p>}
+      {r.note&&<p>上次跟进 · {r.note}</p>}
       {!action?<div className="row">{actions.map(a=><Button key={a} kind="soft" onClick={()=>choose(a)}>{labels[a]}</Button>)}</div>:
        action==='tags'?<TagForm {...{row:r,catalog,commit,busy}} cancel={()=>choose('')}/>:
         <form onSubmit={save} className="cd-form" key={action}>
@@ -176,12 +192,12 @@ function Entry({row:r,catalog,draft,access,dual,today,session,submit,busy,onSale
             {candidates.length?<><label>新负责人<select name="assignee" required defaultValue="">
               <option value="">请选择员工账号</option>
               {candidates.map(a=><option key={a.id} value={a.name}>
-                {a.display_name&&a.display_name+' · '}{a.name}（{a.role==='operations'?'运营':'编辑'}）
+                {a.display_name&&a.display_name+' · '}{a.name}（{assigneeRoles[a.role]||'员工'}{a.name.toLowerCase()==='preview'&&' · 共享账号'}）
               </option>)}
             </select></label>
             <Input name="note" label="分配原因" maxLength={180}/>
             <Confirm>确认交给所选员工跟进。保留标签和历史记录，清除原负责人的下次提醒。</Confirm></>:
-            <p>没有其他可跟进的员工。请在「设置 → 员工账号」核对运营、编辑岗位和启用状态。</p>}
+            <p>没有其他可跟进的员工。请在「设置 → 员工账号」{unifiedAdmin(session)?'核对其他内部账号是否已启用、是否限定了广告范围。':'核对运营、编辑岗位和启用状态。'}</p>}
           </>}
           {action==='verify'&&<>
             <Input label="对应品牌" name="brand"/>
@@ -203,14 +219,22 @@ function Entry({row:r,catalog,draft,access,dual,today,session,submit,busy,onSale
           </>}
           {action==='follow'&&<>
             <Input name="note" label="跟进情况" defaultValue={recovery?.note||''} maxLength={240}/>
-            <Input type="date" name="next_day" label="下次跟进（可选）" defaultValue={recovery?.next_day||''} min={today} required={false}/>
+          </>}
+          {(action==='follow'||action==='reminder')&&<>
+            <Input type="datetime-local" name="next_at" label="提醒时间（北京时间）" step="60"
+              defaultValue={action==='follow'&&recovery?.next_at||(!due&&r.next_at)||''}
+              min={now||today+'T00:00'} required={action==='reminder'}/>
+            <small>{action==='follow'?'留空表示本次跟进后不再提醒。':''}到时显示在 ERP 内，结清或转派后自动停止。</small>
+            {action==='reminder'&&reminder&&<div>
+              <Button kind="link" disabled={busy} onClick={()=>commit('cancel_reminder')}>取消提醒</Button>
+            </div>}
           </>}
           {action==='release'&&<p>确认解除 {r.owner} 的跟进责任？保留历史记录和标签，清除下次跟进日期。</p>}
           <div className="row"><Button type="submit" kind="primary" disabled={busy||(action==='assign'&&!candidates.length)}>{busy?'提交中…':dual&&reviewActions.includes(action)?'提交财务复核':'确认提交'}</Button>
             <Button disabled={busy} onClick={()=>choose('')}>取消</Button></div>
         </form>}
       {r.events?.length>0&&<details><summary>跟进历史 · 最近 {r.events.length} 项</summary>
-        {r.events.map((e,i)=><p key={i}>{e.day} · {e.actor} · {labels[e.kind]} {e.note} {e.days!==null&&e.days+' 天'} {e.next_day}</p>)}
+        {r.events.map((e,i)=><p key={i}>{e.day} · {e.actor} · {labels[e.kind]} {e.note} {e.days!==null&&e.days+' 天'} {e.next_day} {e.at_time}</p>)}
       </details>}
       {r.proofs?.map(p=><small key={p.ref}>{p.paid_on} · {p.payer} → {p.payee} · {yuan(p.amount)} · {p.ref} · {p.evidence} · {p.actor}</small>)}
     </div>}
@@ -219,18 +243,21 @@ function Entry({row:r,catalog,draft,access,dual,today,session,submit,busy,onSale
 }
 
 function Queue({data,filters:values,set,clear,onSales,...rest}){
-  const {age,client,brand,origin,filter,offset,tag,q}=values
+  const {age,client,brand,origin,filter,offset,tag,q,settlement}=values
   const {groups,source,total,rows,access,counts,tags}=data
   const items=(text,list)=>Object.fromEntries([['',text],...list.map(n=>[n,n])])
-  const filtered=!!(age||client||brand||origin||tag||q||filter!=='all'||offset)
+  const filtered=!!(age||client||brand||settlement||origin||tag||q||filter!=='all'||offset)
+  const scoped=rest.session.role==='sales'
   const canTag=access.sales&&rest.session.desk_writes?.includes(path)
+  const statesByBill=Object.fromEntries([['','全部核销状态'],...Object.entries(settlementLabels)
+    .map(([key,label])=>[key,label+(data.settlement_counts?' · '+data.settlement_counts[key]:'')])])
   const shortcuts=access.sales?['all','free','mine','follow','closed']:['all','open','free','late','closed']
   const statuses=Object.fromEntries(Object.entries(filters).filter(([k])=>access.sales||!['mine','follow'].includes(k))
     .map(([k,v])=>[k,v+' · '+counts[k]]))
   return <>
     <div className="cd-queue-head">
       <div className="between"><h3>应收池</h3>
-        <small>{canTag?'认领后可加标签并记录跟进。':'当前账号仅可查看。'}{access.sales&&(access.finance?'跟进提醒覆盖全部负责人。':'跟进提醒只看本人。')}</small>
+        <small>{canTag?'认领后可设置提醒。':'当前账号仅可查看。'}{access.sales&&(access.finance?'财务可查看所有到时提醒。':'跟进提醒只看本人。')}</small>
       </div>
       <div className="cd-counts" role="group" aria-label="应收快捷筛选">
         {shortcuts.map(k=><button type="button" key={k} aria-pressed={filter===k}
@@ -239,9 +266,10 @@ function Queue({data,filters:values,set,clear,onSales,...rest}){
       </div>
     </div>
     <div className="cd-filter">
-      <Pick label="客户范围" value={client} options={items('全部客户',data.clients)} set={client=>set({client})}/>
+      <Pick label="客户范围" value={client} options={items('全部客户',data.clients)} set={client=>set({client,brand:''})}/>
       <Pick label="品牌范围" value={brand} options={items('全部品牌',data.brands)} set={brand=>set({brand})}/>
-      <Pick label="应收来源" value={origin} options={items('全部来源',['ERP','吉客云','销售对账'])} set={origin=>set({origin})}/>
+      <Pick label="核销状态" value={settlement} options={statesByBill} set={settlement=>set({settlement})}/>
+      {!scoped&&<Pick label="应收来源" value={origin} options={items('全部来源',['ERP','吉客云','销售对账'])} set={origin=>set({origin})}/>}
       <Pick label="应收标签" value={tag} options={Object.fromEntries([['','全部标签'],...tags.map(t=>[t.name,t.name+' · '+t.count])])} set={tag=>set({tag})}/>
       <Pick label="催收状态" value={filter} options={statuses} set={filter=>set({filter})}/>
     </div>
@@ -263,18 +291,18 @@ function Queue({data,filters:values,set,clear,onSales,...rest}){
         {filter!=='pending'&&counts.pending>0&&<Button kind="link" onClick={()=>set({filter:'pending'})}>待确认 / 复核 {counts.pending}</Button>}
       </div>
     </div>
-    <details className="cd-source">
+    {!scoped&&<details className="cd-source">
       <summary>吉客云销售财务单 · {states[source.state]} {source.observed_at} {source.count!=null&&' · '+source.count+' 笔'}
         {!!source.duplicates&&' · '+source.duplicates+' 个重复单号已隔离'}</summary>
       {source.start&&source.end&&<small>按创建时间同步 · {source.start} 至 {source.end}</small>}
       <small>吉客云销售财务单含收付两种方向。仅汇总已确认且可跟进的未收款，各来源分列。一张单据有多个标签也只统计一次。</small>
-    </details>
+    </details>}
     {groups.length>0&&<details className="cd-groups"><summary>按客户和品牌汇总未收 · {groups.length} 组</summary>
       <div className="table-wrap"><table><thead><tr><th>客户 · 品牌</th><th>来源</th><th>笔数 / 逾期</th><th>未收</th></tr></thead>
         <tbody>{groups.map((g,i)=><tr key={i}><td><Button kind="link" onClick={()=>set({client:g.client,brand:g.brand,origin:g.origin,filter:'open'})}>{g.client} · {g.brand}</Button></td>
           <td>{g.origin}</td><td>{g.count} / {g.late}</td><td>{yuan(g.amount)}</td></tr>)}</tbody>
       </table></div></details>}
-    <div>{rows.map(r=><Entry key={r.version} row={r} catalog={tags} access={data.access} today={data.today} dual={data.dual} onSales={onSales} assignees={data.assignees} {...rest}/>)}</div>
+    <div>{rows.map(r=><Entry focused={q?.startsWith('应收单号=')&&rows.length===1} key={r.version} row={r} catalog={tags} access={data.access} today={data.today} now={data.now} dual={data.dual} onSales={onSales} assignees={data.assignees} {...rest}/>)}</div>
     {rows.length===0&&<div className="cd-note">
       {filtered?<p>当前范围没有匹配单据。<Button kind="link" onClick={clear}>查看全部应收</Button></p>:<>
         <h3>暂无应收单据，尚不能判断客户欠款</h3>
@@ -283,7 +311,7 @@ function Queue({data,filters:values,set,clear,onSales,...rest}){
           {data.basis.state==='stale'&&' · 超过 24 小时未更新'}
           {data.basis.registered!=null&&' · ERP 历史累计核价 '+data.basis.registered+' 行'}</p>}
         <p>销售金额不会自动计为欠款。财务核对已完成订单和回款凭据后，登记未收金额与账期，销售即可认领跟进。</p>
-        {onSales&&rest.session.desk_access?.includes('/api/sales-desk')&&
+        {!scoped&&onSales&&rest.session.desk_access?.includes('/api/sales-desk')&&
           <Button kind="link" onClick={()=>onSales()}>{access.finance&&canTag?'去销售对账':access.sales?'查看销售对账':'查看销售单'}</Button>}
       </>}
     </div>}
@@ -293,11 +321,11 @@ function Queue({data,filters:values,set,clear,onSales,...rest}){
   </>
 }
 
-function Candidates({data,open,query,set,retry}){
+function Candidates({data,open,query,set}){
   const {rows,total,offset,source,warning}=data
   return <section className="stack" aria-label="销售待核回款">
     <div className="cd-note">
-      <div className="between"><b>待核回款 · {total} 个商品行</b><Button kind="link" onClick={retry}>刷新</Button></div>
+      <b>待核回款 · {total} 个商品行</b>
       <p>仅列已完成且已核价的销售行。净额已扣除已确认的退款，不能直接当作欠款。请核对到账凭据，确认未收后销售才能认领。</p>
       <small>吉客云财务单 · {states[source.state]} {source.observed_at} {source.state==='unconfigured'&&' · 请另查外部回款及重复单据'}</small>
     </div>
@@ -309,7 +337,8 @@ function Candidates({data,open,query,set,retry}){
       <div>{rows.map(r=><article key={r.line_id} className="cd-candidate">
         <div>
           <Button kind="link" onClick={()=>set({client:r.client,brand:r.brand})}>{r.client} · {r.brand}</Button>
-          <p>{r.order_no} · {r.ordered_on}</p>
+          <p>订单编号 {r.order_no} · {r.ordered_on}</p>
+          <small>网店订单号 {r.web_order_no||'未提供'}</small>
           <small>{r.sku} {r.goods_name}</small>
         </div>
         <div>
@@ -328,7 +357,9 @@ function Candidates({data,open,query,set,retry}){
   </section>
 }
 
-function Split({data,client,account,clear,setDay,submit,busy,canWrite,pageHistory}){
+function Split({data,client,account,clear,setDay,submit,busy,canWrite,pageHistory,setEditing}){
+  const [dirty,markDirty]=useState(false)
+  useEditing(dirty,setEditing)
   const {accounts,history,access,date,days}=data
   const [lines,change]=useState([{id:account||'',v:''}])
   const [error,fail]=useState('')
@@ -356,15 +387,17 @@ function Split({data,client,account,clear,setDay,submit,busy,canWrite,pageHistor
   }
   const allocated=lines.reduce((s,l)=>{try{return s+cents(l.v)}catch{return NaN}},0)
   return <>
-    <div className="row"><span>到账日</span><Pick label="到账日" value={date} options={Object.fromEntries(days.map(d=>[d,d]))} set={setDay}/>
+    <div className="row"><span>到账日</span><Pick label="到账日" value={date} options={Object.fromEntries([date,...days].map(d=>[d,d]))} set={setDay}/>
       {(account||client)&&<Button kind="link" onClick={clear}>清除筛选</Button>}</div>
     <p className="cd-note">按到账日千川归属登记。实际付款方可与消耗主体不同。保留微信分配依据，分账不会充值、修改钱包余额或核销分销订单。</p>
     {(account||client)&&<p>当前范围 · {client} {account}</p>}
-    {!targets.length?<p>未找到符合条件的当日账户。请核对到账日及所选范围。</p>:<>
+    {!days.includes(date)?<p role="status">{date} 暂无千川账户归属资料，请核实银行实际到账日。
+      {days.find(d=>d<date)&&<Button kind="link" onClick={()=>setDay(days.find(d=>d<date))}>查看最近有记录的日期 {days.find(d=>d<date)}</Button>}</p>:
+      !targets.length?<p>未找到符合条件的当日账户。请核对到账日及所选范围。</p>:<>
       <details><summary>当日可核对账户 · {targets.length} 个</summary>
         <div className="cd-list">{targets.map(a=><p key={a.account}>{label(a)}</p>)}</div>
       </details>
-      {enabled&&<form className="cd-form" onSubmit={save}>
+      {enabled&&<form className="cd-form" onChangeCapture={()=>markDirty(true)} onSubmit={save}>
         <Input label="实控方或客户组" name="controller"/>
         <Input label="分配通知依据（微信日期、存档号）" name="instruction" maxLength={180}/>
         <Proof today={data.today}/>
@@ -377,7 +410,7 @@ function Split({data,client,account,clear,setDay,submit,busy,canWrite,pageHistor
           <input aria-label={'分配金额 '+(i+1)} placeholder="金额（元）" inputMode="decimal" required value={l.v} onChange={e=>update(i,{v:e.target.value})}/>
           {i>0&&<Button kind="link" onClick={()=>change(lines.filter((_,k)=>k!==i))}>移除</Button>}
         </div>)}
-        <div className="between"><Button disabled={lines.length>=Math.min(25,accounts.length)} onClick={()=>change([...lines,{id:'',v:''}])}>添加账户</Button>
+        <div className="between"><Button disabled={lines.length>=Math.min(25,accounts.length)} onClick={()=>{markDirty(true);change([...lines,{id:'',v:''}])}}>添加账户</Button>
           <b>分配合计 {yuan(allocated)}</b></div>
         <Confirm>已核对收款流水、付款主体、通知依据和全部分配金额。</Confirm>
         {error&&<p role="alert">{error}</p>}
@@ -404,16 +437,18 @@ function Split({data,client,account,clear,setDay,submit,busy,canWrite,pageHistor
   </>
 }
 
-const reset={age:'',tag:'',client:'',brand:'',origin:'',q:'',filter:'all',offset:0}
+const reset={settlement:'',age:'',tag:'',client:'',brand:'',origin:'',q:'',filter:'all',offset:0}
 export default function CollectionDesk(props){
   // A new customer, account or session must never reuse another form's amounts or recipients.
   return <CollectionPanel key={JSON.stringify([props.session.username,props.client,props.account,props.initial,props.initialBill,props.initialDay])} {...props}/>
 }
 function CollectionPanel({session,account='',client='',initial,initialBill='',initialDay='',onSales,close}){
-  const [tab,switchTab]=useState(initial==='split'||account?'split':'queue')
+  const allowCandidates=onSales&&canUseFinance(session)&&session.desk_writes?.includes('/api/sales-desk')&&['admin','finance'].includes(session.role)
+  const [tab,switchTab]=useState(initial==='split'||account?'split':initial==='candidates'&&allowCandidates?'candidates':'queue')
   const lateOrigin=['ERP','吉客云','销售对账'].find(k=>initial==='late:'+k)
   const [values,filter]=useState({...reset,client:client||'',q:initialBill||'',
-    ...(lateOrigin?{filter:'late',origin:lateOrigin}:{})})
+    ...(Object.hasOwn(settlementLabels,initial)?{settlement:initial}:{}),
+    ...(lateOrigin?{filter:'late',origin:lateOrigin}:['open','late','free','mine','follow','pending'].includes(initial)?{filter:initial}:{})})
   const [acct,choose]=useState(account||'')
   const [day,selectDay]=useState(initialDay)
   const [history,showHistory]=useState({offset:0,history_day:initialDay})
@@ -424,23 +459,26 @@ function CollectionPanel({session,account='',client='',initial,initialBill='',in
   const [notice,inform]=useState('')
   const [draft,preserve]=useState(null)
   const split=tab==='split'
-  const canReview=onSales&&canUseFinance(session)&&session.desk_writes?.includes('/api/sales-desk')&&['admin','finance'].includes(session.role)
+  const canReview=allowCandidates
   const candidates=tab==='candidates'&&canReview
   const [scope,setScope]=useState({view:'candidates',q:'',client,brand:'',offset:0})
   const [term,changeTerm]=useState('')
   const narrow=patch=>setScope(prev=>({...prev,offset:0,...patch}))
   const query=candidates?scope:split?{view:'split',date:day,account:acct,client:values.client,...history}:values
   const url=path+'?'+new URLSearchParams(query)
-  const {data:loaded,loading,error,retry}=useRead(url)
+  const [editing,setEditing]=useState(0)
+  const {data:loaded,loading,error,retry}=useRead(url,{auto:true,paused:busy||editing>0})
   // Keep the page and unrelated drafts in place while re-reading the saved bill.
   const [receipt,refresh]=useState(null)
   const data=loaded&&loaded===receipt?.base?receipt.current:loaded
+  useReminderClock(data?.seconds_to_next,retry,busy||editing>0||split||candidates)
+  const mayNavigate=()=>!busy&&(!editing||window.confirm('回款记录正在编辑，确定离开吗？'))
   const update=p=>{
-    if(busy)return
+    if(!mayNavigate())return
     if('client' in p&&p.client!==values.client){choose('');pageHistory(0)}
     inform('');filter({...values,offset:0,...p})
   }
-  const clear=()=>{if(busy)return;search('');update(reset);choose('');pageHistory(0,'')}
+  const clear=()=>{if(!mayNavigate())return;search('');filter(reset);inform('');choose('');pageHistory(0,'')}
   const canWrite=session.desk_writes?.includes(path)
   const submit=async body=>{
     if(busy||!canWrite)throw Error('当前无法提交')
@@ -454,6 +492,7 @@ function CollectionPanel({session,account='',client='',initial,initialBill='',in
         return
       }
       if(!result.ok)throw Error('未确认提交结果，请重新读取核对')
+      if(['collect','verify','recheck','term','claim','assign','release','follow','reminder','cancel_reminder'].includes(body.action))window.dispatchEvent(new Event('hexu:receivables'))
       if(body.action==='follow'&&draft?.item===body.item)preserve(null)
       inform(result.message)
       if(split){if(history.offset)pageHistory(0);else retry();return}
@@ -467,7 +506,7 @@ function CollectionPanel({session,account='',client='',initial,initialBill='',in
       if(!split&&(e.status===409||e.status===403)){
         if(e.status===409&&body.action==='follow'){
           const r=data.rows.find(row=>row.item===body.item)
-          preserve({item:r.item,bill:r.bill,note:body.note,next_day:body.next_day})
+          preserve({item:r.item,bill:r.bill,note:body.note,next_at:body.next_at})
         }
         if(e.status===403)preserve(null)
         inform(e.message+'。将重新读取，请核对最新负责人。')
@@ -475,9 +514,9 @@ function CollectionPanel({session,account='',client='',initial,initialBill='',in
       }else throw e
     }finally{wait(false)}
   }
-  return <Drawer className="cd-drawer" title="应收与回款" subtitle="按客户、品牌和账期跟进 · 仅在 ERP 内登记" onClose={close}>
+  return <Drawer className="cd-drawer" canLeave={mayNavigate} title="应收与回款" subtitle="按客户、品牌和账期跟进 · 仅在 ERP 内登记" onClose={close}>
     <div className="stack">
-      <Tabs label="回款功能" value={tab} onChange={v=>{if(!busy){inform('');switchTab(v)}}}
+      <Tabs label="回款功能" value={tab} onChange={v=>{if(tab!==v&&mayNavigate()){inform('');switchTab(v)}}}
         options={[['queue','应收催收'],...(canReview?[['candidates','待核回款']]:[]),...((session.agent_feed||session.role==='admin'||split)?[['split','千川回款分账']]:[])]}/>
       {candidates?<form className="row" onSubmit={e=>{e.preventDefault();narrow({q:term.trim()})}}>
         <input type="search" aria-label="搜索待核回款" value={term} onChange={e=>changeTerm(e.target.value)} maxLength={120} placeholder="客户、品牌、单号、SKU 或商品名称"/>
@@ -492,16 +531,16 @@ function CollectionPanel({session,account='',client='',initial,initialBill='',in
         <div className="between"><b>未提交的跟进草稿 · {draft.bill}</b>
           <Button kind="link" disabled={busy} onClick={()=>preserve(null)}>丢弃草稿</Button></div>
         <textarea aria-label="未提交的跟进草稿" readOnly value={draft.note}/>
-        {draft.next_day&&<span>原计划跟进日 {draft.next_day}</span>}
+        {draft.next_at&&<span>原计划提醒 {draft.next_at.replace('T',' ')}</span>}
         <small>草稿仅保留在本窗口。若仍由你跟进，重新打开本单“记录跟进”可复查后提交。</small>
       </section>}
       {loading&&<p role="status">正在读取…</p>}
-      {error&&<p role="alert">{error}<Button kind="link" onClick={retry}>重新读取</Button></p>}
+      {error&&<p role="alert">{error}<Button kind="link" onClick={retry}>重试</Button></p>}
       {data&&<>
         {data.dual&&<p className="cd-note">双人审批已开启。确认应收、凭证核销、跨月复核与分账须由另一位有权限的员工复核后生效。</p>}
-        {candidates?<Candidates data={data} open={onSales} query={scope} set={narrow} retry={retry}/>:split?<Split key={JSON.stringify([day,acct,values.client])} {...{data,account:acct,client:values.client,clear,setDay,submit,busy,canWrite,pageHistory}}/>:
+        {candidates?<Candidates data={data} open={onSales} query={scope} set={narrow}/>:split?<Split key={JSON.stringify([day,acct,values.client])} {...{data,account:acct,client:values.client,clear,setDay,submit,busy,canWrite,pageHistory,setEditing}}/>:
           <fieldset className="stack cd-pool" disabled={busy}>
-            <Queue {...{data,session,filters:values,set:update,clear,submit,busy,onSales,draft}}/>
+            <Queue {...{data,session,filters:values,set:update,clear,submit,busy,onSales,draft,setEditing}}/>
           </fieldset>}
       </>}
     </div>

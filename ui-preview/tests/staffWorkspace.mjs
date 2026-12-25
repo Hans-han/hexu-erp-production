@@ -1,4 +1,5 @@
 // Launch an isolated local ERP with the actual compiled assets and an empty directory.
+import {workspacePage as desk,openWorkspaceDesk} from './workspacePage.mjs'
 import assert from 'node:assert/strict'
 import {after,before,test} from 'node:test'
 import {existsSync} from 'node:fs'
@@ -9,7 +10,6 @@ import {chromium} from 'playwright-core'
 
 let browser, server, origin, password
 const button=(root,name)=>root.getByRole('button',{name,exact:true})
-const desk=p=>p.getByRole('dialog')
 const account=(root,name)=>root.getByRole('article',{name,exact:true})
 const click=async (root,name)=>button(root,name).first().click()
 before(async()=>{
@@ -60,14 +60,17 @@ test('真实精简版创建销售账号、手机认领加标签、管理员转�
     await click(boss,'创建账号')
     await account(boss,user).waitFor()
   }
-  // 员工账号替换了设置抽屉，关闭后应直接回到工作台。
-  await click(boss.getByRole('dialog',{name:'员工账号',exact:true}),'关闭')
-  await desk(boss).waitFor({state:'hidden'})
+  const staffPage=desk(boss,'员工账号')
+  assert.equal(await boss.getByRole('dialog').count(),0)
+  await click(staffPage,'返回上一页')
+  await staffPage.waitFor({state:'hidden'})
+  await desk(boss,'账号与数据').waitFor()
   const sales=await login(t,'sale1',initial,390)
   await click(sales,'设置')
   assert.equal(await button(sales,'员工账号').count(),0)
-  await click(desk(sales),'关闭')
-  await click(sales,'应收认领与跟进')
+  await click(desk(sales,'账号与数据'),'返回上一页')
+  await desk(sales).waitFor({state:'hidden'})
+  await openWorkspaceDesk(sales,'应收认领与跟进')
   await click(sales,'我来认领')
   await click(sales,'编辑标签')
   await desk(sales).getByLabel('新标签').fill('本周回访')
@@ -85,7 +88,7 @@ test('真实精简版创建销售账号、手机认领加标签、管理员转�
   await click(bill,'确认提交')
   await bill.getByText('sale2',{exact:true}).waitFor()
   const replacement=await login(t,'sale2',initial,390)
-  await click(replacement,'应收认领与跟进')
+  await openWorkspaceDesk(replacement,'应收认领与跟进')
   await desk(replacement).getByRole('button',{name:/我认领的/}).click()
   await desk(replacement).getByText('本周回访',{exact:true}).waitFor()
   await click(replacement,'记录跟进')
@@ -93,15 +96,13 @@ test('真实精简版创建销售账号、手机认领加标签、管理员转�
   await click(replacement,'确认提交')
   await desk(replacement).getByText('已保存跟进记录').waitFor()
   await sales.reload()
-  await click(sales,'应收认领与跟进')
+  await openWorkspaceDesk(sales,'应收认领与跟进')
   await desk(sales).getByRole('button',{name:/我认领的\s*0/}).waitFor()
 })
 
 test('手机方舟批量登记前拦截重复账户，保存后回查预警与拆分',async t=>{
   const p=await login(t,'staff',password,390)
-  await click(p,'全局搜索')
-  await p.getByRole('searchbox',{name:'全局搜索'}).fill('余额预警与报表')
-  await p.getByText('余额预警与报表',{exact:true}).first().click()
+  await openWorkspaceDesk(p,'余额预警与报表')
   const panel=desk(p), summary=panel.getByText('批量核对方舟报表',{exact:true})
   await summary.click()
   const priority=button(panel,'有余额且有消耗优先')
@@ -129,7 +130,7 @@ test('手机方舟批量登记前拦截重复账户，保存后回查预警与�
   assert.ok(await panel.locator('.drawer-body').evaluate(n=>n.scrollWidth<=n.clientWidth+1))
   await click(panel,'确认登记 1 户')
   await panel.getByText(/2026-12-13 · 已回查 1 户方舟资料/).waitFor()
-  await click(panel,'重新读取')
+  assert.equal(await panel.getByRole('button',{name:'重新读取'}).count(),0)
   await panel.getByRole('button',{name:/某账户/}).first().click()
   await panel.getByText(/105\.70/).first().waitFor()
   await panel.getByText(/18\.34/).first().waitFor()
@@ -156,6 +157,7 @@ test('限定广告账号默认无客户，手机查单户、撤销失效、整�
     p.on('pageerror',e=>errors.push(e.message))
     t.after(async()=>{await p.close();assert.deepEqual(errors,[])})
     await p.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort())
+    await p.clock.install()
     await p.goto(origin+'/')
     await p.locator('#username').fill(name)
     await p.locator('#password').fill(initial)
@@ -181,7 +183,8 @@ test('限定广告账号默认无客户，手机查单户、撤销失效、整�
   await client.locator('summary').click()
   await single.check()
   await save(/已核对全部选择/)
-  await click(limited,'重新读取')
+  assert.ok(await limited.locator('#refresh').isHidden())
+  await limited.clock.fastForward(61000)
   await limited.getByText(/登录已过期或权限已变化/).waitFor()
   const scoped=await employee()
   await scoped.getByText(/123\.45/).first().waitFor()
@@ -199,7 +202,8 @@ test('限定广告账号默认无客户，手机查单户、撤销失效、整�
   await single.uncheck()
   assert.equal(await wholeClient.isChecked(),false)
   await save(/确认限定为无客户权限/)
-  await click(scoped,'重新读取')
+  assert.ok(await scoped.locator('#refresh').isHidden())
+  await scoped.clock.fastForward(61000)
   await scoped.getByText(/登录已过期或权限已变化/).waitFor()
   assert.equal(await scoped.locator('tbody tr').count(),0)
   const empty=await employee()

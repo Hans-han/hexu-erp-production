@@ -1,4 +1,4 @@
-"""Qianchuan daily scheduler: run yesterday first, then bounded backfill."""
+"""Qianchuan scheduler: yesterday by default; historical backfill only by explicit request."""
 import argparse
 import datetime as dt
 import json
@@ -53,6 +53,7 @@ def run_schedule(
     agent_config_path=qc.DEFAULT_AGENT_CONFIG,
     start_day_path=DEFAULT_START_DAY_PATH,
     min_request_interval=qc.MIN_REQUEST_INTERVAL_SECONDS,
+    backfill=False,
 ):
     profile = mo._PROFILE
     if profile.name != "qianchuan":
@@ -69,7 +70,7 @@ def run_schedule(
         min_request_interval=min_request_interval,
     )
 
-    start_day = _load_optional_start_day(start_day_path)
+    start_day = _load_optional_start_day(start_day_path) if backfill else None
     backfilled = []
     if start_day is not None:
         days_dir = st_dir / "days"
@@ -101,10 +102,11 @@ def run_schedule(
 
 def main(argv=None):
     os.umask(0o077)
-    parser = argparse.ArgumentParser(description="千川日采集与自动补漏调度器")
-    parser.parse_args(argv)
+    parser = argparse.ArgumentParser(description="千川日采集：默认仅昨天，补采需单独指定")
+    parser.add_argument("--backfill", action="store_true", help="同时补采启用起日后的历史缺口")
+    args = parser.parse_args(argv)
     try:
-        res = run_schedule()
+        res = run_schedule(backfill=args.backfill)
         print(json.dumps(res, ensure_ascii=False))
         return 0
     except (ScheduleError, qc.CollectError, mo.OAuthError, ValueError) as exc:

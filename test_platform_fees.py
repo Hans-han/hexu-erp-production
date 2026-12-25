@@ -24,7 +24,8 @@ class PlatformFees(unittest.TestCase):
 
     def price(self, i, sale=2600):
         self.f.sale('line', i, client='客户甲', brand='品牌', sku='SKU'+str(i+1),
-                    platform='平台', sale=sale, supply=1600, freight=310, packing=50, other=0)
+                    platform='平台', sale=sale, supply=1600, freight=310, packing=50, other=0,
+                    note=f"复核销售单价 {sale} 分")
 
     def read(self, who=None, expected=200, **fields):
         query = urlencode(dict(view='platform_fees', start=fixtures.FIRST, end=fixtures.TODAY, **fields))

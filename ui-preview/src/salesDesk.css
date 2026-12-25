@@ -59,3 +59,30 @@ dialog.drawer.sales-desk.sd-report{width:min(1140px,100vw)}
  .sd-total-row{align-items:stretch;flex-direction:column}
  .sd-total-row input{font-size:16px}
 }
+
+.desk-navigation{display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap;justify-content:space-between}
+.desk-navigation .tabs{min-width:0;flex:1 1 300px;gap:15px;overflow:auto}
+.desk-navigation details{font-size:13px;color:var(--pine)}
+.desk-navigation summary{cursor:pointer;padding:9px 3px}
+.desk-navigation details[open]{flex:1 0 100%;min-width:0}
+.desk-navigation details[open] .row{background:#f4f8f6;border-radius:9px;padding:10px;gap:7px}
+@media(max-width:600px){.desk-navigation .tabs{flex:1 1 100%;flex-wrap:wrap;gap:4px 14px}.desk-navigation .tabs button{padding-block:7px}}
+
+/* Sales, pricing and supplier documents share the same immutable order reference. */
+.sales-desk .sd-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(134px,1fr));gap:12px;background:var(--soft);padding:14px;border-radius:9px;overflow-wrap:anywhere}
+.sales-desk .sd-facts small{display:block;color:var(--muted);margin-bottom:5px}
+.sales-desk .sd-sections{display:flex;align-items:center;gap:8px;justify-content:space-between;flex-wrap:wrap}
+.sales-desk .sd-sections .tabs{flex:1 1 auto}
+.sales-desk .sd-refs{display:flex;align-items:center;gap:4px 18px;flex-wrap:wrap;color:var(--muted);font-size:13px}
+.sales-desk .sd-refs b{color:var(--ink);font-weight:600}
+.sales-desk .sd-original summary{margin:0;cursor:pointer;font-size:13px}
+.sales-desk .sd-original[open] summary{margin-bottom:7px}
+.sales-desk .sd-original .sub{margin:4px 0}
+
+.sd-handoff>h3{margin:0 0 .3rem}
+.sd-handoff-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem}
+.sd-handoff-grid article{border:1px solid #dbe4e9;border-radius:10px;padding:.75rem;min-width:0;overflow-wrap:anywhere}
+.sd-handoff-grid h4{margin:0 0 .4rem}
+.sd-handoff-grid p{margin:.35rem 0}
+.sd-handoff-target{scroll-margin-top:1rem}
+@media(max-width:620px){.sd-handoff-grid{grid-template-columns:1fr}}

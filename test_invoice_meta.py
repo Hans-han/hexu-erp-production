@@ -17,6 +17,16 @@ class ListFlow(unittest.TestCase):
         q = urlencode(dict(view='invoice_meta', ids=json.dumps(self.ids if ids is None else ids)))
         return (actor or self.f.ops).call(SALES+'?'+q,expected=expected)
 
+    def test_receivable_progress_only_for_finance(self):
+        f=self.f
+        def cash():
+            return self.read(f.fin,self.ids[:1])['items'][0]['payment']
+        f.admit(amount=7800)
+        self.assertEqual(cash()['balance'],7800)
+        f.collect(7800)
+        self.assertEqual(cash()['balance'],0)
+        self.assertNotIn('payment',self.read()['items'][0])
+
     def test_projection_and_boundaries(self):
         self.read(self.f.preview,expected=403)
         for ids in [[], self.ids*26, ['invalid']]:

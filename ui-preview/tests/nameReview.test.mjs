@@ -44,3 +44,43 @@ test('offline React markup shows upload template, warnings and explicit review',
  assert.match(line,/已核对品名/)
  assert.doesNotMatch(line,/checked=""/)
 })
+
+import {reviewItem,mappingSuggestions} from '../src/nameReview.js'
+test('双列只对可唯一确认的行开放批量选择，表内简称可与目标不同',()=>{
+ const paired={...row,name:'产品1',stock_name:'乳液30ml',bulk_ok:true,exact_sku:product.sku,issue:''}
+ const stock=new Map([[product.sku,product]])
+ const item=reviewItem(paired,stock)
+ assert.equal(item.bulk,true)
+ assert.equal(item.issue,'')
+ assert.equal(item.checked,false)
+ assert.equal(reviewItem(paired,stock,{sku:product.sku}).bulk,false)
+ assert.equal(reviewItem({...paired,unchanged:true},stock).saved,true)
+ assert.equal(reviewItem({...paired,issue:'历史商品已变化'},stock).bulk,false)
+ const same=reviewItem({...paired,exact_sku:undefined,bulk_ok:false,options:[{sku:product.sku}],issue:'同名'},stock)
+ assert.equal(same.product,undefined)
+ assert.equal(same.bulk,false)
+ assert.match(differences([same],'甲'),/乳液30ml/)
+})
+test('停用和历史预选要重新核对，另找商品也不能绕过规格冲突',()=>{
+ const stock=new Map([[product.sku,product]])
+ const paired={...row,stock_name:'乳液',history_sku:product.sku,issue:'请复核'}
+ const prev=reviewItem(paired,stock)
+ assert.equal(prev.product,product)
+ assert.ok(!prev.checked&&!prev.bulk&&!prev.saved)
+ const inactive=reviewItem({...paired,inactive:true,bulk_ok:true,issue:'',exact_sku:product.sku},stock)
+ assert.match(inactive.issue,/已停用/)
+ assert.ok(!inactive.checked&&!inactive.bulk)
+ const selection={sku:product.sku,checked:true}
+ const measures={[product.sku]:['30ml']}
+ const invalid=reviewItem({...row,measures:['90ml']},stock,selection,measures)
+ assert.ok(invalid.blocked&&!invalid.checked)
+ assert.ok(reviewItem({...row,measures:['30ml']},stock,selection,measures).checked)
+})
+test('已审建议按库存 SKU 限定，多供应商保留选择，同供方同品名去重',()=>{
+ const a={sku:product.sku,incoming:'甲原名',supplier:'甲'}
+ const b={...a,supplier:'乙'}
+ const c={...a,sku:'JKY:7:8'}
+ const options={imports:[a,{...a},b,c]}
+ assert.deepEqual(mappingSuggestions(options,product.sku),[a,b])
+ assert.deepEqual(mappingSuggestions(options,''),[])
+})

@@ -72,6 +72,15 @@ test('本地预览不发送密钥，取消不触发付费调用，确认仅发�
  assert.equal(calls[2].api_key,'mock-local-key')
  assert.deepEqual(applied,[[{row:2,sku:'JKY:1:2'}]])
 })
+test('两列校对预览保留表内库存全称和候选顺序，预览不发送密钥也不改选',async()=>{
+ const {panel,calls,applied}=fixture()
+ const rows=[{...item,row:{...row,stock_name:'库存名称'}}]
+ await button(panel({rows}),'预览 DeepSeek 校对')
+ assert.equal(calls[0].entries[0].stock_name,'库存名称')
+ assert.deepEqual(calls[0].entries[0].options,products.map(p=>p.sku))
+ assert.ok(!('api_key' in calls[0]))
+ assert.equal(applied.length,0)
+})
 test('建议保留原选择、评分和差异，须由用户主动改选',async()=>{
  const {ReviewRow}=fixture()
  const changes=[]

@@ -3,6 +3,7 @@ import json
 import unicodedata
 
 import sales_adjustments
+import order_snapshot
 
 import finance_control
 import trade
@@ -155,7 +156,8 @@ def candidates(db, data, who, access):
             modules is not None and not {'finance', 'sales', 'collection'}.issubset(modules)):
         raise PermissionError
     offset = trade.integer(data.get('offset', 0), '起始位置', 0, 1_000_000)
-    query = norm(sales_desk._text(data, 'q', '关键词', False))
+    term = order_snapshot.search_query(data.get('q',''),120)
+    query = norm(term) if isinstance(term,str) else ''
     client = sales_desk._text(data, 'client', '客户', False)
     brand = sales_desk._text(data, 'brand', '品牌', False)
 
@@ -192,8 +194,10 @@ def candidates(db, data, who, access):
                 price.get('issues') and not price.get('confirmed') or
                 client and client != line['client'] or brand and brand != line['brand']):
             continue
+        if isinstance(term,tuple) and not order_snapshot.matches_pair(src,term):
+            continue
         if query and not any(query in norm(v or '') for v in (
-                src['order_no'], src.get('goods_name'), line['sku'], line['client'], line['brand'])):
+                src['order_no'], src.get('web_order_no'), src.get('goods_name'), line['sku'], line['client'], line['brand'])):
             continue
         totals = sales_desk._totals(line)
         if totals['net'] <= 0 or totals['pending'] or sales_desk._invoice_qty(line, totals) <= 0 or (
@@ -220,6 +224,8 @@ def candidates(db, data, who, access):
             row.pop('observed_at')
             row.update(line_id=src['line_id'], order_no=src['order_no'], goods_name=src.get('goods_name'),
                        ordered_on=src['ordered_at'][:10], status='已部分核销，余款待核' if row['received'] else '回款待核')
+            if src.get('web_order_no'):
+                row['web_order_no'] = src['web_order_no']
             result['rows'].append(row)
         result['total'] += 1
     return result
@@ -325,3 +331,5 @@ def add_rows(db, rows, access, bill_keys):
             gross_received=gross,returned=refunded,excess=max(0,gross-refunded-totals['net']),
             origin='销售对账',issue=issue,order_no=source['order_no'],sku=line['sku'],
             needs_source_review=state['reviewable'], verified_by=r['actor'])
+        if source.get('web_order_no'):
+            rows[item]['web_order_no'] = source['web_order_no']

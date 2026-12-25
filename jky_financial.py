@@ -10,6 +10,7 @@ before scheduling. Never log CLI responses or pass request fields from HTTP.
 import argparse
 import jackyun_api
 import datetime as dt
+from collections import Counter
 from decimal import Decimal
 import hashlib
 import json
@@ -270,7 +271,7 @@ def _bounded_fetch(fetch, max_calls=None):
     return limited
 
 
-def _collect_one(kind, company, plan, fetch, progress=None):
+def _collect_one(kind, company, plan, fetch, progress=None, *, unit_names=None):
     request, start, end = plan
 
     window = _digest((kind, company, start, end, request))
@@ -344,6 +345,9 @@ def _collect_one(kind, company, plan, fetch, progress=None):
             key, item = _extract(raw, kind, company, request, start, end)
             key_hash = _digest(key)
             _require(key_hash not in key_set and item['bill_no'] not in bills)
+            if unit_names is not None:
+                _require(kind=='customer_balance' and progress is None)
+                unit_names[key] = item['unit']
             key_set.add(key_hash)
             key_list.append(key_hash)
             if item['bill_no']:
@@ -432,7 +436,7 @@ def _continuation(path,prior):
     return state
 
 
-def _company_units(fetch, company, kind):
+def _company_units(fetch, company, kind, *, name_field=None, candidates=None):
     """Match roles and company membership. Contacts, bank details and IDs never enter snapshots."""
     role = {'customer_balance':'1', 'supplier_balance':'2'}[kind]
     seen, matched = set(), []
@@ -460,6 +464,11 @@ def _company_units(fetch, company, kind):
                 ids.update(keys)
             if company in ids:
                 matched.append(unit)
+                if candidates is not None:
+                    # A trusted tenant-supplied field, never a guessed fallback or a row dump.
+                    value = row.get(name_field)
+                    if type(value) is str and 0 < len(value) <= 120 and value.isprintable() and value == value.strip():
+                        candidates[unit] = value
         if len(seen) == expected or total is None and not batch:
             break
         index += 1
@@ -467,20 +476,30 @@ def _company_units(fetch, company, kind):
     return matched
 
 
-def _unit_balances(fetch, company, kind, plan):
-    units = _company_units(fetch,company,kind)
+def _unit_balances(fetch, company, kind, plan, *, name_field=None):
+    candidates = {} if name_field and kind=='customer_balance' else None
+    verified = {} if candidates is not None else None
+    units = _company_units(fetch,company,kind,name_field=name_field,candidates=candidates)
     request,start,end = plan
     rows = []
     for pos in range(0,len(units),PAGE):
         params = dict(request,unitIdsStr=','.join(units[pos:pos+PAGE]))
-        part = _collect_one(kind,company,(params,start,end),fetch)
+        part = _collect_one(kind,company,(params,start,end),fetch,unit_names=verified)
         rows.extend(part['rows'])
     rows.sort(key=lambda row:(row['company'],row['unit']))
-    return dict(start=start,end=end,rows=rows,unit_scope=dict(requested=len(units),returned=len(rows)))
+    source = dict(start=start,end=end,rows=rows,unit_scope=dict(requested=len(units),returned=len(rows)))
+    # Keep approved customer names only when every comparable ID agrees with
+    # unitbalance. Never infer a contact field from row shape, IDs or position.
+    if verified and len(candidates)>len(verified) and all(candidates.get(k)==v for k,v in verified.items()):
+        source['customer_names'] = sorted(candidates.values())
+    return source
 
 
-def refresh_current(path,config,fetch,*,balance_units=False):
+def refresh_current(path,config,fetch,*,balance_units=False,customer_name_field=None):
     '''Publish only complete categories. Old records retain their own observation times.'''
+    if customer_name_field is not None:
+        _require(balance_units and type(customer_name_field) is str and re.fullmatch(
+            r'(?:(?:unit|company|customer|contactUnit)_?)?name',customer_name_field,re.I|re.ASCII))
     target=Path(path)
     continuation=target.with_name('.'+target.name+'.pending')
     def build(old):
@@ -516,7 +535,7 @@ def refresh_current(path,config,fetch,*,balance_units=False):
                 if balance_units and key in DIMENSIONS:
                     if unsubscribed:
                         raise jackyun_api.UnitsUnsubscribedError()
-                    source=_unit_balances(bounded,company,key,plan)
+                    source=_unit_balances(bounded,company,key,plan,name_field=customer_name_field)
                 else:
                     source=_collect_one(key,company,plan,bounded,progress)
                 # Finishing a multi-day read cannot move the original data cutoff.
@@ -597,6 +616,13 @@ def _validate(doc):
             _require(type(units) is dict and set(units)=={'requested','returned'})
             _require(all(type(v) is int for v in units.values()) and 1<=units['requested']<=MAX_SOURCE_ROWS)
             _require(type(source.get('rows')) is list and len(source['rows'])==units['returned']<=units['requested'])
+            if key=='customer_balance' and 'customer_names' in source:
+                fields.add('customer_names')
+                names=source['customer_names']
+                _require(type(names) is list and 0<units['returned']<len(names)<=units['requested'])
+                for name in names:
+                    _text(name)
+                _require(names==sorted(names))
         _require(set(source)==fields)
         observed=_time(source['observed_at']) if live else stamp
         _require(observed<=stamp)
@@ -609,6 +635,8 @@ def _validate(doc):
             remaining-=len(rows)
         for item in rows:
             _checked(key,item,source['start'],source['end'])
+        if 'customer_names' in source:
+            _require(not (Counter(row['unit'] for row in rows) - Counter(source['customer_names'])))
     return doc
 
 
@@ -626,6 +654,27 @@ def _load(file):
 
 def _fold(s):
     return unicodedata.normalize('NFKC',s).strip().casefold()
+
+
+def customer_directory(path, company):
+    """Authorized finance desk only. Never expand into raw tenant records."""
+    empty = dict(state='unavailable', observed_at=None, names=[], complete=False)
+    try:
+        doc = _load(Path(path))
+        _require(doc['format']==LIVE and _id(doc['scope']['companyId'])==_id(company))
+        source = doc['sources']['customer_balance']
+        _require('unit_scope' in source and 'customer_balance' not in doc['failures'])
+        observed = source['observed_at']
+        if _now()-_time(observed) > dt.timedelta(hours=24):
+            return dict(empty, state='stale', observed_at=observed)
+        names = source.get('customer_names') or [r['unit'] for r in source['rows']]
+        # The local desk keys clients by name. Never collapse ambiguous IDs.
+        counts = Counter(_fold(n) for n in names)
+        choices = sorted(n for n in names if counts[_fold(n)]==1)
+        return dict(state='ready', observed_at=observed, names=choices,
+                    complete=len(choices)==source['unit_scope']['requested'])
+    except (KeyError, OSError, ValueError, TypeError, RecursionError, OverflowError):
+        return empty
 
 
 def pull_plan(times, until, now, attempted_at):
@@ -778,7 +827,9 @@ def run(args):
     expiry=_time(args.until)
     _require(_now()<=expiry)
     balance_units=getattr(args,'balance_units',False)
+    name_field=getattr(args,'customer_name_field',None)
     _require(not balance_units or (args.current_month and not args.cli))
+    _require(name_field is None or balance_units)
     config=json.loads(Path(args.config).read_text(encoding='utf-8'))
     if args.current_month:
         _current(config,_now())
@@ -798,6 +849,8 @@ def run(args):
         return _cli_payload(result)
     update=refresh_current if args.current_month else refresh
     options={'balance_units':True} if balance_units else {}
+    if name_field is not None:
+        options['customer_name_field']=name_field
     print('finance counts',update(args.output,config,fetch,**options))
 
 
@@ -805,6 +858,7 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--current-month',action='store_true')
     parser.add_argument('--balance-units',action='store_true',help='本月直连模式按本公司往来单位 ID 查询余额，须已订阅往来单位查询')
+    parser.add_argument('--customer-name-field',help='仅配合 --balance-units，指定本企业已确认的往来单位公司名称字段，禁止填写联系人姓名')
     parser.add_argument('--cli',help='显式选择 CLI，默认通过 HTTPS API 读取')
     for option in ('config','output','until'):
         parser.add_argument('--'+option,required=True)

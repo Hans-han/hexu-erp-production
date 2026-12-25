@@ -82,6 +82,17 @@ def _monitor(bid, day, cost):
     return extra
 
 
+def _standard(bid, day, mismatch):
+    # Never infer standard promotion from agency stat_cost, cash, grants, or yes_*.
+    if not any(k in bid for k in ("standard_day", "standard_cents", "standard_issue")):
+        return {}
+    amount = bid.get("standard_cents")
+    if (mismatch or bid.get("standard_day") != day or "standard_issue" in bid
+            or type(amount) is not int or not 0 <= amount <= MAX_SAFE_INT):
+        return {"promotion_issue": "unavailable"}
+    return {"promotion_day": day, "promotion_source": "qianchuan_standard_api", "standard_cents": amount}
+
+
 def project(snapshots: Iterable[Dict[str, Any]], agent_id: int) -> Dict[str, Any]:
     auth_agent = _require_pos_int(agent_id, "agent_id")
     if isinstance(snapshots, (dict, str, bytes)) or not isinstance(snapshots, Iterable):
@@ -172,6 +183,7 @@ def project(snapshots: Iterable[Dict[str, Any]], agent_id: int) -> Dict[str, Any
                     "bid_cents": stat_cost,
                     "bid_grant_cents": grant_cost,
                     **_monitor(bid, day, roi2_cost),
+                    **_standard(bid, day, mismatch),
                     **({"bill_non_grant_mf": commerce[adv_id][0], "bill_grant_mf": commerce[adv_id][1]}
                        if not mismatch and commerce.get(adv_id) is not None else {}),
                     "mismatch": mismatch,
@@ -380,6 +392,12 @@ def main() -> int:
             snapshots.append(snap)
 
         feed = project(snapshots, agent_id)
+        import qc_promotion
+        directory = os.getenv("ERP_QC_PROMOTION_DIR", qc_promotion.DEFAULT_DIR)
+        if directory and os.path.lexists(directory):
+            rejected = qc_promotion.apply(feed, directory)
+            if rejected:
+                print("推广日报校验失败，已保留原始采集数据，日期 " + ", ".join(rejected), file=sys.stderr)
         sys.stdout.write(json.dumps(feed, ensure_ascii=False, separators=(",", ":")) + "\n")
         return 0
     except ValueError:

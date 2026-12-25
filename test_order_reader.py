@@ -62,7 +62,10 @@ class OrderReaderTests(unittest.TestCase):
                              'goodsDetail.shareFavourableAfterFee','goodsDetail.isGift',
                              'goodsDetail.isPlatGift'} <= requested)
             self.assertFalse({'payment','realFee','totalFee','goodsDetail.divideSellTotal'} & requested)
-            self.assertNotRegex(r['fields'], r'customerName|receiver|mobile|address|phone|memo')
+            self.assertTrue({'customerName','customerCode','customerTypeName','seller',
+                             'onlineTradeNo','goodsDetail.sourceTradeNo','goodsDetail.specName',
+                             'goodsDetail.barcode','goodsDetail.brandName'} <= requested)
+            self.assertNotRegex(r['fields'], r'(?i)receiver|mobile|address|phone|memo|buyernick|payer|cost')
         snap.publish(self.path, report)
         self.assertNotIn(b'PRIVATE', self.path.read_bytes())
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)

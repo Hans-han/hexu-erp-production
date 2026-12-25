@@ -226,12 +226,17 @@ def _build_advances(args, result, offset):
     page_rows, total = _paginate(raw_rows, offset)
     principal = _sum_or_none(r.get("amount") for r in raw_rows) if raw_rows else None
     remaining = _sum_or_none(r.get("remaining") for r in raw_rows) if raw_rows else None
-    overdue_cnt = sum(1 for r in raw_rows if (r.get("overdue") or 0) > 0)
+    overdue_days = [r.get("overdue") for r in raw_rows]
+    known_days = [n for n in overdue_days if _is_int(n) and n >= 0]
+    overdue_cnt = sum(n > 0 for n in known_days)
+    unknown_cnt = len(overdue_days) - len(known_days)
+    overdue_label = f"{overdue_cnt} 笔" if known_days or not raw_rows else "未知"
     metrics = [
         ["垫款笔数", f"{len(raw_rows)} 笔"],
         ["垫款本金", _cents_text(principal)],
         ["未回款总额", _cents_text(remaining)],
-        ["逾期笔数", f"{overdue_cnt} 笔"],
+        ["已确认逾期", overdue_label],
+        ["逾期无法判定", f"{unknown_cnt} 笔"],
     ]
     note = (
         f"截至 {day} 垫款与回款台账；到期未结清自动计逾期天数。"
@@ -364,8 +369,8 @@ def _build_find_order(args, result, offset):
         _col("ap_cents", "应付", "cents"),
     ]
     page_rows, total = _paginate(raw_rows, offset, upstream_offset, result.get("total"), has_next)
-    qty_sum = _sum_or_none(r.get("qty") for r in raw_rows) if raw_rows else None
-    sales_sum = _sum_or_none(r.get("net_sales_cents") for r in raw_rows) if raw_rows else None
+    qty_sum = _sum_or_none(r.get("qty") for r in page_rows) if page_rows else None
+    sales_sum = _sum_or_none(r.get("net_sales_cents") for r in page_rows) if page_rows else None
     metrics = [
         ["订单行数", _count_label(raw_rows, total, upstream_offset, has_next, "行")],
         ["本页件数", _qty_text(qty_sum)],
@@ -468,7 +473,7 @@ def _build_pending_claims(args, result, offset):
         _col("candidates", "候选团号"),
     ]
     page_rows, total = _paginate(projected, offset, upstream_offset, result.get("total"), has_next)
-    qty_sum = _sum_or_none(r.get("qty") for r in raw_rows) if raw_rows else None
+    qty_sum = _sum_or_none(r.get("qty") for r in page_rows) if page_rows else None
     metrics = [
         ["待认领行数", _count_label(raw_rows, total, upstream_offset, has_next, "行")],
         ["本页件数", _qty_text(qty_sum)],

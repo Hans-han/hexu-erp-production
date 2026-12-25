@@ -74,7 +74,12 @@ def submit(db, who, data, version):
             lines[key] = line
 
         # Use one order snapshot for every line. Original periods remain immutable.
-        states, _, _ = desk._statuses(db, list(lines.values()), rights)
+        states, verified_sources, _ = desk._statuses(db, list(lines.values()), rights)
+        inventory = None
+        if transition == 'invoice' and any(line.get('name_map') for line in lines.values()):
+            import invoice_aliases
+            import invoice_names
+            inventory = invoice_aliases.Inventory(invoice_names._products())
         if recording or handing_off:
             import invoice_export
             if recording:
@@ -83,7 +88,7 @@ def submit(db, who, data, version):
                     if line.get('duplicate_handoff'):
                         raise ValueError(f'第 {index} 行订单号和 SKU 对应多条待回录申请，请逐行核对')
             titles = {row['id']: dict(row) for row in db.execute('SELECT * FROM sd_titles')}
-            issues, _ = invoice_export.review_candidates(db, list(lines.values()), rights, states, titles)
+            issues, _ = invoice_export.review_candidates(db, list(lines.values()), rights, states, titles, check_platform=not recording)
         faces = (invoice_totals.prepare_faces(entries, lines, who['name'], today)
                  if transition == 'invoice' else {})
         applications = []
@@ -102,7 +107,8 @@ def submit(db, who, data, version):
                 application = dict(entry, kind=line['invoice_kind'], name=(line.get('name_map') or {}).get('outgoing',line['source']['goods_name']),
                                    amount=totals['net'], out_qty=desk._invoice_qty(line, totals))
             try:
-                desk._invoice(db, transition, application, line, who['name'], today, face=faces.get(key))
+                desk._invoice(db, transition, application, line, who['name'], today, face=faces.get(key),
+                              live=verified_sources.get(key), inventory=inventory)
                 if recording or handing_off:
                     # Make earlier rows visible to invoice and handoff reference checks.
                     # A later conflict rolls back every row and the journal together.

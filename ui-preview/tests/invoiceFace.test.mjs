@@ -13,7 +13,7 @@ new Function('module','exports','require',result.outputFiles[0].text)(mod,mod.ex
 const {IncomingGroups,groupFaces,clearFaceChecks,collectBatch,pasteRows}=mod.exports
 const titles=[{id:1,title:'示例公司',client:'甲',tax:'11111111'}]
 const rows=['a','b'].map(k=>({source:{order_no:k,line_id:k,status:'9090',goods_name:'样品',qty:3},
-   client:'甲',sku:'001',invoice_kind:'专票',net:7800,supply_total:4800,invoice_qty:3}))
+   client:'甲',name_map:{supplier:'示例供方',incoming:'样品'},sku:'001',invoice_kind:'专票',net:7800,supply_total:4800,invoice_qty:3}))
 const common={title_id:'1',incoming:'样品',in_qty:'3',in_diff_reason:'',in_diff_confirmed:false,note:'',
   in_face_reason:'组合结算',in_face_amount:'96.00',in_face_confirmed:true}
 const marks={a:{...common,in_no:'in-1',in_amount:'47',receipt_qty:'2',receipt_ref:'收货单01',
@@ -50,4 +50,18 @@ test('变更行或粘贴后清除整票确认，防止沿用上一次勾选',()=
    assert.throws(()=>collectBatch(rows,changed,titles,true))
  }
  assert.equal(marks.a.in_face_confirmed,true)
+})
+
+test('缺任一行供方即不能抵差；逐行同额不受影响',()=>{
+ const missing=[rows[0],{...rows[1],name_map:undefined}]
+ const groups=groupFaces(missing,marks)
+ const entry=groups.get('IN-1')
+ assert.equal(entry.missingSupplier,true)
+ assert.equal(entry.confirmed,false)
+ const html=renderToStaticMarkup(React.createElement(IncomingGroups,{groups,marks,update(){}}))
+ assert.match(html,/核对每行的供应商/)
+ assert.throws(()=>collectBatch(missing,marks,titles,true))
+ const matched=Object.fromEntries(Object.entries(marks).map(([key,v])=>
+   [key,{...v,in_amount:'48',in_face_amount:'',in_face_reason:'',in_face_confirmed:false}]))
+ assert.equal(collectBatch(missing,matched,titles,true).entries.length,2)
 })

@@ -12,6 +12,17 @@ export function restrictedPreview(session){
   return session?.username?.toLowerCase()==='preview' && !unifiedAdmin(session)
 }
 
+// Shared access covers the business desks. Feishu still requires a personal identity.
+export function sharedAdmin(session){
+  return unifiedAdmin(session) && session.username?.toLowerCase()==='preview'
+}
+
+export function canViewLogistics(session){
+  return session?.localContext==='acceptance' && session.role==='admin' &&
+    !session.ad_scoped && !session.ai_reader && !restrictedPreview(session) &&
+    session.modules==null && !!session.desk_access?.includes('/api/sales-desk')
+}
+
 const desks={
   '/api/sales-desk':'sales','/api/collection-desk':'collection',
   '/api/ad-monitor':'ads','/api/report-delivery':'feishu'
@@ -25,8 +36,30 @@ export function workspaceSession(session){
 }
 
 export function canVisit(session,r){
+  if(session.role==='sales'&&r.page==='trade'&&r.view==='performance'&&!hasModule(session,'performance'))return false
+  if(r.page==='suite')return canViewLogistics(session) && !!session.agent_feed && !!session.desk_access?.includes('/api/collection-desk')
+  if(r.page==='trade'&&r.view==='wms')return canViewLogistics(session)
+  if(r.page==='desk')return ['sales-desk','collection-desk','ad-monitor'].includes(r.work?.name)&&!!session.desk_access?.includes('/api/'+r.work.name)
+  if(['sales_follow','my_clients','my_quotes','repurchase'].includes(r.page))return session.role==='sales'&&session.localContext==='acceptance'&&hasModule(session,r.page)&&!!session.desk_access?.includes('/api/sales-desk')
+  if(['my_products','crosscheck'].includes(r.page))return session.localContext==='acceptance'&&['admin','sales'].includes(session.role)&&hasModule(session,r.page)&&session.desk_access?.includes('/api/sales-desk')
+  if(r.page==='archive'&&session.role==='sales')return session.localContext==='acceptance'&&session.localArchive==='private'&&hasModule(session,'materials')
+  if(r.page==='archive')return session.role==='admin' && !session.ad_scoped &&
+    ['sample','reports','acceptance'].includes(session.localContext)&&['private','trial'].includes(session.localArchive)
+  if(r.page==='staff')return session.role==='admin'
+  if(r.page==='helper'&&session.role==='sales'&&session.realAgent&&session.localContext==='acceptance')return hasModule(session,'sales')
+  if(r.page==='helper'||r.page==='model')return hasModule(session,'assistant')
+  if(r.page==='feishu')return hasModule(session,'feishu')
+  // An employee opening the admin link can switch account, but cannot run setup.
+  if(r.page==='settings'||r.page==='feishu-setup')return true
+  if(r.page==='contracts')return !!session.can_manage_contracts&&hasModule(session,'ads')
+  if(r.page==='products')return hasModule(session,'trade')&&!!session.desk_access?.includes('/api/sales-desk')
+  if(r.page==='names')return !!(hasModule(session,'sales')&&canUseFinance(session)&&!restrictedPreview(session)&&
+    session.desk_access?.includes('/api/sales-desk')&&session.desk_writes?.includes('/api/sales-desk'))
   if(r.desk)return !!session.desk_access?.includes('/api/'+r.desk)
   if(r.pick||r.page==='ads')return !!session.agent_feed&&hasModule(session,'ads')
+  if(r.page==='trade'&&['pricing','alignment','maintenance','performance'].includes(r.view))
+    return !!(hasModule(session,'sales')&&session.desk_writes?.includes('/api/sales-desk')&&
+      (r.view==='performance'||(canUseFinance(session)&&!restrictedPreview(session))))
   if(r.page==='trade'&&r.view==='orders')return hasModule(session,'sales')&&
     !!(session.agent_feed||session.desk_access?.includes('/api/sales-desk'))
   return r.page==='home'||(['trade','finance'].includes(r.page)&&hasModule(session,r.page))

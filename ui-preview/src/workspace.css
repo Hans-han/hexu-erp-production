@@ -1,0 +1,49 @@
+/* The rail never expands. Each main destination uses the document's scroll. */
+.rail .rail-bottom{border-top:1px solid #ffffff20;padding-top:12px}
+.rail .rail-btn.on{box-shadow:inset 3px 0 0 #acdcb5}
+.rail .rail-btn svg{flex:none}
+.rail .rail-user{padding-inline:9px}
+.workspace-page{display:grid;grid-template-columns:minmax(0,1fr);gap:18px;overflow-wrap:anywhere}
+.workspace-head{display:flex;align-items:center;gap:14px}
+.workspace-head .workspace-back{width:36px;height:36px;flex:none;padding:0;border-radius:10px}
+.workspace-head .sub{font-size:13px}
+.workspace-tools{margin-left:auto}
+.workspace-page>.panel.drawer-body{overflow:visible;overscroll-behavior:auto;min-width:0}
+.workspace-page.employee-assistant .tabs{top:62px}
+.workspace-page .staff-form{max-width:740px}
+.workspace-page.staff-admin .staff-filters select{flex:0 1 190px}
+.workspace-page.staff-admin .staff-filters input{max-width:430px}
+.workspace-page.staff-admin .staff-filters .btn-primary{margin-left:auto}
+.staff-admin details.staff-hint{background:var(--soft)}
+.staff-admin .staff-hint summary{cursor:pointer}
+.staff-admin .staff-hint p:last-child{margin-bottom:0}
+.settings-page .settings-links{gap:8px 20px;padding-block:12px;border-block:1px solid var(--line)}
+.settings-page .extras>p{margin:0}
+@media(max-width:800px){
+ .workspace-page{gap:14px}
+ .workspace-head{gap:10px;flex-wrap:wrap}
+ .workspace-head>div:not(.workspace-tools){flex:1;min-width:150px}
+ .workspace-head h1{font-size:21px}
+ .workspace-head .sub{font-size:12px}
+ .workspace-tools{gap:6px}
+ .workspace-page>.panel.drawer-body{padding-inline:14px}
+ .workspace-page.employee-assistant .tabs{top:55px}
+ .workspace-page.staff-admin .staff-filters select{flex:1 1 110px}
+ .workspace-page.staff-admin .staff-filters input{max-width:none}
+}
+@media(max-width:480px){
+ .workspace-head{align-items:flex-start}
+ .workspace-head .workspace-back{width:34px;height:34px}
+ .workspace-page>.panel.drawer-body{padding-inline:12px}
+ .workspace-page.staff-admin .staff-filters .btn-primary{margin-left:0}
+}
+.workspace-page.personal-feishu>.drawer-body{padding-top:20px}
+.staff-checks{display:grid;gap:8px;min-width:0;align-items:start}
+.workspace-page.staff-admin article{gap:8px}
+.workspace-page.staff-admin .staff-checks details{padding:9px 12px;font-size:13px}
+.workspace-page.staff-admin .staff-checks summary{cursor:pointer;color:var(--pine)}
+@media(min-width:960px){
+ .workspace-page.staff-admin .staff-checks{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .workspace-page.staff-admin .staff-checks details:only-child{grid-column:1/-1}
+ .workspace-page.staff-admin article>.between{justify-content:flex-start;gap:14px}
+}

@@ -1,4 +1,5 @@
 // Isolated production build smoke test. All requests resolve to fixtures.
+import {workspacePage} from './workspacePage.mjs'
 import {chromium} from 'playwright-core'
 import fs from 'node:fs'
 import assert from 'node:assert/strict'
@@ -29,7 +30,8 @@ try{
       let active=false
       if(req.method()==='POST'){
        const body=req.postDataJSON()
-       if(body.action==='configure'&&admin&&body.company==='测试公司'&&body.confirm)configured=true
+       if(body.action==='configure'&&admin&&body.confirm===true&&!('company' in body)
+          &&body.app_id==='cli_test'&&body.app_secret==='fixture-value')configured=true
        else if(body.action==='start'&&!admin)active=true
        else errors.push('unexpected post')
       }
@@ -43,23 +45,31 @@ try{
   await page.locator('#username').fill(user)
   await page.locator('#password').fill('local-test-only')
   await page.locator('#submit').click()
-  const dialog=page.locator('dialog[open]')
+  const panel=workspacePage(page,setup?'飞书应用接入':'我的飞书')
+  await panel.waitFor()
+  assert.equal(await page.getByRole('dialog').count(),0)
   if(admin){
-    await dialog.locator('[name=company]').fill('测试公司')
-    await dialog.locator('[name=appId]').fill('cli_test')
-    await dialog.locator('[name=appSecret]').fill('fixture-value')
-    await dialog.locator('[name=confirm]').check()
-    assert(await dialog.locator('.drawer-body').evaluate(x=>x.scrollWidth<=x.clientWidth+1))
-    await dialog.getByText('验证并接入本企业飞书').click()
-    await dialog.getByText('测试公司 · 已接入').waitFor()
-    assert.equal(await dialog.locator('[name=appSecret]').count(),0)
+    await panel.getByRole('button',{name:'扫码配置机器人'}).waitFor()
+    assert.equal(await panel.locator('[name=company]').count(),0)
+    assert.equal(await panel.locator('[name=appSecret]').count(),0)
+    await panel.getByRole('button',{name:'已有应用，手动接入'}).click()
+    assert.equal(await panel.locator('[name=company]').count(),0)
+    await panel.locator('[name=appId]').fill('cli_test')
+    await panel.locator('[name=appSecret]').fill('fixture-value')
+    assert.equal(await panel.locator('form.fs-connect').evaluate(form=>form.checkValidity()),false)
+    await panel.locator('[name=confirm]').check()
+    assert.equal(await panel.locator('form.fs-connect').evaluate(form=>form.checkValidity()),true)
+    assert(await panel.locator('.drawer-body').evaluate(x=>x.scrollWidth<=x.clientWidth+1))
+    await panel.getByText('验证并接入飞书').click()
+    await panel.getByText('测试公司 · 已接入').waitFor()
+    assert.equal(await panel.locator('[name=appSecret]').count(),0)
   }else if(setup){
-    await dialog.getByText(/仅 ERP 管理员/).waitFor()
-    assert.equal(await dialog.locator('input').count(),0)
+    await panel.getByText(/仅 ERP 管理员/).waitFor()
+    assert.equal(await panel.locator('input').count(),0)
   }else{
-    await dialog.getByText('扫码绑定飞书',{exact:true}).click()
-    await dialog.getByText(/在手机飞书里打开/).waitFor()
-    await dialog.locator('svg').first().waitFor()
+    await panel.getByText('扫码绑定飞书',{exact:true}).click()
+    await panel.getByText(/在手机飞书里打开/).waitFor()
+    await panel.getByRole('img',{name:'飞书个人绑定二维码'}).waitFor()
   }
   assert.deepEqual(errors,[])
   console.log(role,'OK')

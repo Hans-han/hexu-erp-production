@@ -127,11 +127,15 @@ def main(*,probe=None):
     cli=argparse.ArgumentParser()
     cli.add_argument('--check',action='store_true',help='只检查临时账套，不启动服务')
     cli.add_argument('--p0',action='store_true',help='本机专项验收，含核价、千川和回款样表')
+    cli.add_argument('--separate-roles', action='store_true', help='模拟账套按原岗位分配权限，默认与统一管理员试用模式一致')
     cli.add_argument('--open',action='store_true')
+    cli.add_argument('--materials',action='store_true',help='仅本机保存资料空间，使用本次终端显示的个人登录密码')
     cli.add_argument('--allow-models',action='store_true',help='允许用户填写个人 Key，逐次确认后调用云端模型')
     cli.add_argument('--wechat',action='store_true',help='登录后直接打开微信收单')
     cli.add_argument('--reports',type=Path,help='只读平台报表目录，不生成演练数据')
     args=cli.parse_args()
+    if args.materials and (args.allow_models or args.wechat or args.check):
+        cli.error('资料空间须单独启动，不启用外部模型或微信收单')
     if args.p0 and (args.reports or args.allow_models or args.wechat):
         cli.error('专项演练须使用独立模拟账套')
     import local_reports
@@ -159,10 +163,14 @@ def main(*,probe=None):
             except (OSError,ValueError,TypeError,KeyError) as e:
                 cli.error('报表核验未通过：'+str(e))
         else:
+            # Never promote users of imported report sets or any persistent ledger.
+            if not args.separate_roles:
+                os.environ['ERP_UNIFIED_ADMIN']='1'
+            print('模拟账号权限 · '+('按预设岗位演练' if args.separate_roles else '启用的内部账号统一为管理员，客户和限定广告账号除外'))
             os.environ.update(ERP_SAMPLE_FULL_STAFF='1', ERP_AGENT_FILE=str(folder/'ads.json'),ERP_JKY_INVENTORY_FILE=str(folder/'stock.json'),
                 ERP_JKY_ORDERS_FILE=str(folder/'sales.sqlite'),ERP_REBATE_AGENT_ID='90')
         import wechat_intake
-        if not args.check:
+        if not args.check and not args.materials:
             wechat_intake.prepare_ocr(folder)
         import server
         server.initialize()
@@ -186,13 +194,33 @@ def main(*,probe=None):
                 probe()
             elif args.p0:
                 from qa.p0_check import check
-                check(employee_password)
+                check(employee_password, unified=not args.separate_roles)
             return
-        with server.make_server('127.0.0.1',0,server.application,handler_class=server.RequestHandler) as httpd:
+        application = server.application
+        if args.materials:
+            from local_archive.gateway import mount, private_folder
+            if args.p0:
+                from qa.p0_wsgi import prepare_session
+                sample=prepare_session(tax_batch=True)
+                sample.call('/api/logout',{})
+            archive_path = private_folder(reports=bool(paths))
+            if archive_path.is_symlink() or archive_path.parent.is_symlink():
+                cli.error('本机资料目录不可为符号链接')
+            application = mount(application, archive_path)
+        class LocalRequest(server.RequestHandler):
+            # A browser can preconnect without sending an HTTP request. Keep the
+            # single-threaded local launcher available to the active window.
+            timeout = 5
+
+        with server.make_server('127.0.0.1',0,application,handler_class=LocalRequest) as httpd:
             url=f'http://127.0.0.1:{httpd.server_port}/'
+            if args.materials:
+                url+='#materials'
+                print('本机资料空间 · 文件和版本会保留，关闭服务不会删除。', archive_path,
+                      '\n订单和财务数据为本地临时账套，未连接正式站。登录时请使用下方本次临时密码。')
             if args.wechat:
                 url+='#wechat'
-            print('禾序 ERP 平台报表' if paths else '禾序 ERP 全系统本机演练',url,'\n临时账套，退出后清除。本次临时用户名 localfinance',
+            print('禾序 ERP 平台报表' if paths else '禾序 ERP 全系统本机演练',url,'\n临时业务账套，退出后清除。本次临时用户名 localfinance',
                   '\n本次临时密码',os.environ['ERP_ADMIN_PASSWORD'],'\n按 Ctrl+C 结束。',flush=True)
             if args.open:
                 webbrowser.open(url)

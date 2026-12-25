@@ -61,6 +61,65 @@ class InvoiceNameAI(unittest.TestCase):
                           'usage': {'prompt_tokens': 322, 'completion_tokens': 8}}).encode()
         self.https.return_value.getresponse.return_value = Response(raw)
 
+    def paired_request(self, rows):
+        self.headers = ['发票品名', '吉客云库存全称']
+        self.rows = rows
+        batch = self.upload()
+        entries = [dict(row=r['row'], name=r['name'], sku=r.get('sku',''), owner=r.get('owner',''),
+                        spec=r.get('spec',''), stock_name=r['stock_name'],
+                        options=[p['sku'] for p in r['options']]) for r in batch['rows']]
+        return dict(action='names_ai', scope=SCOPE, revision=batch['revision'], entries=entries)
+
+    def test_paired_preview_rebuilt_redacted_and_consent_tied_to_both_columns(self):
+        payload = self.paired_request([['缩写90ml','润肤乳'],['润肤乳','']])
+        a,b = payload['entries']
+        self.assertEqual(len(a['options']),2)
+        self.assertEqual(len(b['options']),2)
+        site = self.f.fin
+        preview = site.call(SALES, dict(payload, mode='preview'))
+        self.assertEqual(preview['preview'][0]['表内库存全称'],'润肤乳')
+        self.assertNotIn('表内库存全称',preview['preview'][1])
+        spoof = dict(a, options=a['options'][::-1])
+        site.call(SALES,dict(payload,mode='preview',entries=[spoof]),expected=400)
+        body = dict(payload, mode='confirm', receipt=preview['receipt'], api_key=KEY,
+                    confirm_self_pay=True, confirm_analysis=True)
+        site.call(SALES,dict(body,entries=[a,dict(b,stock_name='润肤乳')]),expected=409)
+        self.https.assert_not_called()
+        self.reply('{"choices":[1,2]}')
+        result = site.call(SALES,body)
+        self.assertEqual([s['sku'] for s in result['suggestions']],[None,'JKY:1:2'])
+        wire = self.https.return_value.request.call_args.kwargs['body'].decode()
+        for private in (SCOPE,KEY,'JKY:','甲厂','8000135','内部资料'):
+            self.assertNotIn(private,wire)
+        self.assertEqual(site.call(SALES,dict(action='names_list',scope=SCOPE))['mappings'],[])
+        self.assertEqual(self.https.call_count,1)
+
+    def test_paired_skip_exact_history_and_changed_catalog(self):
+        site=self.f.fin
+        unique=self.paired_request([['简称','润肤乳30ml']])
+        site.call(SALES,dict(unique,mode='preview'),expected=400)
+        grouped=self.paired_request([['简称','润肤乳']])
+        site.call(SALES,dict(action='names_save',scope=SCOPE,revision=0,confirmed=True,
+                             entries=[dict(grouped['entries'][0],product=self.products[0])]))
+        self.rows=[['简称','']]
+        existing=self.upload()['rows'][0]
+        self.assertEqual(existing['history_sku'],self.products[0]['sku'])
+        self.assertFalse(existing['bulk_ok'])
+        grouped['revision']=site.call(SALES,dict(action='names_list',scope=SCOPE))['revision']
+        site.call(SALES,dict(grouped,mode='preview'),expected=400)
+        self.https.assert_not_called()
+        req=self.paired_request([['新缩写90ml','润肤乳']])
+        consent=site.call(SALES,dict(req,mode='preview'))
+        self.reply('{"choices":[2]}')
+        response=self.https.return_value.getresponse.return_value
+        def changed():
+            self.products[1]['spec']='120ml'
+            return response
+        self.https.return_value.getresponse.side_effect=changed
+        site.call(SALES,dict(req,mode='confirm',receipt=consent['receipt'],api_key=KEY,
+                            confirm_analysis=True,confirm_self_pay=True),expected=400)
+        self.assertEqual(self.https.call_count,1)
+
     def test_review_is_one_redacted_request_and_never_saves(self):
         for csv in [False, True]:
             self.https.reset_mock()

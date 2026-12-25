@@ -77,16 +77,16 @@ export default function QcCheck({rows,report,editable,refresh}){
         <div><small>已确认投放客户</small><strong>{stats.clients}</strong></div>
         <div><small>全域{stats.missing?'已报小计':'合计'}</small><strong>{money(stats.subtotal)}</strong></div>
       </div>
-      <small>{day} · 仅当前筛选，客户按当日公司编号去重。{stats.unresolved} 个正消耗账户归属待查，{stats.missing} 个账户当日未报金额。全域和标准推广分别核对，不相加。竞价及商务赠款不能替代。</small>
+      <small>{day} · 仅当前筛选，客户按当日公司编号去重。{stats.unresolved} 个正消耗账户归属待查，{stats.missing} 个账户当日未报金额。全域和标准推广各自按同日赠款＋非赠款计算，有总额时自动核对。</small>
       <div className="row">
         <Button onClick={()=>downloadCSV(template(day,rows),'千川日报模板-'+day+'.csv')}>下载当日模板</Button>
         <label>导入 CSV <input aria-label="导入千川日报" type="file" accept=".csv,.tsv,text/csv" onChange={load}/></label>
       </div>
-      <label>按模板粘贴十列 · 金额单位为元，账户 ID 用文本，未知留空
-        <textarea aria-label="千川日报十列明细" value={text} maxLength={2000000} onChange={e=>clear(e.target.value)}
-          placeholder="日期、账户ID、客户、全域消耗、全域赠款、全域非赠款、标准推广、标准赠款、标准非赠款、凭证号"/>
+      <label>带表头可任意排序，无表头按模板十列粘贴。金额为元，账户 ID 用文本，未知留空。
+        <textarea aria-label="千川日报明细" value={text} maxLength={2000000} onChange={e=>clear(e.target.value)}
+          placeholder="日期、账户ID、公司名称、标准推广赠款消耗、标准推广非赠款消耗、全域推广赠款消耗、全域推广非赠款消耗、凭证号"/>
       </label>
-      <small>源表在本页核对，支持 UTF-8 CSV 或从 Excel 复制，最多 5,000 行。仅确认补录时提交对应账户和分项。</small>
+      <small>支持 UTF-8 CSV 或从 Excel 复制，最多 5,000 行。忽略昨日、截止时点、竞价及商务列。仅确认补录时提交对应账户和分项。</small>
       <div className="row"><Button kind="soft" disabled={!text} onClick={inspect}>核对逐户差异</Button>
         {text&&<Button onClick={()=>clear('')}>清空源表</Button>}</div>
       {error&&<p role="alert" className="am-note">{error}</p>}

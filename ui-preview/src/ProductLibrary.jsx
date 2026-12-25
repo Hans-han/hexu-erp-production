@@ -30,7 +30,7 @@ function saveFile(file){
 
 function Loading({request}){
   if(request.loading)return <p role="status">正在读取…</p>
-  if(request.error)return <p role="alert">{request.error}<Button onClick={request.retry}>重新读取</Button></p>
+  if(request.error)return <p role="alert">{request.error}<Button onClick={request.retry}>重试</Button></p>
   return null
 }
 
@@ -213,7 +213,7 @@ function Posters({detail,edit,busy,save}){
   </>
 }
 
-function Archive({entry,edit,busy,wait,back}){
+function Archive({entry,edit,busy,wait,back,dirty}){
   const {sku}=entry
   const [bound,open]=useState(!entry.sku_id)
   const [tab,pick]=useState('sources')
@@ -234,6 +234,7 @@ function Archive({entry,edit,busy,wait,back}){
          kind!=='list'&&!fresh.sources.some(s=>s.id===saved.id)))throw Error('保存结果未核实，请重新读取档案后核对')
       tell(kind==='drafts'?'海报 V'+saved.version+' 已保存并回读。':kind==='list'?'已按货主和规格建档。':
         saved.version>1?'资料已'+(payload.restore_id?'恢复':'更新')+'为 V'+saved.version+'。原版本仍可查看。':'资料已保存并回读。')
+      dirty.current=false
       open(true);detail.retry()
     }catch(e){fail(e.message)}
     finally{wait(false)}
@@ -275,17 +276,19 @@ export default function ProductLibrary({session,initial='',close}){
   const [query,load]=useState({q:initial,offset:0})
   const [item,select]=useState(null)
   const [busy,wait]=useState(false)
+  const dirty=React.useRef(false)
+  const canLeave=()=>!busy&&(!dirty.current||window.confirm('商品档案还未保存，确定离开吗？'))
   const catalog=tab==='catalog'
-  const list=useRead(item?'':root+tab+'?'+new URLSearchParams(query))
+  const list=useRead(item?'':root+tab+'?'+new URLSearchParams(query),{auto:true})
   const data=list.data
   const edit=session.can_write_products===true
   const read=session.can_read_products===true
   function reset(tab){
     pick(tab);input('');load({q:'',offset:0})
   }
-  return <Drawer className="pl-drawer" title="商品档案" subtitle="按货主和 SKU 识别规格 · 吉客云只读" onClose={()=>{if(!busy)close()}}>
-   <div className="stack">
-    {item?<Archive key={item.sku} entry={item} {...{edit,busy,wait}} back={()=>select(null)}/>:<>
+  return <Drawer className="pl-drawer" canLeave={canLeave} title="商品档案" subtitle="按货主和 SKU 识别规格 · 吉客云只读" onClose={()=>{if(!busy)close()}}>
+   <div className="stack" onChangeCapture={e=>{if(item&&e.target.closest('.pl-form'))dirty.current=true}}>
+    {item?<Archive key={item.sku} entry={item} {...{edit,busy,wait,dirty}} back={()=>{if(canLeave()){dirty.current=false;select(null)}}}/>:<>
       {read?<Tabs label="档案范围" value={tab} options={[['catalog','吉客云商品目录'],['list','内部档案']]} onChange={reset}/>:<p>当前账号只读商品目录。个人账号按岗位查看内部资料。</p>}
       <form className="row" onSubmit={e=>{e.preventDefault();load({q:search.trim(),offset:0});list.retry()}}>
         <input type="search" aria-label="搜索商品档案" placeholder={catalog?'商品、规格、货号、条码或 SKU':'商品、品牌、SKU 或资料关键词'} value={search} maxLength={150} onChange={e=>input(e.target.value)}/>

@@ -1,14 +1,28 @@
-import {canUseFinance,hasModule,restrictedPreview} from './moduleAccess.js'
 import React,{useEffect,useRef,useState} from 'react'
 import {Chart,LineController,LineElement,PointElement,LinearScale,CategoryScale,Filler,Tooltip} from 'chart.js'
-import {IconArrowUpRight,IconArrowDownRight,IconChevronRight,IconArrowRight,IconChartLine,IconUsers,IconShoppingBag,IconBox,IconCalendarPlus,IconClockDollar,IconPackageOff,IconCalendarMonth,IconCircleCheck} from '@tabler/icons-react'
+import {IconArrowUpRight,IconArrowDownRight,IconChevronRight,IconArrowRight,IconChartLine,IconUsers,IconShoppingBag,IconBox,IconPackageOff,IconCalendarMonth,IconCircleCheck} from '@tabler/icons-react'
 import {idsOf,allIds,cost,growth,period,dates,mtd} from './reporting.js'
 import {LiveIndicators} from './LiveIndicators.jsx'
 import {clients,shift,FIRST_DAY} from './model.js'
-import {useRead} from './liveApi.js'
 import {coverage} from './liveModel.js'
 import {money,number,Button,DayPick,Tag,shortDate} from './ui.jsx'
+import {useRead} from './liveApi.js'
+import {comparisonWindow,monitorIndex} from './adRunway.js'
+import {selectedDetails} from './adMonitorRows.js'
+import SpendSummary from './SpendSummary.jsx'
 import './overview.css'
+
+function SpendBreakdown({day,today,go}){
+ const period=comparisonWindow(day,today)
+ const result=useRead('/api/ad-monitor?'+new URLSearchParams({kind:'monitor',day:period.observation}),{auto:true})
+ const index=monitorIndex(result.data,period)
+ const entries=index?[...index.values()].map(r=>selectedDetails(r,day===today)).filter(d=>d?.total_cents!==undefined):[]
+ return <section className="panel hx-spend">
+  <div className="between"><b>消耗拆分</b><Button kind="link" onClick={()=>go({page:'ads',view:'accounts'})}>查看投放账户 →</Button></div>
+  {entries.length?<SpendSummary entries={entries} label={day}/>:
+   <span role="status">{result.loading?'正在核对…':day+' 暂无推广明细'}</span>}
+ </section>
+}
 Chart.register(LineController,LineElement,PointElement,LinearScale,CategoryScale,Filler,Tooltip)
 export function Change({value}){
  if(!Number.isFinite(value))return <span className="muted">—</span>
@@ -39,7 +53,7 @@ export function Trend({ids,day,onDate,compact=false}){
      scales:{x:{grid:{display:false},border:{display:false},ticks:{color:'#71847e',padding:7,font:{size:11},autoSkip:true,maxTicksLimit:n===7?7:8,maxRotation:0}},y:{min:axisMin,suggestedMax:max?max*1.035:100,grid:{color:'#e7eeea',drawTicks:false},border:{display:false,dash:[3,3]},ticks:{maxTicksLimit:5,padding:9,color:'#748780',font:{size:11},callback:v=>v>=1000000?+(v/1000000).toFixed(2)+'万':number(v/100)}}}
     }})
    return ()=>instance.destroy()
- },[day,n,key,details,compact])
+ },[day,n,key,details,compact,allIds])
  return <section className="panel trend">
   <div className="panel-head"><h2>全域消耗趋势</h2><div className="row"><div className="seg">{[7,14].map(x=><button key={x} aria-pressed={n===x} onClick={()=>setN(x)}>近 {x} 天</button>)}</div></div></div>
   <div className="chart-info"><span>本期 <b>{money(sum)}</b></span><span className="prior">上期 <b>{money(past)}</b></span><button onClick={()=>setDetails(!details)}>{details?'看趋势图':'看明细'}</button></div>
@@ -52,25 +66,24 @@ export const clientRoute=(c,view='daily',account='')=>({page:'ads',client:c.id,a
 export function SummaryTable({day,go,list=clients,compact=false}){
  const ranked=list.map(c=>({c,ids:idsOf(c),today:cost(idsOf(c),day),previous:cost(idsOf(c),shift(day,-1)),week:period(idsOf(c),day)})).sort((a,b)=>(b.today??-1)-(a.today??-1))
  return <div className="table-wrap summary-table"><table><thead><tr><th>客户名称</th><th className="optional">账户数</th><th className="num">当日消耗</th><th className="num">较前日</th><th className="num optional">本月累计</th><th className="num secondary-col">近 7 天返点试算</th><th className="num">操作</th></tr></thead>
- <tbody>{ranked.slice(0,compact?5:undefined).map(({c,ids,today,previous,week})=><tr key={c.id}><td><ClientName client={c} onClick={()=>go(clientRoute(c))}/></td><td className="optional muted">{ids.length} 户</td><td className="num"><b>{money(today)}</b></td><td className="num"><Change value={growth(today,previous)}/></td><td className="num optional">{money(mtd(ids,day))}</td><td className="num secondary-col">{week.missing?'资料不全':week.zeroBase?'两种试算':money(week.bonus)}</td>
+ <tbody>{ranked.slice(0,compact?5:undefined).map(({c,ids,today,previous,week})=><tr key={c.id}><td><ClientName client={c} onClick={()=>go(clientRoute(c))}/></td><td className="optional muted">{ids.length} 户</td><td className="num"><b>{money(today)}</b></td><td className="num"><Change value={growth(today,previous)}/></td><td className="num optional">{money(mtd(ids,day))}</td><td className="num secondary-col">{week.missing?'未取得':week.zeroBase?'两种试算':money(week.bonus)}{week.dailyOwnership&&!week.missing&&<small className="sub"> · 按每日归属</small>}</td>
  <td className="num"><span className="action-pair"><Button kind="link" onClick={()=>go(clientRoute(c))}>日耗</Button><Button kind="link" onClick={()=>go(clientRoute(c,'rebate'))}>返点</Button></span></td></tr>)}</tbody></table>
  {!ranked.length&&<p className="empty">当前日期没有可核对的客户日报。</p>}</div>
 }
 export function Metric({label,icon:Icon,tone,value,note,onClick}){
  return <button className="metric" onClick={onClick}><div><span className={'metric-icon '+tone}><Icon size={17}/></span>{label}<IconChevronRight className="mchev" size={15}/></div><strong>{value}</strong><span className="note">{note}</span></button>
 }
-function CollectionSummary({openDesk}){
- const {data,loading,error,retry}=useRead('/api/collection-desk?view=balances')
+function CollectionSummary({openDesk,balances}){
+ const {data,loading,error,retry}=balances
  const valid=Array.isArray(data?.groups)&&data.access?.finance===true
  const warning={stale:'吉客云财务单已过期，相关余额待复核',error:'吉客云财务单读取异常',unconfigured:'尚未接入吉客云财务单',restricted:'当前范围仅含内部应收'}[data?.source?.state]
  return <section className="panel home-collection">
    <div className="panel-head"><h2>应收与逾期</h2><div className="row">
     {valid&&<span className="sub">截至 {data.today} · 按来源分列</span>}
-    <Button kind="link" disabled={loading} onClick={retry}>刷新应收</Button>
-    <Button kind="link" onClick={()=>openDesk('collection-desk')}>查看应收池 <IconArrowRight size={16}/></Button>
+    <Button kind="link" onClick={()=>openDesk('collection-desk',{initial:'open'})}>查看应收池 <IconArrowRight size={16}/></Button>
    </div></div>
    {loading?<p className="empty" role="status">正在核对应收…</p>:error||!valid?
-     <p className="empty" role="alert">应收概况暂不可用，请刷新应收。</p>:
+     <p className="empty" role="alert">应收概况暂不可用。<Button kind="link" onClick={retry}>重试</Button></p>:
      !data.groups.length?<p className="empty">当前范围没有已登记的应收单据。</p>:
      <div className="table-wrap"><table aria-label="当前应收和逾期">
        <thead><tr><th>来源</th><th className="num">可催未收</th><th className="num">其中已逾期</th>
@@ -87,7 +100,7 @@ function CollectionSummary({openDesk}){
    {valid&&<p className="sub live-context">{warning&&<>{warning}。 </>}只计已确认且可催收的余额，超收不抵扣其他欠款。点逾期金额可核对单据和负责人。</p>}
  </section>
 }
-export function Overview({day,setDay,tradeDay,setTradeDay,session,go,last,inventory,range,openDesk,onFeishu}){
+export function Overview({balances,day,setDay,tradeDay,setTradeDay,session,go,last,inventory,range,openDesk}){
  const amount=cost(allIds,day),before=cost(allIds,shift(day,-1))
  const client=clients.find(c=>c.id===last?.client)
  const current=client&&(!last.account||client.accounts.some(a=>a.id===last.account))
@@ -96,24 +109,14 @@ export function Overview({day,setDay,tradeDay,setTradeDay,session,go,last,invent
  const meta=coverage(day)
  const active=meta.missing&&!meta.activeAccounts?'有消耗户数待核':(meta.missing?'至少 ':'')+number(meta.activeAccounts)+' 户有消耗'
  const incomplete=meta.unverified>0||meta.missing>0
- const canSeeCollection=canUseFinance(session)&&hasModule(session,'collection')&&!restrictedPreview(session)&&session.desk_access?.includes('/api/collection-desk')
- const tasks=[
-   [IconUsers,'blue','核对账户消耗',allIds.length?active+' · '+allIds.length+' 户已报':'当日暂无日报',{page:'ads',view:'accounts'}],
-   [IconCalendarPlus,'green','查看开团排期','查看真实团次和已完成订单选品参考',{page:'trade',view:'groups'}],
-   [IconClockDollar,'amber','核对应收应付','查看往来台账和吉客云财务单',{page:'finance',view:'receive'}]
- ]
+ const canSeeCollection=!!balances
  return <div className="stack overview">
-  <div className="page-heading"><h1>经营工作台</h1><div className="row">
-    {session.desk_writes?.includes('/api/sales-desk')&&<>
-      <Button kind="soft" onClick={()=>go({page:'trade',view:'orders'})}>销售单开票</Button>
-      {canUseFinance(session)&&<Button kind="primary" onClick={()=>openDesk('sales-desk',{initial:'pool'})}>开票池</Button>}
-    </>}
-    {onFeishu&&<Button kind="soft" onClick={onFeishu}>订阅飞书日报</Button>}
+  <div className="page-heading"><h2>经营概览</h2><div className="row">
     <span className="muted sub">广告日期</span><DayPick day={day} setDay={setDay}/></div></div>
   {current&&<div className="resume-client">
    <strong>{client.name} · {last.account?'尾号 '+last.account.slice(-4):'全部账户'}</strong>
    <Button kind="link" onClick={()=>go({...last,view:'daily'})}>日耗 {money(cost(ids,day))}</Button>
-   <Button kind="link" onClick={()=>go({...last,view:'rebate'})}>{range?'自选周期返点':'七天返点'} {trial.missing?'资料不全':trial.zeroBase?'两种试算':money(trial.bonus)}</Button>
+   <Button kind="link" onClick={()=>go({...last,view:'rebate'})}>{range?'自选周期返点':'七天返点'} {trial.missing?'未取得':trial.zeroBase?'两种试算':money(trial.bonus)}</Button>
    <Button kind="link" onClick={()=>go({page:'finance',view:'receive'})}>客户应收 <IconArrowRight size={16}/></Button>
   </div>}
   {(current||tradeDay!==session.today)&&<div className="between row">
@@ -128,18 +131,18 @@ export function Overview({day,setDay,tradeDay,setTradeDay,session,go,last,invent
    <Metric icon={IconUsers} tone="blue" label="当日投放客户"
     value={meta.accounts&&(!incomplete||meta.activeCompanies)?<>{incomplete?'至少 ':''}{number(meta.activeCompanies)}<small> 家</small></>:'—'}
     note={meta.accounts?'日报覆盖 '+number(meta.reportedCompanies)+' 家 · '+active:'当日暂无日报'} onClick={()=>go({page:'ads'})}/>
-   <LiveIndicators day={tradeDay} go={go} inventory={inventory}/>
+   <LiveIndicators session={session} day={tradeDay} go={go} inventory={inventory}/>
   </div>
-  <div className="sub live-context">千川全域消耗取当日日报。投放客户按有消耗且归属明确的公司编号去重。销售单截至 {tradeDay}，仅计最近同步窗口内的去重订单，含取消单。库存取最新快照。
+  {session.desk_access?.includes('/api/ad-monitor')&&<SpendBreakdown day={day} today={session.today} go={go}/>}
+  <div className="sub live-context metric-notes">
+    <details><summary>销售截至 {tradeDay} · 查看统计口径</summary>
+     千川全域消耗取当日日报。投放客户按有消耗且归属明确的公司编号去重。销售单仅计最近同步窗口内的去重订单，含取消单。库存取最新快照。
+    </details>
     {meta.missing>0&&'有 '+meta.missing+' 户缺少金额，未按零计。'}
     {meta.absent>0&&'另有 '+meta.absent+' 个历史账户未出现在当日日报，请核对停投或漏报。'}
     {(meta.unmapped>0||meta.mismatches>0)&&'未明确归属或归属冲突的账户计入全域消耗，不用于返点试算。'}</div>
-  {canSeeCollection&&<CollectionSummary openDesk={openDesk}/>}
-  <div className="dash-layout"><Trend day={day} ids={allIds} onDate={d=>go({page:'ads'},d)}/>
-   <section className="panel todos"><div className="panel-head"><h2>日常核对</h2><span className="sub">{session.ledgerName}</span></div>
-    {tasks.map(([Icon,color,title,note,route])=><button key={title} onClick={()=>go(route)}><span className={'todo-icon '+color}><Icon size={19}/></span><span><b>{title}</b><small>{note}</small></span><IconChevronRight className="todo-arrow" size={16}/></button>)}
-   </section>
-  </div>
+  {canSeeCollection&&<CollectionSummary openDesk={openDesk} balances={balances}/>}
+  <Trend day={day} ids={allIds} onDate={d=>go({page:'ads'},d)}/>
   <section className="panel"><div className="panel-head"><h2>客户投放排行</h2><Button kind="link" onClick={()=>go({page:'ads'})}>全部客户 <IconArrowRight size={16}/></Button></div>
    <SummaryTable compact day={day} go={go}/>
   </section>

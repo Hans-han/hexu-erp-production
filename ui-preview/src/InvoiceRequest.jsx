@@ -25,8 +25,9 @@ function groupItems(items){
     const prior=rows[0].invoice_request
     const shared=titles.filter(t=>rows.every(r=>r.titles?.some(x=>x.id===t.id&&x.title===t.title&&x.has_tax===t.has_tax)))
     const previous=shared.find(t=>t.id===prior?.title_id&&t.title===prior?.title)
-    const choice=prior?.title_id?previous:shared.length===1?shared[0]:null
     const fixedKind=chosenKind(rows[0])
+    const compatible=shared.filter(t=>fixedKind!=='专票'||t.has_tax)
+    const choice=prior?.title_id?previous:compatible.length===1?compatible[0]:null
     return {...group,titles:shared,fixedKind,initial:{kind:fixedKind||prior?.kind||'',title_id:choice?.id||'',note:prior?.note||''}}
   })
 }

@@ -147,10 +147,10 @@ def _consume(db, cfg, query, env):
     return row[0], verifier
 
 
-def _request(method, path, headers, body=None):
+def _request(method, path, headers, body=None, *, timeout=6):
     # A fixed TLS host and no redirects prevent credentials leaving Feishu.
     try:
-        with closing(http.client.HTTPSConnection("open.feishu.cn", timeout=6)) as conn:
+        with closing(http.client.HTTPSConnection("open.feishu.cn", timeout=timeout)) as conn:
             conn.request(method, path, body=body, headers=headers)
             response = conn.getresponse()
             if response.status != 200:

@@ -52,11 +52,19 @@ function Line({item,index,change,remove,split,dirty,full}){
  </section>
 }
 
-function Ledger({initial,download,lookup,run}){
- const [q,search]=useState(''),[result,display]=useState(initial),[volume,choose]=useState(1)
+function Ledger({initial,download,lookup,run,onPause}){
+ const [q,search]=useState(''),[snapshotPage,display]=useState(null),[volume,choose]=useState(1)
+ // A search or page turn uses a fixed export snapshot. Only the default list follows GET updates.
+ const result=snapshotPage||initial
  const {entries,page=1,pages=1,total=entries.length,snapshot,q:applied='',parts=1}=result
  const changed=q.trim()!==applied
+ const paused=!!snapshotPage||changed||volume!==1
+ React.useLayoutEffect(()=>{
+   onPause(paused)
+   return ()=>onPause(false)
+ },[paused,onPause])
  function load(phrase,number=1,preserve=false){
+  if(!phrase&&!preserve){display(null);search('');choose(1);return}
   run('正在查询台账',async()=>{
    const next=await post(route,{action:'wechat_history',q:phrase,page:number,...(preserve?{snapshot}:{})})
    display(next)
@@ -69,9 +77,9 @@ function Ledger({initial,download,lookup,run}){
    <p>当前为临时本地账套，关闭服务前请导出。不会修改吉客云、库存、应收或开票池。</p>
    <div className="wx-search">
     <input type="search" aria-label="搜索全部收单" placeholder="客户、商品、订单号或电话" maxLength={120} value={q}
-     onChange={e=>search(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing){e.preventDefault();load(q.trim())}}}/>
-    <Button onClick={()=>load(q.trim())}>{changed?'查询':'刷新'}</Button>
-    {(q||applied)&&<Button kind="link" onClick={()=>load('')}>重置</Button>}
+     onChange={e=>search(e.target.value)} onKeyDown={e=>{if(changed&&e.key==='Enter'&&!e.nativeEvent.isComposing){e.preventDefault();load(q.trim())}}}/>
+    <Button disabled={!changed} onClick={()=>load(q.trim())}>查询</Button>
+    {(q||applied||snapshotPage)&&<Button kind="link" onClick={()=>load('')}>重置</Button>}
    </div>
    {changed&&<small>查询后可翻页或导出筛选结果。</small>}
    <div className="row">
@@ -103,13 +111,14 @@ function Ledger({initial,download,lookup,run}){
 }
 
 export default function WechatIntake({session,lookup,initial,consumed,model,secret}){
- const {data,error,retry}=useRead(route+'?view=wechat')
  const [mode,select]=useState('local'),[text,type]=useState(''),[images,show]=useState([])
  const [active,focus]=useState(0),[sending,consent]=useState(false),[ack,confirm]=useState(false)
  const [result,display]=useState(null),[busy,wait]=useState(''),[failure,fail]=useState(''),[message,say]=useState('')
  const [include,pick]=useState(true),key=useRef(null),file=useRef(null),received=useRef(null)
  const cloud=mode!=='local',lines=result?.lines||[],dirty=result&&!result.revision
  const invalid=lines.filter(i=>i.errors.length).length, flagged=lines.filter(i=>i.issues.length).length
+ const [ledgerPaused,pauseLedger]=useState(false)
+ const {data,error,retry}=useRead(route+'?view=wechat',{auto:true,paused:!!(busy||text||images.length||result||cloud||ledgerPaused)})
  const hasKey=!!data?.providers?.[mode]||!!(model?.id===mode&&secret?.current)
  const attached=include?images:[]
  const reset=()=>{type('');show([]);display(null);confirm(false);consent(false);pick(true);focus(0);if(key.current)key.current.value=''}
@@ -184,7 +193,7 @@ export default function WechatIntake({session,lookup,initial,consumed,model,secr
    say('已生成 '+out.count+' 行，共 '+out.total+' 行。请核对下载文件并妥善保管收件信息。')
   })
  }
- if(error)return <div role="alert">{error} <Button onClick={retry}>重新读取</Button></div>
+ if(error)return <div role="alert">{error} <Button onClick={retry}>重试</Button></div>
  if(!data)return <p role="status">正在读取收单台账…</p>
  return <fieldset className="wx-intake" disabled={!!busy}>
   <div className="between"><h3>微信收单</h3><Tag tone="gray">{session.localContext==='sample'?'演练账套':'本地账套'} · {session.username}</Tag></div>
@@ -243,6 +252,6 @@ export default function WechatIntake({session,lookup,initial,consumed,model,secr
   {busy&&<p role="status">{busy}…</p>}
   {failure&&<p role="alert" className="wx-error">{failure}</p>}
   {message&&<p role="status" className="wx-note">{message}</p>}
-  <Ledger initial={data} {...{lookup,download,run}}/>
+  <Ledger initial={data} onPause={pauseLedger} {...{lookup,download,run}}/>
  </fieldset>
 }

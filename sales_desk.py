@@ -26,8 +26,12 @@ import sales_adjustments
 import sales_proofs
 import sku_price
 import sales_batch
+import sales_groups
 import sales_pricing
 import price_flow
+import sales_workspace
+import source_calibration
+import sales_scope
 
 API = '/api/sales-desk'
 LIMIT = 10**13
@@ -40,6 +44,9 @@ REPORT_MAX = 20000
 
 
 def init(db):
+    sales_workspace.init(db)
+    source_calibration.init(db)
+    sales_scope.init(db)
     sku_price.init(db)
     price_flow.init(db)
     db.executescript("""
@@ -70,6 +77,7 @@ def init(db):
     invoice_names.init(db)
     invoice_aliases.init(db)
     invoice_need.init(db)
+    incoming_invoice.init(db)
 
 
 def _denied():
@@ -78,7 +86,7 @@ def _denied():
 
 def _rights(who):
     role, name = who['role'], who['name']
-    if role not in ('admin', 'finance', 'editor', 'operations', 'viewer') or who.get('ad_scoped'):
+    if role not in ('admin', 'finance', 'editor', 'operations', 'viewer', 'sales') or who.get('ad_scoped'):
         _denied()
     edit = role != 'viewer' and (name.casefold() != 'preview' or who.get('unified_admin') is True)
     source = os.getenv('ERP_DEMO', '0') == '0' and (edit or agent_read.allowed(who, False))
@@ -157,7 +165,7 @@ def _sources(ids, *, window=None, orders=()):
                     if row['line_id'] in matches:
                         raise ValueError
                     matches[row['line_id']] = dict(row=row, observed_at=meta['observed_at'], stale=stale,
-                        signature=hashlib.sha256(_json(row).encode()).hexdigest())
+                        signature=snapshot.source_signature(row))
             if window is not None:
                 # A changed order can lose its original SKU/line ID. Do not label it archived.
                 visible = set()
@@ -183,7 +191,7 @@ def _hold(line, current):
         return '销售原单取消中，请等待吉客云确认'
     if not current:
         return '原单已超出当前同步窗口或快照缺失，需重新取得原单'
-    if line['source'] != current['row']:
+    if not snapshot.source_matches(line['source'],current['row']):
         return ('销售原单有变，现已取消' if current['row']['status'] in VOID else
                 '销售原单有变，请核对最新明细')
     if current['stale']:
@@ -214,7 +222,7 @@ def _statuses(db, lines, rights):
         row = line['source']
         key = row['line_id']
         live, check = current.get(key), checks.get(key)
-        digest = hashlib.sha256(_json(row).encode()).hexdigest()
+        digest = snapshot.source_signature(row)
         closed = not cutoff or row['ordered_at'][:10] <= cutoff[0]
         reason = error or _hold(line, live)
         archived = approved = False
@@ -354,7 +362,7 @@ def _save_line(db, data, current, rights, *, actor, batch_source=None):
             raise ValueError('已提交或核准人工归团，请先核实归属后再调整核价')
         row = current['source']
         newest = _source(row['line_id'])
-        if newest and row != newest['row']:
+        if newest and not snapshot.source_matches(row,newest['row']):
             raise ValueError('原单已有更新，请先核对销售快照，暂不可改价')
         reason = _hold(current, newest)
         if reason:
@@ -370,6 +378,10 @@ def _save_line(db, data, current, rights, *, actor, batch_source=None):
         latest = batch_source if batch_source is not None else _source(_id(data))
         if not latest or latest['signature'] != data.get('signature'):
             raise ValueError('订单已经更新或超出快照，请刷新后重新核实')
+        if 'prefill_signature' in data:
+            hint = sales_batch.suggestions(db,[latest['row']]).get(latest['row']['line_id'])
+            if not hint or data['prefill_signature'] != hint['signature']:
+                raise ValueError('吉客云预填资料已变化，请刷新后重新核实')
         if latest['stale'] and data.get('stale_ok') is not True:
             raise ValueError('销售快照已超过 24 小时，请先确认原单')
         row = latest['row']
@@ -421,6 +433,8 @@ def _save_line(db, data, current, rights, *, actor, batch_source=None):
     if (client, sku, supply, sale) == tuple(current.get(k) for k in ('client','sku','supply','sale')):
         source = current['price_source']
     if (client, sku) != (current.get('client'), current.get('sku')):
+        # Even an explicit exemption belongs to this customer and product only.
+        current.pop('invoice_need', None)
         current.pop('invoice_kind', None)
         current.pop('invoice_request', None)
     values = dict(client=client, brand=brand, sku=sku, platform=platform, bps=bps,
@@ -430,6 +444,8 @@ def _save_line(db, data, current, rights, *, actor, batch_source=None):
         contract = current['price_check']['contract']
         if (contract['supply'],contract['sale'])==(supply,sale):
             values['price_source'] = '合同价'
+    if not new:
+        sales_pricing.record_change(db,current,values,actor)
     current.update(**values, **costs)
     if new:
         sales_batch.verify_assignment(db,current,latest)
@@ -580,6 +596,8 @@ def _invoice_flags(line, totals):
             baseline = dict(totals, net=inv['amount'], in_qty=line['source']['qty']-inv['out_qty'], out_qty=0)
         checked = _check_application(inv, line, baseline, inv['title'], face=inv.get('in_face'))
         _num(checked['title'], 'id', '发票抬头', 1)
+        if inv.get('in_face') and not invoice_totals.face_supplier_matches(line, inv['in_face']):
+            flags.append('整票抵差缺少同一供应商的确认依据，需重新核对')
         if checked['in_diff_confirmed']:
             _text(inv, 'actor', '差异确认人')
             _day(inv.get('day'))
@@ -615,7 +633,7 @@ def _check_invoice_group(db, invoice, number):
                 raise ValueError('该销票号码已用于其他客户、抬头或票种，请核对整张发票')
 
 
-def _invoice(db, action, data, line, actor, today, *, face=None):
+def _invoice(db, action, data, line, actor, today, *, face=None, live=None, inventory=None):
     inv = line['invoice']
     invoice_need.guard(line, action)
     invoice_totals.check_face_action(db, action, line)
@@ -653,8 +671,9 @@ def _invoice(db, action, data, line, actor, today, *, face=None):
         inv['issued'] = dict(issued, actor=actor, day=today)
     else:
         mapped = line.get('name_map')
-        if mapped and invoice_names._products().get(mapped['product']['sku']) != mapped['product']:
-            raise ValueError('库存规格已变化，请重新确认四方映射')
+        if mapped:
+            stock = inventory or invoice_aliases.Inventory(invoice_names._products())
+            invoice_aliases.check_product(stock,(live or {}).get('row') or line['source'],line['sku'],mapped['product'])
         if inv and inv.get('in_face'):
             # Reissuing an outgoing invoice must preserve the original incoming evidence.
             if not reissue:
@@ -678,10 +697,19 @@ def _invoice(db, action, data, line, actor, today, *, face=None):
             line.setdefault('invoice_history', []).append(inv)
         line['invoice_kind'] = checked['kind']
         line['invoice'] = dict(checked, flags=[], review=False, issued=None, actor=actor, day=today)
+        incoming_invoice.remove_draft(db, line['source'])
 
 
 def _report_matches(line, q, finance=True):
     row = line['source']
+    if isinstance(q,tuple):
+        return snapshot.matches_pair(row,q)
+    if finance and q.startswith('销项票号='):
+        return any(q[5:] == record['issued']['out_no'].casefold()
+                   for record in invoice_corrections.issued_records(line))
+    if finance and q and any(q in record['issued']['out_no'].casefold()
+                             for record in invoice_corrections.issued_records(line)):
+        return True
     receipt = line.get('incoming_invoice') if finance else None
     if q and receipt and any(q in receipt[k].casefold() for k in ('supplier', 'incoming', 'in_no')):
         return True
@@ -689,14 +717,14 @@ def _report_matches(line, q, finance=True):
     if q and m and any(q in v.casefold() for v in (m['incoming'],m['ledger'],m['outgoing'],m['supplier'],m['product']['name'])):
         return True
     return not q or any(q in v.casefold() for v in (line['client'], line['brand'],
-                         line['platform'], line['sku'], row['order_no'], row['goods_name']))
+                         line['platform'], line['sku'], row['order_no'], row.get('web_order_no',''), row['goods_name']))
 
 
 def _period_summary(db, data, rights):
     """One original-order snapshot for all matched batches. No invoice or client details."""
     start, end = data.get('start'), data.get('end')
     _period(start, end)
-    q = _text(data, 'q', '搜索条件', False, 100).casefold()
+    q = snapshot.search_query(data.get('q',''))
     lines = []
     sql = 'SELECT payload FROM sd_lines WHERE day BETWEEN ? AND ?'
     for record in db.execute(sql, (start, end)):
@@ -733,7 +761,7 @@ def _report_check(rows):
 def _read_report(db, data, rights, who, *, all_batches=False):
     start, end = data.get('start'), data.get('end')
     _period(start, end)
-    q = _text(data, 'q', '搜索条件', False, 100).casefold()
+    q = snapshot.search_query(data.get('q',''))
     rows = []
     segment = trade.integer(data.get('segment',0),'对账批次',0,1_000_000)
     if all_batches and not rights['finance']:
@@ -789,7 +817,9 @@ def _read_report(db, data, rights, who, *, all_batches=False):
 
 _ALLOWED = {
     'incoming_invoice': incoming_invoice.FIELDS,
-    'invoice_need': {'line_id','invoice_need'},
+    'incoming_draft': incoming_invoice.DRAFT_FIELDS,
+    'incoming_draft_clear': incoming_invoice.DRAFT_KEY,
+    'invoice_need': {'line_id','invoice_need','invoice_token'},
     **invoice_requests.ACTIONS,
     'invoice_batch': {'entries'},
     'invoice_handoff_batch': {'entries'},
@@ -798,6 +828,8 @@ _ALLOWED = {
     **sales_proofs.ACTIONS,
     **price_flow.ACTIONS,
     **sales_batch.ACTIONS,
+    **source_calibration.ACTIONS,
+    **sales_groups.ACTIONS,
     **sales_pricing.ACTIONS,
     'retail': sku_price.FIELDS,
     'invoice_total': invoice_totals.FIELDS,
@@ -806,7 +838,8 @@ _ALLOWED = {
     'recheck': {'line_id', 'source_hash', 'order_no', 'day', 'evidence', 'confirmed'},
     'rate': {'platform', 'bps'},
     'rule': {'client', 'sku', 'starts', 'ends', 'supply', 'sale', 'note'},
-    'line': {'line_id', 'client', 'sku', 'supply', 'sale', 'note', 'brand', 'platform', 'signature', 'stale_ok', *COSTS, *sales_pricing.LINE_FIELDS},
+    'line': {'line_id', 'client', 'sku', 'supply', 'sale', 'note', 'brand', 'platform', 'signature',
+             'prefill_signature', 'stale_ok', *COSTS, *sales_pricing.LINE_FIELDS},
     'title': {'line_id', 'title', 'tax'},
     'after': {'line_id', 'kind', 'state', 'ticket', 'day', 'qty', 'refund', 'carrier', 'tracking', 'replacement', 'reference', 'note'},
     'adjustment_decide': sales_adjustments.DECISION,
@@ -825,14 +858,79 @@ _ALLOWED['adjustment_submit'] = _ALLOWED['after']
 def handle(db, who, method, data):
     who = dict(who)
     rights = _rights(who)
+    if data.get('pricing') and not rights['finance']:
+        _denied()
+    if (data.get('review') or data.get('pricing')=='review') and (method!='GET' or data.get('view')!='source'):
+        raise ValueError('待核对筛选仅适用于订单明细')
+    if (method=='GET' and data.get('view') in ('my_clients','my_quotes','repurchase')) or (data.get('view') if method=='GET' else data.get('action'))=='sales_follow':
+        from qa import sales_follow
+        return sales_follow.handle(db,who,method,data)
+    if (data.get('view') if method=='GET' else data.get('action')) in ('my_products','crosscheck'):
+        from qa import sales_catalog
+        return sales_catalog.handle(db,who,method,data)
+    limited = who['role'] == 'sales'
+    if limited:
+        if method == 'GET':
+            if data.get('view') not in sales_workspace.SALES_READS:
+                _denied()
+        elif method == 'POST':
+            if data.get('action') not in sales_workspace.SALES_WRITES:
+                _denied()
+            if data['action']=='after' and data.get('state') not in ('处理中','已取消'):
+                _denied()
+        else:
+            _denied()
+    scope = sales_scope.for_user(db,who,orders=data.get('view')!='performance')
+    if limited and (method=='POST' or data['view'] not in ('source','orders_excel','performance')):
+        with sales_scope.checked_lines(db,scope,method,data):
+            if (method=='GET' and data['view']=='order_notes') or (method=='POST' and data['action']=='order_note'):
+                import order_notes
+                return order_notes.handle(db,who,method,data)
+            return _handle(db,who,method,data,rights,scope)
+    return _handle(db,who,method,data,rights,scope)
+
+
+def _handle(db,who,method,data,rights,scope):
+    limited = scope is not None
     version = db.execute('SELECT COALESCE(MAX(id),0) FROM sd_changes').fetchone()[0]
     if method == 'GET':
         view = data.get('view', 'rules')
         out = dict(rights=rights, version=version)
-        if view == 'batch':
+        if view == 'name_alignment':
+            if not rights['finance'] or limited:
+                _denied()
+            import name_queue
+            out['snapshot'] = name_queue.read(db, data)
+        elif view == 'performance':
+            if not rights['edit']:
+                _denied()
+            import sales_performance
+            out.update(sales_performance.read(db,data,scope=scope))
+        elif view == 'maintenance':
             if not rights['finance']:
                 _denied()
-            out.update(sales_batch.read(db,data))
+            out.update(sales_workspace.read(db,data,who=who))
+        elif view == 'orders_excel':
+            if not rights['edit']:
+                _denied()
+            out.update(sales_workspace.orders_excel(db,data,version,scope=scope))
+        elif limited and view == 'line':
+            out.update(sales_workspace.sales_line(db,data,rights,scope))
+        elif view == 'price_groups':
+            if not rights['finance'] or limited:
+                _denied()
+            out.update(sales_groups.preview(db, data))
+        elif view == 'batch':
+            if not rights['finance']:
+                _denied()
+            summary_only = data.get('summary') == '1'
+            batch = sales_batch.read(db, data, summary_only=summary_only, admin=who['role']=='admin' and not who.get('ad_scoped'))
+            if summary_only:
+                page = batch['snapshot']
+                out.update(state=page['state'], total=page['total'], limit=page['limit'],
+                           ids=[r['line_id'] for r in page['rows'] if not r['block']])
+            else:
+                out.update(batch)
         elif view == 'retail':
             if not rights['finance']:
                 _denied()
@@ -842,14 +940,39 @@ def handle(db, who, method, data):
             if not rights['source']:
                 _denied()
             out['snapshot'] = snapshot.page(os.getenv('ERP_JKY_ORDERS_FILE'), q=data.get('q', ''),
-                                            offset=data.get('offset', 0), until=data.get('until'))
+                                            offset=data.get('offset', 0), until=data.get('until'),
+                                            client=data.get('client',''), ledger=db, scope=scope,
+                                            pricing=data.get('pricing',''), review=data.get('review',''), audit=data.get('audit'))
+            rows = out['snapshot']['rows']
+            if source_calibration.enabled():
+                import jky_goods_brand
+                jky_goods_brand.decorate(rows)
+                source_calibration.list_costs(db,who,rows)
+            issues = {}
+            if rights['finance'] and out['snapshot']['state']=='ready':
+                hints = sales_batch.suggestions(db,rows)
+                for row in rows:
+                    if row['line_id'] in hints:
+                        row['suggestion'] = hints[row['line_id']]
+                        issues[row['line_id']] = row['suggestion']['review_issues']
+            if out['snapshot']['state']=='ready' and (not rights['finance'] or data.get('review')):
+                issues = sales_batch.raw_issues(db, rows)
+            for row in rows:
+                row['review_issues'] = issues.get(row['line_id'],[])
         elif view == 'adjustments':
             if not rights['edit']:
                 _denied()
             out.update(sales_adjustments.read(db,data,who,rights))
         elif view == 'invoice_meta':
             import invoice_meta
-            out.update(invoice_meta.read(db,who,rights,data))
+            meta = invoice_meta.read(db,who,rights,data)
+            out.update(sales_workspace.safe_meta(meta) if limited else meta)
+            items = out['items'] + out['unpriced']
+            sources = _sources([i['line_id'] for i in items]) if items else {}
+            for item in items:
+                live = sources.get(item['line_id'])
+                if live:
+                    item['display'] = sales_workspace.label(db,live['row'])
         elif view in ('invoice_pool','invoice_summary'):
             if not rights['finance']:
                 _denied()
@@ -876,6 +999,9 @@ def handle(db, who, method, data):
             if not rights['edit']:
                 _denied()
             out.update(_read_report(db, data, rights, who))
+            out['filenames'] = sales_workspace.filenames(db)
+            for line in out['rows']:
+                line['display'] = sales_workspace.label(db,line['source'])
             if rights['finance']:
                 out['proof_queue'] = sales_proofs.queue(db)
                 clients = {r['client'] for r in out['rows'] if not r.get('hold')}
@@ -913,6 +1039,21 @@ def handle(db, who, method, data):
                     live = _source(key)
                 if rights['source']:
                     out['live'] = live
+                if rights['finance']:
+                    if stored:
+                        out['price_history'] = sales_pricing.changes(db,key)
+                    out.update(incoming_invoice.read_draft(db, live, stored))
+                    if not stored and live and not live.get('stale') and not out.get('draft_lock'):
+                        out['alias_options'] = invoice_aliases.draft_options(db,live['row'])
+                if rights['finance'] and not stored and live and not live.get('stale'):
+                    assignment = db.execute(
+                        'SELECT client,brand,platform,sku,source_hash FROM sd_reviewed_assignments WHERE line_id=?',
+                        (key,)).fetchone()
+                    if assignment and snapshot.assignment_matches(live['row'], assignment['source_hash']):
+                        out['assignment'] = {k:assignment[k] for k in ('client','brand','platform','sku')}
+                    hint = sales_batch.suggestions(db,[live['row']]).get(key)
+                    if hint:
+                        out['suggestion'] = hint
                 if rights['source'] and out['live']:
                     out['checks'] = dict(registered=bool(stored), invoice=has_invoice,
                                          missing_fee=not stored or stored['bps'] is None,
@@ -923,7 +1064,7 @@ def handle(db, who, method, data):
                         out['totals'] = totals
                         if rights['finance']:
                             if not stored.get('invoice') and not stored.get('closed') and not stored.get('hold'):
-                                out['alias_options'] = invoice_aliases.options(db,stored)
+                                out['alias_options'] = invoice_aliases.options(db,stored,live)
                             item=sales_receivables._item(stored)
                             out['received']=(sales_receivables._receipts(db,item) if stored.get('receivable')
                                              else sales_receivables.received_preview(db,item))
@@ -939,9 +1080,51 @@ def handle(db, who, method, data):
                                 'SELECT * FROM sd_titles WHERE client=? ORDER BY id', (stored['client'],))]
         else:
             raise ValueError('未知查询')
+        if view == 'source':
+            for row in out['snapshot']['rows']:
+                row['invoice_token'] = invoice_need.invoice_token(row)
+        if view == 'line':
+            if out.get('live'):
+                out['live']['invoice_token'] = invoice_need.invoice_token(out['live']['row'])
+                if source_calibration.enabled():
+                    import jky_goods_brand
+                    jky_goods_brand.decorate([out['live']['row']])
+            original = (out.get('live') or {}).get('row') or (out.get('line') or {}).get('source')
+            if original:
+                out['display'] = sales_workspace.label(db,original)
+                out['promo_gift_note'] = sales_pricing.promotional_gift_note(original)
+                if rights['finance']:
+                    if source_calibration.enabled() and not limited:
+                        out['source_calibration'] = source_calibration.project(
+                            db,original,admin=who['role']=='admin' and not who.get('ad_scoped'),
+                            purchase_flow=True,formal=stored.get('incoming_invoice')
+                            if stored and snapshot.source_matches(stored['source'],original) else None)
+                    out['review_issues'] = out.get('suggestion',{}).get('review_issues',[])
+                    out['variance_issues'] = sales_pricing.source_issues((out.get('line') or {}).get('source') or original)
+                elif out.get('live') and not out['live']['stale'] and not out.get('line'):
+                    out['review_issues'] = sales_batch.raw_issues(db,[original]).get(original['line_id'],[])
+                else:
+                    out['review_issues'] = []
+        company = os.getenv('ERP_JKY_CUSTOMER_COMPANY_ID')
+        if (company and view in ('line','rules','batch') and data.get('summary')!='1'
+                and rights['finance'] and who['role'] in ('admin','finance')):
+            import jky_financial, staff_modules
+            modules = staff_modules.selection(db,who)
+            if modules is None or {'sales','finance'}.issubset(modules):
+                out['customer_directory'] = jky_financial.customer_directory(os.getenv('ERP_JKY_FINANCE_FILE'),company)
+        if view in ('invoice_excel','period_excel'):
+            kind = 'invoice' if view == 'invoice_excel' else 'statement'
+            suffix = f"_{data['start']}_{data['end']}" + ('_全部批次' if kind=='statement' else '') + '.xlsx'
+            out['filename'] = sales_workspace.filename(db,kind,suffix,out['filename'])
         return out
     if not rights['edit'] or method != 'POST':
         _denied()
+    if data.get('action') == 'tax_arrange':
+        import tax_arrange
+        return tax_arrange.preview(db, data, rights, version)
+    if data.get('action') == 'tax_export':
+        import tax_export
+        return tax_export.export(db, data, rights, version)
     if data.get('action') == 'bank_check':
         import bank_reconcile
         return bank_reconcile.check(db,who,data,rights,version)
@@ -949,7 +1132,10 @@ def handle(db, who, method, data):
         if not rights['finance']:
             _denied()
         import sales_price_sheet
-        return sales_price_sheet.review(db,data,version)
+        result = sales_price_sheet.review(db,data,version)
+        if data.get('action')=='price_sheet_template':
+            result['filename'] = sales_workspace.filenames(db)['price'] + '.xlsx'
+        return result
     if data.get('action') in ('issued_preview','issued_template'):
         if not rights['finance']:
             _denied()
@@ -960,24 +1146,38 @@ def handle(db, who, method, data):
             finance_files.record(db, who, 'issued', 'issued.' + data['format'], '',
                                  base64.b64decode(data['content'], validate=True))
         return result
-    if data.get('action') in ('names_list','names_match','names_save','names_revoke'):
+    if data.get('action') in ('names_list','names_match','names_save','names_revoke','names_template','names_sources','names_history'):
         if not rights['finance']:
             _denied()
         return invoice_names.run(db,data,who)
     if _num(data, 'version', '记录版本') != version:
         raise ValueError('版本已变化，请刷新后重新核对')
     action = data.get('action')
+    if action == 'maintenance_source_fill':
+        if not rights['finance'] or limited:
+            _denied()
+        return sales_workspace.write_source(db,who,data)
+    if action in ('file_labels','product_label'):
+        if not rights['finance']:
+            _denied()
+        return sales_workspace.write(db,who,data)
     if not isinstance(action, str) or action not in _ALLOWED:
         raise ValueError('不支持的操作')
     if data.keys() - {'action', 'version', '_actor'} - _ALLOWED[action]:
         raise ValueError('表单含额外字段，请刷新后重试')
     today = trade.today().isoformat()
     finance_control.ensure_open_day(db, today)
+    if action in source_calibration.ACTIONS:
+        return source_calibration.write(db,who,data,version)
     if action == 'attribution':
         import sales_attribution
         return sales_attribution.save(db,who,data,version)
     if action in ('incoming_invoice','adjustment_decide','retail','receivable','receipt_return','invoice_total','rule', 'rate', 'title', 'invoice', 'invoice_kind', 'invoice_issued', 'alias_review','alias_remove', 'recheck', *invoice_corrections.ACTIONS) and not rights['finance']:
         _denied()
+    if action in ('incoming_draft', 'incoming_draft_clear'):
+        if not rights['finance']:
+            _denied()
+        return incoming_invoice.write_draft(db,who,data,today)
     if action == 'invoice_need':
         return invoice_need.write(db,who,rights,data,today)
     if action in invoice_requests.ACTIONS:
@@ -1000,6 +1200,10 @@ def handle(db, who, method, data):
         sales_proofs.transition(db,line,who,rights,action,data,today,states[key]['hold'])
     elif action in sales_pricing.ACTIONS:
         sales_pricing.write(db,data,rights)
+    elif action in sales_groups.ACTIONS:
+        if not rights['finance'] or limited:
+            _denied()
+        return sales_groups.submit(db, data, rights, who, version)
     elif action in sales_batch.ACTIONS:
         sales_batch.write(db,data,rights,who,today)
     elif action == 'retail':
@@ -1033,7 +1237,7 @@ def handle(db, who, method, data):
             except sqlite3.IntegrityError:
                 raise ValueError('该抬头已登记') from None
         else:
-            states, _, _ = _statuses(db, [line], rights)
+            states, verified_sources, _ = _statuses(db, [line], rights)
             reason = states[key]['hold']
             cross_period = action in ('adjustment_submit','adjustment_decide')
             if cross_period:
@@ -1059,7 +1263,7 @@ def handle(db, who, method, data):
             elif action == 'incoming_invoice':
                 incoming_invoice.save(db,line,data,who['name'],today)
             elif action in ('alias_review','alias_remove'):
-                invoice_aliases.review(db,line,data,who['name'],today)
+                invoice_aliases.review(db,line,data,who['name'],today,verified_sources.get(key))
             elif action == 'receivable':
                 sales_receivables.admit(db,line,_totals(line),data,who,today,adjusted=bool(adjustment))
             elif action == 'receipt_return':
@@ -1074,10 +1278,14 @@ def handle(db, who, method, data):
                     import invoice_export
                     titles = {row['id']: dict(row) for row in db.execute(
                         'SELECT * FROM sd_titles WHERE client=?', (line['client'],))}
-                    issues, _ = invoice_export.review_candidates(db, [line], rights, states, titles)
+                    # A handed-off invoice may already exist. Loss of a fresh platform
+                    # after-sales feed cannot prevent recording that actual document.
+                    # All face, source, amount and posted-refund checks still apply.
+                    issues, _ = invoice_export.review_candidates(db, [line], rights, states, titles,
+                                                                 check_platform=False)
                     if key in issues:
                         raise ValueError(issues[key] + '，请先复核')
-                _invoice(db, action, data, line, who['name'], today)
+                _invoice(db, action, data, line, who['name'], today, live=verified_sources.get(key))
         if adjustment:
             sales_adjustments.append(db,adjustment['id'],line,action,who,today)
         elif action not in ('title','receipt_return','adjustment_submit','adjustment_decide'):

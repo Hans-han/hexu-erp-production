@@ -78,7 +78,7 @@ export function usePriceSync(version,retry){
      if(active.current!==item)return
      if(item.token)disarm(item)
      active.current=null
-     set({key,error:verb==='send'?'回写结果未确认，请刷新进度或重新回读，勿重复提交。':e.message||'请刷新进度后再试。'})
+     set({key,error:verb==='send'?'回写结果未确认，请先核对进度，勿重复提交。':e.message||'请先核对调价进度。'})
    }
  }
  return {task,run,close,retry}
@@ -200,10 +200,13 @@ export default function PriceSync({row,gateway,session,actions,disabled,edit,fre
   {available&&!active&&<div className="row">
     {live&&s.state==='pending'&&s.can_approve===true&&valid&&<Button disabled={busy} kind="soft" onClick={()=>run(row,'approve')}>通过审批</Button>}
     {s.can_reject===true&&<Button disabled={busy} onClick={()=>run(row,'reject')}>{session?.username===s.requester?'撤回申请':'驳回申请'}</Button>}
-    {live&&s.can_check===true&&<Button disabled={busy} onClick={()=>run(row,'check')}>仅重新回读</Button>}
-    {(waiting.includes(s.state)||s.state==='pending')&&<Button kind="link" disabled={busy} onClick={retry}>刷新进度</Button>}
+    {live&&s.can_check===true&&<details>
+      <summary>更多操作</summary>
+      <p className="sub">调用吉客云核对售价，不会提交调价。</p>
+      <Button disabled={busy} onClick={()=>run(row,'check')}>仅重新回读</Button>
+    </details>}
   </div>}
-  {mine?.error&&<p className="sd-error" role="alert">{mine.error} <Button kind="link" onClick={retry} disabled={busy}>刷新进度</Button></p>}
+  {mine?.error&&<p className="sd-error" role="alert">{mine.error} <Button kind="link" onClick={retry} disabled={busy}>重试读取进度</Button></p>}
   {mine?.info&&<p role="status">{mine.info}</p>}
   {mine?.verb&&!active&&<p role="status">{mine.verb==='send'?'正在提交，请勿重复操作…':'正在核对…'}</p>}
   {active&&writable&&<Slide expiry={mine.expiry} send={()=>run(row,'send')} close={()=>close()}/>}

@@ -27,6 +27,9 @@ def problem(line, totals):
         return '订单完成后才能申请开票'
     if not line['source']['goods_name']:
         return '原单缺少商品名'
+    hold=invoice_need.platform_hold(line)
+    if hold:
+        return hold
     if totals['pending']:
         return '请先处理未完成售后'
     qty = desk._invoice_qty(line, totals)
@@ -82,8 +85,16 @@ def _transition(db, entry, line, actor, today, returning):
         if not pending(line):
             raise ValueError('仅可退回待审核的销售申请')
         reason = desk._text(entry, 'reason', '退回原因', size=200)
-        line['invoice_request'].update(status='returned', reason=reason, returned_by=actor, returned_day=today)
-        line.pop('invoice_kind', None)
+        request = line['invoice_request']
+        # A finance return reopens the request, not the independently confirmed
+        # invoice preference. For legacy requests with no provenance, retain
+        # the current valid choice; an authorized explicit change remains available.
+        prior_kind = request.get('preselected_kind', line.get('invoice_kind') or request.get('kind'))
+        request.update(status='returned', reason=reason, returned_by=actor, returned_day=today)
+        if prior_kind in desk.INVOICE_KINDS:
+            line['invoice_kind'] = prior_kind
+        else:
+            line.pop('invoice_kind', None)
         return
     invoice_need.guard(line, 'invoice_request')
     if pending(line):
@@ -95,8 +106,9 @@ def _transition(db, entry, line, actor, today, returning):
     kind = entry.get('kind')
     if kind not in desk.INVOICE_KINDS:
         raise ValueError('请选择普票或专票')
-    if line.get('invoice_kind') and line['invoice_kind'] != kind:
-        raise ValueError('与财务预选票种不符，请联系财务核实')
+    prior_kind = line.get('invoice_kind') or None
+    if prior_kind and prior_kind != kind:
+        raise ValueError('与已确认票种不符，请先核对开票需求')
     title_id = desk._num(entry, 'title_id', '发票抬头', 1)
     title = db.execute('SELECT title,tax FROM sd_titles WHERE client=? AND id=?',
                        (line['client'], title_id)).fetchone()
@@ -105,7 +117,8 @@ def _transition(db, entry, line, actor, today, returning):
     if kind == '专票' and not title['tax']:
         raise ValueError('专票需使用有税号的抬头')
     line['invoice_kind'] = kind
-    line['invoice_request'] = dict(status='pending', kind=kind, title_id=title_id, title=title['title'],
+    line['invoice_request'] = dict(status='pending', kind=kind, preselected_kind=prior_kind,
+                                   title_id=title_id, title=title['title'],
                                    actor=actor, day=today, reason='', amount=totals['net'],
                                    qty=desk._invoice_qty(line, totals),
                                    note=desk._text(entry, 'note', '开票备注', False, 200))
@@ -197,7 +210,7 @@ def _month_summary(groups, month, offset, summary):
     return result
 
 
-def read(db, data, rights):
+def read(db, data, rights, *, export=False):
     """Page after computing all matching status counts, across ledger batches."""
     import sales_desk as desk
     if not rights['finance']:
@@ -210,7 +223,7 @@ def read(db, data, rights):
     if summary:
         start, end = start or '2000-01-01', end or today
     desk._period(start, end)
-    q = desk._text(data, 'q', '搜索条件', False, 100).casefold()
+    q = desk.snapshot.search_query(data.get('q',''))
     selected = data.get('status', 'all')
     if selected not in STATES:
         raise ValueError('请选择有效的开票处理状态')
@@ -243,7 +256,7 @@ def read(db, data, rights):
 
     states, _, _ = desk._statuses(db, lines, rights)
     titles = {row['id']: dict(row) for row in db.execute('SELECT * FROM sd_titles ORDER BY id')}
-    issues, _ = invoice_export.review_candidates(db, candidates, rights, states, titles)
+    issues, incoming = invoice_export.review_candidates(db, candidates, rights, states, titles)
     rows = []
     for line in lines:
         key = line['source']['line_id']
@@ -256,13 +269,15 @@ def read(db, data, rights):
             if abs(counts[name]['total']) > 2**53-1:
                 raise ValueError('金额合计过大，请缩小日期范围')
         if not summary and selected in ('all', stage):
+            if stage == 'ready':
+                line['tax_verified'] = bool(incoming.get(line['invoice']['in_no'].upper(), {}).get('verified'))
             rows.append(line)
     month_issued = _month_summary(groups, month, month_offset, summary)
     if summary:
         return dict(counts=counts, month_issued=month_issued)
     if offset >= len(rows):
         offset = max(0, (len(rows)-1)//LIMIT * LIMIT)
-    page = rows[offset:offset+LIMIT]
+    page = rows if export else rows[offset:offset+LIMIT]
     invoice_batch.mark_duplicates(db, page)
     clients = {r['client'] for r in page}
     return dict(rows=page, counts=counts, month_issued=month_issued, total=len(rows), limit=LIMIT, offset=offset,

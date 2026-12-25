@@ -14,6 +14,7 @@ import agent_feed
 import agent_read
 import finance_control
 import live_compact_ads
+import qc_spend
 import trade
 
 ONE = timedelta(days=1)
@@ -85,6 +86,12 @@ def _date(value, now):
 def _period(day, kind):
     if kind == 'monitor':
         return day - 7 * ONE, day - ONE
+    if kind == 'day':
+        return day - ONE, day - ONE
+    if kind == 'week_current':
+        end = day - ONE
+        # On Monday there is no closed day in this calendar week.
+        return day - day.weekday() * ONE, end
     if kind == 'week':
         monday = day - day.weekday() * ONE
         return monday - 7 * ONE, monday - ONE
@@ -132,7 +139,7 @@ def _checked_split(source, data, old, key, now):
     if grant + paid != source['cost_cents'] or std_grant + std_paid != standard:
         raise ValueError('全域或标准推广分项与各自消耗不平')
     details = _details(source, old, key, now)
-    if details['roi2_split_issue'] or details['obsolete']:
+    if details['roi2_split_issue'] or details.get('standard_split_issue') or details['obsolete']:
         raise ValueError('旧依据或方舟分项异常，请先逐户复核')
     supplied = (grant, standard, std_grant)
     known = (details['grant_cents'], details['standard_cents'], details['standard_grant_cents'])
@@ -140,7 +147,7 @@ def _checked_split(source, data, old, key, now):
         raise ValueError('与已核对的分项不一致，请先逐户复核')
     if supplied == known:
         raise ValueError('推广分项已经齐全，无需重复登记')
-    if details['grant_source'] == '方舟昨日全域':
+    if details['grant_official']:
         grant = None
     return grant, standard, std_grant
 
@@ -185,6 +192,9 @@ def _write(db, who, data, agency, dates, now, *, checked=False):
         moment = datetime.fromisoformat(key + 'T' + clock + ':00+08:00')
         if moment > now:
             raise ValueError('余额采集时刻不能晚于现在')
+        if (old and old['company_id'] == source['company_id']
+                and moment < datetime.fromisoformat(old['observed_at'])):
+            raise ValueError('余额采集时间早于已登记记录，请核对时间或使用更新的余额')
         balance, observed = _yuan(data['balance']), moment.isoformat()
     else:
         cost = source['cost_cents']
@@ -195,15 +205,25 @@ def _write(db, who, data, agency, dates, now, *, checked=False):
         else:
             grant = _yuan(data['grant']) if data['grant'] != '' else None
             standard = _yuan(data['standard']) if data['standard'] != '' else None
-            if grant is not None and _official(source, key, now)['grant'] is not None:
+            official = _official(source, key, now)
+            if ((standard is not None and official.get('standard_split_issue'))
+                    or (grant is not None and official['roi2_split_issue'])):
+                raise ValueError('推广分项冲突，请先核对同日千川原表')
+            if standard is not None and official.get('standard') is not None:
+                raise ValueError('该日已有核对通过的标准推广消耗，请勿覆盖')
+            if grant is not None and official['grant'] is not None:
                 raise ValueError('该日已有核对通过的方舟全域赠款，请刷新后仅补录标准推广')
             if grant is None and standard is None:
                 raise ValueError('至少填写一个有依据的推广分项')
             if grant is not None and grant > cost:
                 raise ValueError('全域赠款不能超过当日全域总消耗')
-            if (old and old['company_id'] == source['company_id'] and old['cost_cents'] == cost
-                    and old['standard_cents'] == standard):
-                standard_grant = old['standard_grant_cents']
+            if old and old['company_id'] == source['company_id'] and old['cost_cents'] == cost:
+                if old['standard_cents'] == standard:
+                    standard_grant = old['standard_grant_cents']
+                elif (standard is None and official.get('standard') is not None
+                      and old['standard_cents'] == official['standard']):
+                    # Editing only the full grant must retain verified manual standard splits.
+                    standard, standard_grant = old['standard_cents'], old['standard_grant_cents']
     db.execute("""INSERT INTO qc_monitor_evidence
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (agency, aid, data['company_id'], key, action, version + 1, balance, observed, cost,
@@ -243,7 +263,7 @@ def _batch(db, who, data, agency, dates, now):
                     if prior and prior['company_id']==row.get('company_id') and prior['cost_cents']==row.get('cost_cents'):
                         source=next((r for r in dates.get(row['day'],[]) if r['advertiser_id']==row['account_id']),None)
                         for field in ('standard','grant'):
-                            if field=='grant' and source and _official(source,row['day'],now)['grant'] is not None:
+                            if source and _official(source,row['day'],now).get(field) is not None:
                                 continue
                             v=prior[field+'_cents']
                             if row.get(field)=='' and v is not None:
@@ -290,7 +310,7 @@ def _balance(meta, evidence, synced, day, now):
                 balance_source=source, observed_at=moment.strftime('%Y-%m-%d %H:%M'), fresh=fresh)
 
 
-def _official(row, day, now):
+def _yesterday(row, day, now):
     values = dict(grant=None, bid_balance_cents=None, monitor_observed_at=None, roi2_split_issue=None)
     try:
         observed = datetime.fromisoformat(row.get('monitor_observed_at'))
@@ -300,6 +320,9 @@ def _official(row, day, now):
     except (ValueError, TypeError, OverflowError):
         return values
     grant, paid = row.get('roi2_grant_cents'), row.get('roi2_non_grant_cents')
+    if row.get('roi2_source') == 'qianchuan_daily':
+        # A dated pair must never fall back to fixed-yesterday evidence on a date mismatch.
+        grant = paid = None
     if row.get('roi2_split_issue') in ('sum_mismatch','daily_mismatch','incomplete'):
         values['roi2_split_issue'] = row['roi2_split_issue']
     elif (type(grant) is int and type(paid) is int and min(grant, paid) >= 0
@@ -310,6 +333,17 @@ def _official(row, day, now):
         values['bid_balance_cents'] = balance
     if values['grant'] is not None or values['bid_balance_cents'] is not None or values['roi2_split_issue']:
         values['monitor_observed_at'] = observed.isoformat(timespec='seconds')
+    return values
+
+
+def _official(row, day, now):
+    values = _yesterday(row, day, now)
+    if values['grant'] is not None:
+        values['grant_source'] = '方舟昨日全域'
+    daily = qc_spend.daily_promotion(row, day)
+    if 'grant' in daily:
+        values['roi2_split_issue'] = None
+    values.update(daily)
     return values
 
 
@@ -330,34 +364,56 @@ def _details(row, split, day, now):
                  and split['cost_cents'] == cost)
     official = _official(row, day, now)
     grant = official.pop('grant')
-    manual = split['grant_cents'] if valid else None
+    manual = split['grant_cents'] if valid and not official['roi2_split_issue'] else None
     conflict = grant is not None and manual is not None and manual != grant
-    source = '方舟昨日全域' if grant is not None else ('方舟补录' if manual is not None else '')
-    if grant is None:
+    grant_official = grant is not None
+    source = official.pop('grant_source', '') if grant_official else ('方舟补录' if manual is not None else '')
+    if not grant_official:
         grant = manual
-    standard = split['standard_cents'] if valid else None
-    std_grant = split['standard_grant_cents'] if valid else None
+    standard = official.pop('standard', None)
+    std_grant = official.pop('standard_grant', None)
+    std_official = standard is not None
+    if valid and not official.get('standard_split_issue'):
+        old_total, old_grant = split['standard_cents'], split['standard_grant_cents']
+        if not std_official:
+            standard, std_grant = old_total, old_grant
+        elif old_total is not None:
+            if old_total != standard or (None not in (old_grant, std_grant) and old_grant != std_grant):
+                conflict = True
+            elif std_grant is None:
+                std_grant = old_grant
+    standard_source = official.pop('standard_source', '') or ('方舟补录' if standard is not None else '')
     return dict(total_cents=cost, bid_cents=bid, bid_grant_cents=bid_grant,
+                bid_non_grant_cents=None if bid_grant is None else bid - bid_grant,
                 bill_grant_mf=bill_grant, bill_non_grant_mf=bill_paid,
                 grant_cents=grant, non_grant_cents=None if grant is None else cost - grant,
                 standard_cents=standard, standard_grant_cents=std_grant,
                 standard_non_grant_cents=None if std_grant is None else standard - std_grant,
+                standard_source=standard_source, standard_official=std_official, grant_official=grant_official,
                 owner_mismatch=row['mismatch'],
                 obsolete=bool(split and not valid) or conflict, grant_source=source, **official)
 
 
-FIELDS = ('total_cents', 'bid_cents', 'bid_grant_cents', 'bill_grant_mf', 'bill_non_grant_mf',
-          'grant_cents', 'non_grant_cents', 'standard_cents', 'standard_grant_cents', 'standard_non_grant_cents')
+FIELDS = ('total_cents', 'bid_cents', 'bid_grant_cents', 'bid_non_grant_cents', 'bill_grant_mf', 'bill_non_grant_mf',
+          'grant_cents', 'non_grant_cents', 'standard_cents', 'standard_grant_cents', 'standard_non_grant_cents',
+          'promotion_cents', 'first_cents', 'quality_cents', 'overlap_cents', 'full_first_cents', 'full_quality_cents')
 
 
-def _ad_row(account_id, history, dates, evidence, now):
-    actual = [h for h in history if h]
+def _totals(items):
+    return qc_spend.ratios({key:_total(item.get(key) for item in items) for key in FIELDS})
+
+
+def _ad_row(account_id, history, dates, evidence, now, materials, *, observation=None):
+    # A new account may have a verified balance before its first closed report.
+    # The observation can identify it, but is never a source of historical spend.
+    actual = [h for h in history if h] or [observation]
     owner = actual[-1]
-    details = [_details(r, evidence.get((day, account_id, 'split')), day, now)
+    details = [materials.attach(_details(r, evidence.get((day, account_id, 'split')), day, now), account_id, day)
                for day,r in zip(dates, history)]
     costs = [value.get('total_cents') for value in details]
-    parts = {name:_total(value.get(name) for value in details) for name in FIELDS}
-    previous, yesterday = costs[-2:]
+    parts = _totals(details)
+    yesterday = costs[-1]
+    previous = costs[-2] if len(costs) >= 2 else None
     complete = sum(v is not None for v in costs)
     return dict(account_id=account_id, customer=owner['customer'], company_id=owner['company_id'],
                 name=owner['advertiser_name'], latest=details[-1], yesterday_cents=yesterday,
@@ -366,6 +422,8 @@ def _ad_row(account_id, history, dates, evidence, now):
                 mismatch=any(r['mismatch'] for r in actual),
                 changed=len({r['company_id'] for r in actual}) > 1,
                 obsolete=any(d.get('obsolete') for d in details),
+                standard_issues={day:d['standard_split_issue'] for day,d in zip(dates,details)
+                                 if d.get('standard_split_issue')},
                 split_issues={day:d['roi2_split_issue'] for day,d in zip(dates,details)
                               if d.get('roi2_split_issue')},
                 missing=[day for day,cost in zip(dates,costs) if cost is None],
@@ -400,17 +458,28 @@ def _report(db, who, kind, raw_day, *, brief=False):
     agency, source = _load(who, aggregate=brief)
     allow = _editable(who, agency)
     days = [(start + i * ONE).isoformat() for i in range((end - start).days + 1)]
-    evidence = _current_items(db, agency, days[0], day.isoformat() if kind == 'monitor' else days[-1])
+    start_key, end_key = start.isoformat(), end.isoformat()
+    evidence = (_current_items(db, agency, start_key, day.isoformat() if kind == 'monitor' else end_key)
+                if days else {})
+    materials = qc_spend.Materials(agency)
     records = defaultdict(dict)
     for d in days:
         for r in source.get(d, []):
             records[r['advertiser_id']][d] = r
     synced = _synced(db, raw_day) if kind == 'monitor' else {}
     current = {r['advertiser_id']:r for r in source.get(raw_day, [])}
+    if kind == 'monitor':
+        for aid in current:
+            records.setdefault(aid, {})
     rows = []
     for aid, history in records.items():
-        item = _ad_row(aid, [history.get(d) for d in days], days, evidence, now)
+        item = _ad_row(aid, [history.get(d) for d in days], days, evidence, now, materials,
+                       observation=current.get(aid))
         if kind == 'monitor':
+            if day == now.date() and aid in current:
+                observation = current[aid]
+                item['today'] = materials.attach(_details(observation, None, raw_day, now), aid, raw_day)
+                item['today']['company_id'] = observation['company_id']
             snap = evidence.get((raw_day, aid, 'balance'))
             split = evidence.get((days[-1], aid, 'split'))
             basis = current.get(aid) if raw_day in source else history.get(days[-1])
@@ -430,13 +499,13 @@ def _report(db, who, kind, raw_day, *, brief=False):
         rows.append(item)
     rows.sort(key=lambda r: (r.get('alert') is not True, -(r['known_cents'] or 0), r['account_id']))
     missing = [d for d in days if not source.get(d)]
-    report = dict(kind=kind, start=days[0], end=days[-1], days=len(days),
+    report = dict(kind=kind, start=start_key, end=end_key if days else None, days=len(days),
                   reported_days=len(days)-len(missing), missing_days=missing, accounts=len(rows),
                   complete_accounts=sum(not r['missing'] for r in rows),
                   split_issue_accounts=sum(bool(r['split_issues']) for r in rows),
                   known_accounts=sum(r['known_cents'] is not None for r in rows),
                   known_cents=_total((r['known_cents'] for r in rows), partial=True),
-                  **{name:_total(r[name] for r in rows) for name in FIELDS})
+                  **_totals(rows))
     if brief:
         return report
     valid = [d for d in source if d < now.date().isoformat() and source[d]]
@@ -449,13 +518,29 @@ def _daily_summary(db, who, raw_day):
     """Use yesterday's account set only. The prior day is a comparison, never a fallback."""
     now = _now()
     yesterday = _date(raw_day, now) - ONE
+    snapshot = _day_snapshot(db, who, yesterday, now, aggregate=True)
+    return _day_totals(yesterday, now, snapshot)
+
+
+def _day_snapshot(db, who, yesterday, now, *, aggregate=False):
     day = yesterday.isoformat()
-    agency, source = _load(who, aggregate=True)
-    rows = source.get(day, [])
+    agency, source = _load(who, aggregate=aggregate)
     evidence = _current_items(db, agency, day, day)
-    details = [_details(r, evidence.get((day, r['advertiser_id'], 'split')), day, now)
-               for r in rows]
-    totals = {name: _total(d[name] for d in details) for name in FIELDS}
+    materials = qc_spend.Materials(agency)
+    details = {}
+    for row in source.get(day, []):
+        aid = row['advertiser_id']
+        values = _details(row, evidence.get((day, aid, 'split')), day, now)
+        details[aid] = materials.attach(values, aid, day)
+    return source, details
+
+
+def _day_totals(yesterday, now, snapshot):
+    source, items = snapshot
+    day = yesterday.isoformat()
+    rows = source.get(day, [])
+    details = list(items.values())
+    totals = _totals(details)
     total = totals['total_cents']
     complete = sum(d['total_cents'] is not None for d in details)
 
@@ -489,9 +574,40 @@ def summary(db, who, kind, day):
     return _report(db, who, kind, day, brief=True)
 
 
+def _business(db, who, data):
+    # This projection joins ad and sales evidence. Never add it to ordinary
+    # monitoring, summary reports, staff exports or the shared ad-read API.
+    if who['role'] != 'admin' or who.get('ad_scoped'):
+        raise PermissionError
+    import sales_desk
+    if not sales_desk._rights(who)['finance']:
+        raise PermissionError
+    now = _now()
+    day = _date(data['day'], now).isoformat()
+    company = data['company_id']
+    if not isinstance(company,str) or not re.fullmatch('[1-9][0-9]{0,39}', company):
+        raise ValueError('请选择广告客户')
+    agency, source = _load(who)
+    import ad_business
+    return ad_business.compare(db, source.get(day, []), agency, day, company, now)
+
+
+def _full_local_admin(db, who):
+    import staff_modules
+    return staff_modules.selection(db, who) is None
+
+
 def handle(db, who, method, data):
+    if method == 'GET' and data.get('kind')=='business' and set(data)=={'kind','day','company_id'}:
+        return _business(db, dict(who), data)
     if method == 'GET' and not data.keys() - {'day','kind'}:
-        return _report(db, who, data.get('kind', 'monitor'), data.get('day', _now().date().isoformat()))
+        kind = data.get('kind', 'monitor')
+        if kind in ('day', 'week_current') and not (
+            os.getenv('ERP_LOCAL_CONTEXT') == 'acceptance' and who['role'] == 'admin'
+            and not dict(who).get('ad_scoped') and _full_local_admin(db, who)
+        ):
+            raise PermissionError('该报表仅用于本机验收管理员')
+        return _report(db, who, kind, data.get('day', _now().date().isoformat()))
     if method == 'POST':
         agency, dates = _load(who)
         if data.get('action')=='monthly_preview':

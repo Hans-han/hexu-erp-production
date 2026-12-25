@@ -12,6 +12,9 @@ def can_finance(role):
     return role in ('admin', 'finance') or sample_editor(role)
 
 
+SALES_MAINTENANCE_ACTIONS = ('file_labels', 'product_label')
+
+
 OPERATIONS = {
     "trade": {"claims","quotas","rules","window","gifts","order-time","groups","items","orders","stock","status"},
     "ads": {"accounts","spend","wallets","limits"},
@@ -25,6 +28,10 @@ FINANCE = {
 
 
 def permits(role, path, data):
+    if path == "/api/sales-desk" and data.get("action") in SALES_MAINTENANCE_ACTIONS:
+        return can_finance(role)
+    if role == "sales":
+        return path in ("/api/logout", "/api/sales-desk", "/api/collection-desk")
     if path == "/api/trade/stock-plan":
         return role in ("admin", "editor", "operations")
     if path == "/api/report-delivery":

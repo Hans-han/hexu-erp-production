@@ -292,6 +292,8 @@ def endpoint(environ):
                 raise ResponseError(403, "客户账号不能调用内部 MCP")
         if not who:
             raise ResponseError(403, "MCP 的 ERP 账号不存在")
+        if who['role'] == 'sales':
+            raise ResponseError(403, "销售岗位仅可访问销售工作台")
         if source_access.reserved(who):
             raise ResponseError(403, "专用只读数据账号不可访问通用 MCP 工具")
         if "id" not in message:

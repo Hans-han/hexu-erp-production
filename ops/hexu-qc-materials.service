@@ -1,0 +1,25 @@
+[Unit]
+Description=Collect verified Qianchuan video spend for the previous Beijing day
+After=hexu-agent-report.service network-online.target
+ConditionPathExists=/etc/hexu-qianchuan/video.json
+ConditionPathExists=/etc/hexu-qianchuan/video.env
+
+[Service]
+Type=oneshot
+User=hexu-qianchuan
+WorkingDirectory=/opt/hexu-erp-training/current
+EnvironmentFile=/etc/hexu-qianchuan/video.env
+Environment=PYTHONNOUSERSITE=1 ERP_AGENT_FILE=/var/lib/hexu-agent-reports/daily.json ERP_QC_MATERIAL_FILE=/var/lib/hexu-agent-reports/video/spend.json
+ExecStart=/usr/bin/python3 -B qc_material_collect.py --config /etc/hexu-qianchuan/video.json --collect
+TimeoutStartSec=16min
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/hexu-agent-reports/video
+InaccessiblePaths=-/var/lib/hexu-qianchuan/tokens.json
+PrivateTmp=true
+ProtectHome=true
+PrivateDevices=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LimitCORE=0

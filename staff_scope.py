@@ -32,7 +32,8 @@ def members(db):
         COALESCE(s.version,0) AS version,COALESCE(s.restricted,0) AS restricted
         FROM erp_users u LEFT JOIN erp_job_roles j ON j.user_id=u.id
         LEFT JOIN staff_ad_scopes s ON s.user_id=u.id
-        WHERE u.role!='admin' AND NOT EXISTS(SELECT 1 FROM portal_users WHERE user_id=u.id)
+        WHERE u.role!='admin' AND COALESCE(j.job,u.role)!='sales'
+        AND NOT EXISTS(SELECT 1 FROM portal_users WHERE user_id=u.id)
         AND NOT EXISTS(SELECT 1 FROM erp_disabled_users WHERE user_id=u.id) ORDER BY u.name"""))
 
 
@@ -66,14 +67,9 @@ def save(db, data, who):
         raise ValueError("请明确授权方式及客户范围")
     if not restricted and (grants or not target['restricted']):
         raise ValueError("恢复岗位权限时请清空客户范围并确认当前账户受限")
-    if restricted and target['role']=='finance' and db.execute(
-            "SELECT dual FROM fin_control WHERE id=1").fetchone()[0]:
-        others = db.execute("""SELECT count(*) FROM erp_users u LEFT JOIN erp_job_roles j ON j.user_id=u.id
-            WHERE u.id!=? AND COALESCE(j.job,u.role) IN ('admin','finance')
-            AND NOT EXISTS(SELECT 1 FROM erp_disabled_users WHERE user_id=u.id)
-            AND NOT EXISTS(SELECT 1 FROM staff_ad_scopes WHERE user_id=u.id AND restricted=1)""",(uid,)).fetchone()[0]
-        if others < 2:
-            raise ValueError("已开启双人审批，请先保留两位可复核的财务或管理员")
+    if restricted and not target['restricted']:
+        import finance_control
+        finance_control.ensure_can_remove_reviewer(db, uid)
     rows, seen = [], set()
     for grant in grants:
         if not isinstance(grant,dict) or set(grant)!={'client','accounts'}:

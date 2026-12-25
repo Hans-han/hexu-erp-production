@@ -10,7 +10,7 @@ def require(ok,message):
         raise RuntimeError('专项验收失败 · '+message)
 
 
-def check(employee_password):
+def check(employee_password, *, unified=False):
     cli=TestClient()
     cli.login()
     session=cli.call('/api/session')
@@ -72,10 +72,18 @@ def check(employee_password):
     require('本地' in staff['account']['delivery']['label'],'飞书状态')
     employee=TestClient()
     employee.call('/api/login',dict(username='employee01',password=employee_password))
-    employee.call('/api/staff',expected=403)
+    if unified:
+        current=employee.call('/api/session')
+        require(current['role']=='admin' and current.get('unified_admin') and staff.get('unified_admin'), '员工实际管理员权限')
+        for key in ('desk_access','desk_writes','can_write_products','can_plan_stock','can_manage_contracts'):
+            require(current[key]==session[key], '业务权限不一致 '+key)
+        require(bool(employee.call('/api/staff')['rows']), '账号管理')
+    else:
+        employee.call('/api/staff',expected=403)
     cli.call('/api/staff/status',dict(username='employee01',enabled=False,expected_version=staff['version']))
     require(not employee.call('/api/session')['authenticated'],'停用会话')
-    print('4  员工权限通过    普通员工无账号管理权限，停用后原会话立即失效，飞书显示仅本地演练')
+    mode='员工与管理员权限相同' if unified else '按预设岗位验证员工无账号管理权限'
+    print('4  员工权限通过    '+mode+'，停用后原会话立即失效，飞书显示仅本地演练')
 
     from jky_renewal import preflight, BJ
     plan=cli.call('/api/integrations')['renewal_plan']

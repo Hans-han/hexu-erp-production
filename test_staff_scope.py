@@ -107,6 +107,19 @@ class Assignment(unittest.TestCase):
         self.b('/api/dashboard',expected=403)
         self.assertTrue(next(r for r in self.a('/api/staff')['rows'] if r['name']=='new-operator')['ad_scoped'])
 
+    def test_new_scoped_role_cannot_include_internal_permissions(self):
+        login=dict(self.login,username='qa-readonly-ads')
+        create=dict(login,operation='create',kind='ad_scoped')
+        for role in ('finance','operations','editor','sales','admin'):
+            with self.subTest(role=role):
+                self.a('/api/staff/credentials',dict(create,role=role),expected=400)
+        self.assertNotIn(login['username'],[r['name'] for r in self.a('/api/staff')['rows']])
+        self.a('/api/staff/credentials',dict(create,role='viewer'))
+        self.a(self.scope,dict(username=login['username'],expected_version=1,reason='local test',
+                              restricted=False,grants=[]))
+        self.assertEqual(self.b('/api/login',login)['role'],'viewer')
+        self.b('/api/finance-control',expected=403)
+
     def test_reject_invalid_assignments_and_conflict(self):
         self.a(self.scope,self.request,use_csrf=False,expected=403)
         for change in [dict(username='test-scope-admin'),dict(grants=[dict(client='甲',accounts=['103'])]),

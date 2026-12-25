@@ -108,8 +108,10 @@ def restore(stream, new_path):
             verify(restored)
             # Sessions revoked after a snapshot must never become valid again.
             restored.execute("PRAGMA journal_mode=DELETE")
+            restored.execute("PRAGMA foreign_keys=ON")
             with restored:
                 restored.execute("DELETE FROM erp_sessions")
+            verify(restored)
             # Publish a clean standalone database with persistent WAL mode already enabled.
             if restored.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
                 raise ValueError("无法为还原库启用 WAL")

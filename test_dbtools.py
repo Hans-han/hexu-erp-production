@@ -26,6 +26,7 @@ class SnapshotTests(unittest.TestCase):
     def test_online_snapshot_excludes_pending_changes_and_revokes_sessions_on_restore(self):
         with contextlib.closing(sqlite3.connect(self.live)) as db:
             db.execute("INSERT INTO erp_sessions VALUES('test-token',1,'test-csrf',1999999999)")
+            db.execute("INSERT INTO employee_feishu_scans(user_id,session_hash,config_hash,ticket_hash,expires,stage) VALUES(1,'test-token','config','ticket',1999999999,'failed')")
             db.commit()
             db.execute("INSERT INTO erp_settings VALUES('unfinished','1')")
             buf = io.BytesIO()
@@ -35,6 +36,8 @@ class SnapshotTests(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(restored)) as recovered:
             self.assertEqual(recovered.execute("PRAGMA journal_mode").fetchone()[0], "wal")
             self.assertEqual(recovered.execute("SELECT count(*) FROM erp_sessions").fetchone()[0], 0)
+            self.assertIsNone(recovered.execute("PRAGMA foreign_key_check").fetchone())
+            self.assertEqual(recovered.execute("SELECT count(*) FROM employee_feishu_scans").fetchone()[0], 0)
             self.assertIsNone(recovered.execute("SELECT value FROM erp_settings WHERE key='unfinished'").fetchone())
             self.assertEqual(recovered.execute("SELECT value FROM erp_settings WHERE key='demo_seeded'").fetchone()[0], "1")
         with self.assertRaises(ValueError):

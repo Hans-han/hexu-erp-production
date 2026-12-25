@@ -29,7 +29,7 @@ def _delivery(db, member, link, config, managed):
     current = not config or (config['app_id'], config['tenant_key']) == (app,tenant)
     options = dict(day=bool(daily), week=bool(weekly), month=bool(monthly),daily_time=time)
     receipts = period_delivery.receipts(db, uid, binding, options) if binding and current and actor else []
-    problem = any(row['status'] in ('blocked','unavailable','failed','unknown','closed') for row in receipts)
+    problem = any(row['status'] in ('blocked','unavailable','failed','unknown','closed','changed') for row in receipts)
     if not active:
         label, reason = '已停用', '账号停用后会解除个人绑定并取消订阅。'
     elif not actor:
@@ -82,7 +82,7 @@ def attach(db, members, who):
             SELECT a.action,u.name,datetime(a.created_at,'+8 hours')
             FROM erp_audit a LEFT JOIN erp_users u ON a.user_id=u.id
             WHERE substr(a.action,1,instr(a.action,' ')-1) IN
-            ('新建账号','重置密码','启用','停用','岗位','显示名','广告客户范围','模块权限')
+            ('新建账号','重置密码','启用','停用','岗位','显示名','广告客户范围','模块权限','调整销售范围')
             ORDER BY a.id DESC"""):
         label, _, target = action.partition(' ')
         if label in ('岗位','模块权限'):

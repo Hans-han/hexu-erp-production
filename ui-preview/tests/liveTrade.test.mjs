@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveGroupStock, hotCheckText, stockRowCheck, stockView, orderUrl, orderRow, amountExplanation } from '../src/liveTrade.js';
+import { orderRouteFromLogistics, wmsInitialFilters, tradeEntryKey, evidenceTarget, resolveGroupStock, hotCheckText, stockRowCheck, stockView, orderUrl, orderRow, amountExplanation } from '../src/liveTrade.js';
 
 test('stockView returns unavailable when jackyun inventory is missing or invalid', () => {
   assert.deepEqual(stockView(null), { state: 'unavailable', rows: [], warehouses: [], total: null });
@@ -118,16 +118,18 @@ test('stockView search ignores whitespace and case across item, warehouse, spec,
   assert.equal(stockView(data, '不存在').rows.length, 0);
 });
 
-test('orderUrl encodes query, trims and truncates to 100 chars, clamps offset, and validates until', () => {
-  const longQ = `  ${'A&='.repeat(40)}  `;
+test('orderUrl encodes query, trims and truncates to 250 chars, clamps offset, and validates until', () => {
+  const longQ = `  ${'A&='.repeat(100)}  `;
   const url = orderUrl(longQ, 30, '2026-12-15');
   const parsed = new URL(url, 'http://localhost');
   assert.equal(parsed.pathname, '/api/trade/orders');
   assert.equal(parsed.searchParams.get('source'), 'jackyun');
-  assert.equal(parsed.searchParams.get('q').length, 100);
+  assert.equal(parsed.searchParams.get('q').length, 250);
   assert.equal(parsed.searchParams.get('offset'), '30');
   assert.equal(parsed.searchParams.get('until'), '2026-12-15');
 
+  const two='A'.repeat(120)+'\t'+'0'.repeat(120)
+  assert.equal(new URL(orderUrl(two),'http://localhost').searchParams.get('q'),two)
   const fallback = orderUrl('茶&杯', -5, '2026/12/15');
   assert.equal(fallback, '/api/trade/orders?source=jackyun&q=%E8%8C%B6%26%E6%9D%AF&offset=0');
 });
@@ -271,4 +273,40 @@ test('exact stock code keeps similarly prefixed goods out of the sum unless requ
   }
   assert.equal(stockView(data,'ABC').rows.length,3)
   assert.equal(stockView(data,'ABC','','all',true).rows.length,2)
+})
+
+test('evidence links require a specific source line and never route sales to cost calibration',()=>{
+  const row={order_no:'AB12',line_id:'ab12-line2'}
+  assert.equal(evidenceTarget({order_no:'AB12'},true,true),null)
+  assert.equal(evidenceTarget(row,true,true),'price')
+  assert.equal(evidenceTarget(row,false,true),'source')
+  assert.equal(evidenceTarget(row,true,false),'source')
+})
+
+test('Sales Orders passes exact audit status to the API',()=>{
+  for(const code of ['all','1010','1020']){
+    assert.equal(new URL(orderUrl('',0,'2026-12-24','',code),'http://localhost').searchParams.get('audit'),code)
+  }
+  assert.equal(new URL(orderUrl('',0,'','','已审核'),'http://localhost').searchParams.get('audit'),null)
+})
+
+test('explicit WMS link clears old filters once; reopening the same entry retains its edited filters',()=>{
+  const base={query:'',offset:0,audit:'',logistics:'',warehouse:''}
+  const old={initial:'ORDER-A',filters:{...base,query:'edited',offset:50,audit:'待审核',warehouse:'旧仓'}}
+  assert.deepEqual(wmsInitialFilters(old,'  ORDER-B  ',base),{...base,query:'ORDER-B'})
+  assert.deepEqual(wmsInitialFilters(old,'ORDER-A',base),old.filters)
+  assert.deepEqual(wmsInitialFilters(old,'',base),old.filters)
+  const prior={},next={}
+  assert.notEqual(tradeEntryKey(prior),tradeEntryKey(next))
+  assert.equal(tradeEntryKey(prior),tradeEntryKey(prior))
+})
+
+test('WMS returns to order with its own cutoff and no synthetic or invalid dates',()=>{
+  const base={page:'trade',view:'orders'}
+  const row={order_no:'ERP-1',web_order_no:'000003',ordered_at:'2026-11-24 10:00:00'}
+  assert.deepEqual(orderRouteFromLogistics(row,'2026-12-24'),{...base,q:'ERP-1\t000003',tradeUntil:'2026-11-24'})
+  assert.deepEqual(orderRouteFromLogistics({...row,web_order_no:'000003,000004'},'2026-12-24'),{...base,q:'ERP-1',tradeUntil:'2026-11-24'})
+  for(const date of ['', '2026-02-31','2027-01-01'])assert.deepEqual(
+    orderRouteFromLogistics({...row,ordered_at:date},'2026-12-24'),{...base,q:'ERP-1\t000003'})
+  assert.equal(orderRouteFromLogistics({},'2026-12-24'),null)
 })

@@ -1,3 +1,6 @@
+// Only the local, month-wide source collects by order time. Other snapshots use modification time.
+export const usesOrderCalendar = session => session?.localContext==='acceptance' && session.orderCalendar===true
+
 export function parseUseQty(v) {
   if (typeof v === 'number') return Number.isSafeInteger(v) ? v : null;
   if (typeof v === 'string') {
@@ -174,10 +177,12 @@ export function stockView(data, q = '', warehouseId = '', mode = 'all', excludeT
   };
 }
 
-export function orderUrl(q = '', offset = 0, until = '') {
+export function orderUrl(q = '', offset = 0, until = '', client = '', audit = '') {
   const params = new URLSearchParams();
   params.set('source', 'jackyun');
-  const cleanQ = String(q ?? '').trim().slice(0, 100);
+  if (client) params.set('client',client);
+  if (['all','1010','1020'].includes(audit)) params.set('audit',audit);
+  const cleanQ = String(q ?? '').trim().slice(0, 250);
   if (cleanQ) params.set('q', cleanQ);
   const rawOffset = typeof offset === 'string' && offset.trim() !== '' ? Number(offset) : offset;
   const safeOffset = typeof rawOffset === 'number' && Number.isSafeInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
@@ -230,4 +235,37 @@ export function amountExplanation(row) {
     return '终端销售金额与商品销售金额口径不同，请勿叠加统计。';
   }
   return null;
+}
+
+
+// Preserve the source line identity (split orders can share a sales order and SKU).
+export function evidenceTarget(row,finance,deskAccess){
+  if(!row?.line_id)return null
+  return finance&&deskAccess?'price':'source'
+}
+
+
+// History entries own their filters. Reopen/change one route without reusing a mounted view's state.
+const tradeEntryIds=new WeakMap()
+let nextTradeEntry=0
+export function tradeEntryKey(memory){
+  if(!tradeEntryIds.has(memory))tradeEntryIds.set(memory,++nextTradeEntry)
+  return tradeEntryIds.get(memory)
+}
+export function orderRouteFromLogistics(row,today){
+  const num=value=>typeof value==='string'?value.trim():typeof value==='number'&&Number.isSafeInteger(value)?String(value):''
+  const order=num(row?.order_no), web=num(row?.web_order_no)
+  // A merged order has several external numbers; search its own sales order number instead.
+  const q=web.includes(',')?order:[order,web].filter(Boolean).join('\t')
+  if(!q)return null
+  const date=String(row?.ordered_at||'').slice(0,10)
+  const dateValue=new Date(date+'T00:00:00Z')
+  const usable=/^\d{4}-\d{2}-\d{2}$/.test(date)&&!Number.isNaN(+dateValue)
+    &&dateValue.toISOString().slice(0,10)===date&&date>='2000-01-01'&&date<=today
+  return {page:'trade',view:'orders',q,...(usable?{tradeUntil:date}:{})}
+}
+export function wmsInitialFilters(saved,initial,empty){
+  const query=typeof initial==='string'?initial.trim().slice(0,120):''
+  if(saved&&(!query||saved.initial===query))return {...empty,...saved.filters}
+  return {...empty,query}
 }

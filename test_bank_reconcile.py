@@ -21,6 +21,15 @@ class Bank(unittest.TestCase):
                   page_check=report['page_check'],format='paste',content=text)
         return (who or self.f.fin).call(SALES,dict(body,**overrides),expected=expected)
 
+    def test_exempt_still_checks_payments(self):
+        f=self.f
+        self.assertIn('未回录销项票',self.check(self.entry())['lines'][0]['status'])
+        f.sale('invoice_need',invoice_need='none')
+        f.admit(amount=7800)
+        f.collect(7800)
+        self.assertEqual(self.check(self.entry())['balanced'],1)
+        self.assertEqual(self.check(self.entry(amount='77.00'))['balanced'],0)
+
     def test_fully_paid_and_effective_invoice(self):
         f=self.f
         f.invoice()

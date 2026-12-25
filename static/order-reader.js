@@ -43,6 +43,7 @@ export async function mountOrderReader(ui) {
   const windowEl = host.querySelector('section');
   const status = host.querySelector('[role=status]');
   const lines = host.querySelector('[data-lines]');
+  lines.tabIndex = -1;
   const search = host.querySelector('input');
   search.value = state.salesQuery || '';
   let timer, pending;
@@ -97,10 +98,10 @@ export async function mountOrderReader(ui) {
         <td data-label="商品销售金额" class="num">${r.sale_cents == null ? '未知' : esc(money(r.sale_cents))}</td>
         <td data-label="分摊后金额" class="num">${r.allocated_cents == null ? '未知' : esc(money(r.allocated_cents))}</td>
         <td data-label="终端销售金额" class="num">${r.amount_cents == null ? '未知' : esc(money(r.amount_cents))}</td>
-      </tr>`).join('')}</tbody></table></div>` : '');
+      </tr>`).join('')}</tbody></table></div>` : '') + (rows.length && total > limit ? pager : '');
   }
 
-  async function load(offset=0) {
+  async function load(offset=0, paging=false) {
     stop();
     if (windowEl.hidden || signal?.aborted) return;
     const request = pending = new AbortController();
@@ -110,7 +111,13 @@ export async function mountOrderReader(ui) {
     const query = new URLSearchParams({source:'jackyun', q:state.salesQuery, offset});
     try {
       const data = await api('/api/trade/orders?'+query, {signal:request.signal});
-      if (pending === request && host.isConnected) render(data);
+      if (pending === request && host.isConnected) {
+        render(data);
+        if (paging && lines.childElementCount) {
+          lines.focus({preventScroll:true});
+          lines.scrollIntoView({block:'start'});
+        }
+      }
     } catch {
       if (pending === request && host.isConnected) {
         lines.replaceChildren();
@@ -143,7 +150,8 @@ export async function mountOrderReader(ui) {
       search.value = '';
       search.focus();
     }
-    load(/^\d+$/.test(action) ? Number(action) : 0);
+    if (/^\d+$/.test(action)) load(Number(action), true);
+    else load();
   });
   host.querySelector('form').onsubmit = e => { e.preventDefault(); load(); };
   search.oninput = e => {

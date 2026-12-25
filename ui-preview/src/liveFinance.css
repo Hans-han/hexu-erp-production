@@ -38,3 +38,10 @@
 .hx-funds fieldset label{display:grid;min-width:0;gap:5px}
 .hx-funds fieldset :is(input,select){width:100%;min-width:0}
 .hx-funds [role=alert]{color:var(--red)}
+
+.lf-root #finance-tools[hidden]{display:none}
+.lf-root [aria-expanded=true][aria-controls=finance-tools]+#finance-tools{flex-basis:100%;padding:10px 12px;background:#eef4ef;border-radius:8px}
+.lf-heading{flex-wrap:wrap}
+.lf-heading .lf-shortcuts{justify-content:flex-end;max-width:100%;gap:8px}
+.lf-heading .lf-shortcuts #finance-tools:not([hidden]){justify-content:flex-end}
+@media(max-width:820px){.lf-heading .lf-shortcuts{justify-content:flex-start}}

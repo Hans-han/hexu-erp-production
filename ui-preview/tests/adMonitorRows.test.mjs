@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { decimal,filteredRows,nextDay,subtotal,reportCSV,splitWarnings,monthlyCSV } from '../src/adMonitorRows.js'
+import { decimal,scopeReport,filteredRows,nextDay,subtotal,reportCSV,splitWarnings,monthlyCSV } from '../src/adMonitorRows.js'
 
 const aid='119000000000000003'
 test('月度导出使用页面完整口径，缺报不补零、保留真实零值并防止表格公式执行',()=>{
@@ -76,6 +76,90 @@ test('全域分项不平与漏采分开，周报保留本期所有异常日期',
   assert.ok(!splitWarnings(row,true,monitor.end).includes('12-09'))
   assert.match(splitWarnings(row,true,monitor.end),/非赠款之和不等于源表总额/)
   const report=reportCSV([row],{...monitor,kind:'week'},'2026-12-14')
-  assert.match(report,/12-09 方舟昨日全域分项不完整/)
-  assert.match(report,/12-13 方舟昨日全域赠款与非赠款之和不等于源表总额/)
+  assert.match(report,/12-09 全域分项不完整/)
+  assert.match(report,/12-13 全域赠款与非赠款之和不等于源表总额/)
+})
+
+import {spendSplit,directorySpend,spendSummary,selectedDetails,percent} from '../src/adMonitorRows.js'
+const promo={total_cents:100,grant_cents:0,non_grant_cents:100,
+   standard_cents:80,standard_grant_cents:20,standard_non_grant_cents:60,
+   promotion_cents:180,first_cents:36,quality_cents:90,
+   bid_cents:987,bid_grant_cents:321,bid_non_grant_cents:666}
+test('标准与全域分开，拒绝用竞价或错误日期的消耗补齐',()=>{
+ const row={company_id:'9',latest:{...promo}}
+ assert.deepEqual(spendSplit([row,{}],true),{grant:0,paid:100,count:1})
+ assert.deepEqual(spendSplit([row],true,true),{grant:20,paid:60,count:1})
+ assert.deepEqual(spendSplit([row]),{grant:null,paid:null,count:0})
+ const map={get:id=>({...row,account_id:id})}
+ const check=(accounts,map,company,amount,isToday=false)=>directorySpend(accounts,map,company,amount,isToday,()=>100)
+ const accounts=[{id:'a'},{id:'b'}]
+ assert.equal(check(accounts,map,'9',200).full.paid,200)
+ assert.equal(check(accounts,map,'9',200).standard.total,160)
+ assert.equal(check(accounts,map,'9',99),null)
+ assert.equal(check(accounts,map,'7',200),null)
+ assert.equal(check(accounts,map,'9',200,true),null)
+ assert.equal(selectedDetails(row,true),undefined)
+ row.today={...promo,company_id:'9',standard_cents:13,standard_grant_cents:1,standard_non_grant_cents:12,promotion_cents:113}
+ assert.equal(check(accounts,map,'9',200,true).standard.total,26)
+ row.latest.grant_cents=1
+ assert.equal(check(accounts,map,'9',200).full.grant,null)
+ assert.equal(spendSplit([row],true).count,0)
+ delete row.latest.standard_grant_cents
+ assert.equal(spendSplit([row],true,true).count,0)
+})
+test('素材比例用金额加权，不平均账户比例，缺失不当作零',()=>{
+ const small={...promo,standard_cents:0,total_cents:20,promotion_cents:20,first_cents:4,quality_cents:20}
+ const data=spendSummary([promo,small])
+ assert.equal(data.amount,200)
+ assert.equal(percent(data.firstBps),'20.00%')
+ assert.equal(percent(data.qualityBps),'55.00%')
+ assert.equal(spendSummary([promo,{}]).qualityBps,null)
+ assert.equal(spendSummary([{...small,total_cents:0,promotion_cents:0}]).firstBps,null)
+ const csv=reportCSV([{...one,latest:{...promo,first_bps:2000,quality_bps:5000}}],monitor,'2026-12-14')
+ assert.match(csv,/昨日首发占比/)
+ assert.match(csv,/20.00%/)
+ assert.match(csv,/50.00%/)
+ assert.doesNotMatch(csv,/竞价合计|竞价赠款/)
+})
+
+test('广告清单带归属进周月报。转户、同名不同企业、换户整期、归属冲突均隔离，导出与小计一致',()=>{
+ const ok={...one,company_id:'10',known_cents:2000}
+ const changed={...two,company_id:'10',known_cents:9000}
+ const before={...one,account_id:'301',company_id:'12',known_cents:4000}
+ const mismatch={...one,account_id:'401',company_id:'10',mismatch:true}
+ const source=[ok,changed,before,mismatch]
+ const scopeIds=source.map(r=>r.account_id)
+ const scopeOwners=scopeIds.map(id=>[id,'10'])
+ const selected=scopeReport(source,{scopeIds,scopeOwners,companyId:'10',client:'甲企业'})
+ assert.deepEqual(selected,{rows:[ok],excluded:3,unmatched:0})
+ assert.equal(subtotal(selected.rows,'known_cents'),2000)
+ for(const kind of ['week','month','monitor']){
+    const csv=reportCSV(selected.rows,{...monitor,kind},monitor.end)
+    assert.match(csv,/20\.00/)
+    assert.doesNotMatch(csv,/90\.00|40\.00/)
+ }
+ assert.deepEqual(scopeReport(source,{companyId:'10'}).rows,[ok])
+ assert.deepEqual(scopeReport(source,{scopeIds,scopeOwners}).rows,[ok])
+ assert.deepEqual(scopeReport(source,{}).rows,source)
+ assert.deepEqual(scopeReport(source,{scopeIds:[],scopeOwners:[]}).rows,[])
+ assert.equal(scopeReport(source,{scopeIds:['unknown']}).unmatched,1)
+})
+
+test('同一客户两户全域金额一高一低不能相抵，列表逐户对账',()=>{
+ const accounts=[{id:'a'},{id:'b'}]
+ const map=new Map(accounts.map(({id},i)=>[id,{account_id:id,company_id:'9',latest:{
+  ...promo,total_cents:i?19000:11000,standard_cents:5000,promotion_cents:i?24000:16000
+ }}]))
+ assert.equal(directorySpend(accounts,map,'9',30000,false,id=>id==='a'?10000:20000),null)
+ assert.equal(directorySpend(accounts,map,'9',30000,false,id=>id==='a'?11000:19000).amount,40000)
+})
+
+test('缺日报不静默缩小素材占比分母，标签交集须符合两类金额范围',()=>{
+ const x={...promo,overlap_cents:10}
+ const incomplete=spendSummary([x,{}])
+ assert.equal(incomplete.coverage,1)
+ for(const k of ['amount','firstBps','qualityBps','first','overlap'])assert.equal(incomplete[k],null)
+ assert.equal(spendSummary([x,x]).overlap,20)
+ assert.equal(spendSummary([{...x,overlap_cents:37}]).overlap,null)
+ assert.equal(spendSummary([{...x,first_cents:175,overlap_cents:40}]).overlap,null)
 })

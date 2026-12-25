@@ -1,6 +1,7 @@
 import React, {useState} from 'react'
 import {Button} from './ui.jsx'
-import {canUseFinance,hasModule} from './moduleAccess.js'
+import {canUseFinance,hasModule,restrictedPreview,sharedAdmin} from './moduleAccess.js'
+import WorkQueue from './WorkQueue.jsx'
 import './dailyChecks.css'
 
 function Example({sheet,label,text,tip}){
@@ -29,21 +30,38 @@ function Example({sheet,label,text,tip}){
  </div>
 }
 
-export default function DailyChecks({session,open,openDesk}){
+export default function DailyChecks({session,open,openDesk,balances,go,full,feishu}){
+ const [more,showMore]=useState(false)
+ const toggle=React.useRef(null)
+ const canOpenOrders=full&&session.desk_writes?.includes('/api/sales-desk')
  const admin=session.role==='admin'&&session.modules==null
  const sales=canUseFinance(session)&&session.desk_access?.includes('/api/sales-desk')
  const ads=session.agent_feed&&session.desk_access?.includes('/api/ad-monitor')
  const trial=admin&&session.localContext==='sample'&&session.trialSheets
- if(!admin&&!sales&&!ads)return null
- return <section className="daily-checks" aria-label="日常核对">
-  <div className="daily-links">
-   <strong>日常核对</strong>
+ const extra=admin||sales||ads||(full&&feishu)
+ if(!extra&&!balances&&!full)return null
+ return <section className="daily-checks" aria-label="日常核对" onKeyDown={e=>{
+  if(e.key==='Escape'&&more){showMore(false);toggle.current?.focus()}
+ }}>
+  <header className="page-heading">
+   {full?<h1>经营工作台</h1>:<h2>日常核对</h2>}
+   <div className="row">
+    {canOpenOrders&&<Button kind="primary" onClick={()=>go({page:'trade',view:'orders'})}>销售单</Button>}
+    {canOpenOrders&&sales&&!restrictedPreview(session)&&<Button onClick={()=>openDesk('sales-desk',{initial:'pool'})}>开票池</Button>}
+    {extra&&<button type="button" className="btn btn-plain" ref={toggle} aria-controls="home-tools"
+      aria-expanded={more} onClick={()=>showMore(!more)}>{more?'收起操作':'更多操作'}<span aria-hidden="true">{more?'⌃':'⌄'}</span></button>}
+   </div>
+  </header>
+  {extra&&<div className="daily-links" id="home-tools" hidden={!more}>
    {sales&&session.desk_writes?.includes('/api/sales-desk')&&<Button onClick={()=>openDesk('sales-desk',{initial:'batch'})}>订单与价表</Button>}
+   {sales&&session.desk_writes?.includes('/api/sales-desk')&&<Button className="nr-mobile-entry" onClick={()=>openDesk('sales-desk',{initial:'names'})}>商品品名映射</Button>}
    {ads&&<Button onClick={()=>openDesk('ad-monitor')}>千川日报核对</Button>}
    {sales&&<Button onClick={()=>openDesk('sales-desk',{initial:'report'})}>{hasModule(session,'collection')&&session.desk_writes?.includes('/api/sales-desk')?'发票与回款':'销售对账'}</Button>}
+   {full&&feishu&&<Button onClick={()=>open('feishu')}>{sharedAdmin(session)?'飞书日报 · 需个人账号':'订阅飞书日报'}</Button>}
    {admin&&<Button onClick={()=>open('staff')}>员工与飞书</Button>}
    {admin&&<Button onClick={()=>open('settings')}>吉客云续采</Button>}
-  </div>
+  </div>}
+  <WorkQueue {...{session,openDesk,balances,sales,ads}}/>
   {trial&&<details>
    <summary>专项验收样表 · {trial.day} · 仅限当前临时账套</summary>
    <div className="daily-examples">

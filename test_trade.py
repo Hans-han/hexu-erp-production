@@ -147,6 +147,33 @@ class DistributionTest(unittest.TestCase):
         self.assertEqual(own()["available"],3)
         self.assertIsNone(next(r for r in self.get("/stock")["rows"] if r["kind"]=="代发")["available"])
 
+    def test_replayed_shipment_and_refund_do_not_double_move_stock(self):
+        self.post("/groups",dict(self.group,code="OWN",items=[dict(self.item,kind="自有",warehouse="本地仓")]))
+        self.post("/stock",dict(sku="A",warehouse="本地仓",owner="本公司",quantity=15,
+                                ref="GATE-STOCK-1",occurred_on="2026-11-27"))
+        order=dict(self.order,group_code="OWN",status="待发货")
+        result=self.post("/orders",order)
+        key=result["id"]
+        stock=lambda:next(r for r in self.get("/stock")["rows"] if r["kind"]=="自有")
+        self.assertEqual((stock()["available"],stock()["reserved"]),(5,10))
+        received=dict(order,status="已发货",status_on="2026-11-28")
+        self.post("/orders",received)
+        self.assertTrue(self.post("/orders",received)["duplicate"])
+        self.assertEqual((stock()["available"],stock()["reserved"]),(5,0))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM tr_stock_moves WHERE ref LIKE 'ship:%'").fetchone()[0],1)
+        refund=dict(source_id="QA-PRICE-ONLY",order_id=key,occurred_on="2026-11-29",qty=0,restock=0,
+                    retail_amount=1000,ar_amount=500,ap_amount=0)
+        self.post("/refunds",refund)
+        self.assertTrue(self.post("/refunds",refund)["duplicate"])
+        self.assertEqual(stock()["available"],5)
+        with self.assertRaises(ValueError):
+            self.post("/refunds",dict(refund,restock=1))
+        returned=dict(source_id="QA-WAREHOUSE-RECEIVE",order_id=key,occurred_on="2026-11-30",qty=1,restock=1)
+        self.post("/refunds",returned)
+        self.assertTrue(self.post("/refunds",returned)["duplicate"])
+        self.assertEqual(stock()["available"],6)
+        self.assertEqual(len(self.get("/refunds")["rows"]),2)
+
     def test_cancellation_and_excess_refund(self):
         result=self.post("/orders",dict(self.order,status="待发货"))
         self.post("/status",dict(order_id=result["id"],status="已取消"))

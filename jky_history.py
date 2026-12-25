@@ -105,6 +105,28 @@ def _add_span(db,start,end,observed):
     db.execute('INSERT INTO spans VALUES (?,?,?)',(_stamp(start),_stamp(end),observed))
 
 
+def _digest(number, values):
+    return hashlib.sha256(json.dumps([number,sorted(values)],ensure_ascii=False).encode()).hexdigest()
+
+
+def _metadata_upgrade(db, key, number, digest, items):
+    # A new reader can enrich a v2/v3/v4 trade even when Jackyun did not edit it.
+    # Retain the same-instant conflict check for every previously stored value.
+    old = [tuple(r) for r in db.execute('SELECT line_id,key,body FROM items WHERE key=?',(key,))]
+    if not old or len(old)!=len(items) or _digest(number, old)!=digest:
+        return False
+    by_id = {item['line_id']:item for item in items}
+    for line_id,_,body in old:
+        prior = json.loads(body)
+        current = by_id.get(line_id)
+        if (not isinstance(prior,dict)
+                or set(prior) not in (set(snap.BASE_COLUMNS),set(snap.V3_COLUMNS),set(snap.V4_COLUMNS))
+                or not current or not set(prior) < set(current)
+                or any(prior[k] != current[k] for k in prior)):
+            return False
+    return True
+
+
 def record(path, application, segment, versions):
     """Replace a whole trade, including removed lines. Older reads never revive a deleted trade."""
     start,end=snap._window(segment['start'],segment['end'],segment['observed_at'])
@@ -122,10 +144,11 @@ def record(path, application, segment, versions):
             for item in items:
                 _check(snap._checked_row(item)['order_no']==number)
                 values.append((item['line_id'],key,json.dumps(item,ensure_ascii=False,separators=(',',':'),sort_keys=True)))
-            signature=hashlib.sha256(json.dumps([number,sorted(values)],ensure_ascii=False).encode()).hexdigest()
+            signature=_digest(number, values)
             if old and old['modified']==modified:
-                _check(old['digest']==signature)
-                continue
+                if old['digest']==signature:
+                    continue
+                _check(_metadata_upgrade(db, key, number, old['digest'], items))
             db.execute('DELETE FROM items WHERE key=?',(key,))
             db.execute('INSERT OR REPLACE INTO trades VALUES(?,?,?,?,?)',(key,number,modified,len(items),signature))
             db.executemany('INSERT INTO items VALUES(?,?,?)',values)
