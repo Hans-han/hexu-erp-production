@@ -125,7 +125,8 @@ export default function LocalWms({session,go,initial,memory}){
   const allowed=canViewLogistics(session)
   const {offset,query,audit,logistics,warehouse,evidence=''}=params
   const dirty=query!==search.trim()
-  const url='/api/local-wms?'+new URLSearchParams({...params,limit})
+  const [historic,archive]=useState(false)
+  const url='/api/local-wms?'+new URLSearchParams({...params,limit,...(historic?{history:1}:{})})
   const {data,loading,error,retry}=useRead(allowed?url:'',{auto:true,paused:!!selected||dirty,validate:d=>validate(d,offset)})
   const ready=data&&data.state!=='unconfigured'
   const options=ready?data:loading?facets:null
@@ -160,11 +161,13 @@ export default function LocalWms({session,go,initial,memory}){
   return <section className="panel lw-panel">
     <div className="panel-head">
       <h2><IconTruck size={20}/> 物流工作台</h2>
+      {session.historyAccess&&<button type="button" className="btn" onClick={()=>{archive(!historic);hold(null);clear();show(null)}}>{historic?'返回近期物流':'查历史物流'}</button>}
       <small>吉客云只读快照{ready&&data.start&&data.end?' · '+data.start.slice(0,10)+' 至 '+date(data.end).slice(0,16):''}</small>
     </div>
     {options&&<div className={options.tracking_unavailable||options.state==='stale'?'live-warn':'sub'} role="status">
       {options.state==='stale'?'系统内历史快照。':''}
-      {isCount(options.tracking_known)&&<strong>全量快照有 {number(options.tracking_known)} 单带运单号。 </strong>}
+      {data?.coverage&&<span>已采集 {data.coverage.days} / {data.coverage.expected} 天。 </span>}
+      {isCount(options.tracking_known)&&<strong>快照中有 {number(options.tracking_known)} 单带运单号。 </strong>}
       {options.restored_tracking>0&&<>其中 {number(options.restored_tracking)} 单从已核对的同单历史快照补齐。 </>}
       {options.logistics_evidence_counts?.not_collected>0&&<>{number(options.logistics_evidence_counts.not_collected)} 单未同步物流凭据。 </>}
       {options.logistics_evidence_counts?.identity_mismatch>0&&<>{number(options.logistics_evidence_counts.identity_mismatch)} 单历史资料不匹配，未采用。 </>}

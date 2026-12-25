@@ -266,7 +266,8 @@ function Attribution({data,query,useRecent,go,onOwnerSaved}){
  </section>
 }
 
-function Sales({feature,go}){
+function Sales({feature,go,session}){
+ const [historic,archive]=useState(false)
  const [ownerReceipt,setOwnerReceipt]=useState('')
  const [settings,setSettings]=useState('')
  const [view,setView]=useState('attribution')
@@ -280,7 +281,7 @@ function Sales({feature,go}){
  const [form,set]=useState({}),[query,apply]=useState({}),[by,group]=useState('client'),[metric,select]=useState('sale')
  const [name,rename]=useState(''),[note,tell]=useState(''),[target,goal]=useState('')
  const [formula,define]=useState({a:'sale',b:'orders',percent:false})
- const req=useRead('/api/local-stats?'+new URLSearchParams({...(attributing?{view:'attribution'}:{by}),...compact(query)}))
+ const req=useRead('/api/local-stats?'+new URLSearchParams({...(historic?{history:1}:{}),...(attributing?{view:'attribution'}:{by}),...compact(query)}))
  const expected=req.data&&attributing===Object.hasOwn(req.data.total||{},'sale_cents')
  const data=expected?req.data:null,total=data?.total||{}
  const periodCoverage=data?salesCoverage(data):null
@@ -329,6 +330,7 @@ function Sales({feature,go}){
  }
  return <section className={'panel ls-root'+(holiday?' ls-event':'')+(screen?' ls-screen':'')}>
   <header className="between"><h2>{feature}</h2><div className="row">
+   {session?.historyAccess&&<Button kind="soft" onClick={()=>{archive(!historic);set({});apply({});setOwnerReceipt('')}}>{historic?'返回近期统计':'查历史统计'}</Button>}
    <Button onClick={()=>expand(!screen)}>{screen?'退出大屏':'活动大屏'}</Button>
    <Button aria-expanded={!!settings} onClick={()=>{setSettings(settings?'':'templates');rename('');tell('')}}>报表设置</Button>
    {attributing?<Download name={feature+'-销售与品牌'} headers={attrHeaders} rows={data?.total?attributionCSV(data):[]}/>:<Download name={feature+'-'+dims[by].replace(' / ','-')} headers={headers} rows={rows} mapRow={r=>[r.label,...(by==='sku'?[r.sku,r.spec]:[]),

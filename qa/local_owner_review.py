@@ -95,7 +95,7 @@ def handle(env,path):
                 VALUES(?,?,?,?,?,?)""",(key,token,owner,proof.strip(),who['id'],who['name']))
             return '200 OK',dict(ok=True,revision=c.lastrowid,owner=owner)
     except PermissionError:
-        return '403 Forbidden',dict(error='仅限本机验收管理员')
+        return '403 Forbidden',dict(error='仅限工作台管理员')
     except server.ResponseError as e:
         return f'{e.status} '+{400:'Bad Request',403:'Forbidden',415:'Unsupported Media Type'}.get(e.status,'Request Error'),dict(error=str(e))
     except (ValueError,KeyError,TypeError) as e:

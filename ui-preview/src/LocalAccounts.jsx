@@ -46,13 +46,15 @@ function Search({placeholder,submit}){
   </form>
 }
 
-function Match({go,openFeature}){
+function Match({go,openFeature,session}){
+  const [historic,archive]=useState(false)
   const [query,set]=useState({offset:0,status:'all',keyword:''})
   const [detail,select]=useState(null)
-  const req=useRead('/api/local-match?'+new URLSearchParams(query),{auto:true})
+  const req=useRead('/api/local-match?'+new URLSearchParams({...query,...(historic?{history:1}:{})}),{auto:true})
   const change=next=>set({...query,offset:0,...next})
   return <section className="panel la-panel">
     {heading('订单对账','逐单核对订单应收、已审核结算与财务应收。金额相符仍需另核到账。',<Button onClick={()=>openFeature('财务结算')}>查结算单</Button>)}
+    {session.historyAccess&&<Button kind="soft" onClick={()=>{archive(!historic);select(null);change({status:'all'})}}>{historic?'返回近期对账':'查历史订单'}</Button>}
     <Search placeholder="客户、吉客云 / 网店单号、结算单或财务单" submit={keyword=>change({keyword})}/>
     <Read req={req}>{d=><>
       <div className="la-counts">{Object.entries(statuses).map(([s,name])=><button key={s} type="button" aria-pressed={query.status===s} onClick={()=>change({status:s})}>

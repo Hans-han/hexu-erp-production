@@ -68,6 +68,10 @@ def handle(db, who, method, data):
         raise PermissionError
     stamp=sales_scope._stamp()
     path=Path(os.environ['ERP_JKY_ORDERS_FILE']).absolute()
+    if data.get('history')=='1':
+        if view not in sales_clients.VIEWS or not scope.pooled:raise PermissionError
+        path=full_runtime.history()
+        if not path:raise ValueError('历史快照未就绪')
     if path.is_symlink() or not path.is_file():
         raise ValueError('订单快照不可用')
     tasks={(k,t):dict(revision=v,due=d,note=n,done=bool(f)) for k,t,v,d,n,f in db.execute(
@@ -127,7 +131,8 @@ def handle(db, who, method, data):
         assigned={k for k, in db.execute('SELECT line_id FROM ('+sales_adjustments.effective_sql()+')')}
         for row in result:
             row.update(client=row['source_client'],titles=[])
-        pending=[r for r in result if r['line_id'] in assigned]
+        # Historical rows are read-only. Never attach today's invoice data by line ID alone.
+        pending=[] if full_runtime.enabled() else [r for r in result if r['line_id'] in assigned]
     else:pending=result
     for start in range(0,len(pending),50):
         batch=pending[start:start+50]
@@ -143,6 +148,9 @@ def handle(db, who, method, data):
             else:row.pop('source_client',None)
     if view in sales_clients.VIEWS:
         report=sales_clients.project(db,who,view,path,result,modules,meta['observed_at'],period,quote_rows)
+        if history and full_runtime.enabled():
+            for customer in report['customers']:
+                for item in customer['products']:item.pop('signature',None)
         if stamp!=sales_scope._stamp():raise ValueError('订单已更新，请重新打开')
         return report
     if stamp!=sales_scope._stamp():raise ValueError('订单已更新，请重新打开')

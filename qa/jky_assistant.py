@@ -22,7 +22,7 @@ CHART=re.compile(r'图表|柱状图|柱形图|折线图|分布图|趋势|画.*�
 def allowed(db,user):
     if full_runtime.enabled():
         return bool(user and server.internal_workspace(user) and not server.ai_reader(user)
-                    and ((user['role']=='admin' and not server.reserved_staff(user['name']))
+                    and ((user['role']=='admin' and not server.reserved_staff(user['name']) and staff_modules.selection(db,user) is None)
                          or (user['role']=='sales' and {'order_assistant','sales'}<=set(staff_modules.selection(db,user) or []))))
     return bool(os.getenv('ERP_LOCAL_CONTEXT')=='acceptance' and not server.demo_mode()
                 and user and not user['ad_scoped'] and not server.ai_reader(user)

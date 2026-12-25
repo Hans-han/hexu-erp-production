@@ -366,7 +366,11 @@ def session_info(row, db=None):
     if is_unified(row):
         prefs['unified_admin'] = True
     if internal_workspace(row):
-        if full_runtime.enabled():prefs["full_suite"]=True
+        if full_runtime.enabled():
+            prefs["full_suite"]=True
+            if db is not None and row['role'] in ('admin','sales') and full_runtime.history():
+                prefs['history_access']=row['role']=='admin' or bool(db.execute(
+                    'SELECT 1 FROM staff_order_pool WHERE user_id=?',(row['id'],)).fetchone())
         from stock_alert_rules import default_threshold
         # Opaque UI preference scope, rotated on login. Never persist the
         # account name, session cookie or CSRF token in the browser.

@@ -24,7 +24,7 @@ _active = None
 def _identity(path):
     target = Path(path).absolute()
     known = os.getenv('ERP_JKY_ORDERS_FILE')
-    if not full_runtime.available() or (known and target != Path(known).absolute()):
+    if not full_runtime.available() or (known and target != Path(known).absolute() and target != full_runtime.history()):
         raise PermissionError('只限本地验收账套')
     return _private_file(target)
 
@@ -263,7 +263,7 @@ def read(path,params):
         return dict(state='stale' if snap._now()-snap.date_time(summary['end'])>snap.STALE_AFTER else 'ready',
                     observed_at=summary['observed_at'],start=summary['start'],end=summary['end'],
                     rows=list(orders.values()),total=total,offset=offset,limit=limit,
-                    tracking_known=summary['tracking_known'],tracking_unavailable=summary['tracking_unavailable'],
+                    coverage=summary.get('coverage'),tracking_known=summary['tracking_known'],tracking_unavailable=summary['tracking_unavailable'],
                     audit_counts=dict(summary['audit_counts']),logistics_counts=dict(summary['logistics_counts']),
                     warehouses=list(summary['warehouses']),
                     logistics_evidence_counts=dict(summary['logistics_evidence_counts']),

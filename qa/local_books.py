@@ -149,7 +149,7 @@ def _allowed(db,env):
     who=server.session(db,env)
     if (not full_runtime.available() or not who or who['role']!='admin'
             or who['ad_scoped'] or staff_modules.selection(db,who) is not None):
-        raise server.ResponseError(403,'仅限本机验收管理员')
+        raise server.ResponseError(403,'仅限工作台管理员')
     return who
 
 
@@ -212,4 +212,4 @@ def handle(env):
     except (ValueError,TypeError,KeyError,OverflowError,RecursionError):
         return '400 Bad Request',dict(error='请检查草稿字段、金额、关联关系或日期')
     except (sqlite3.Error,OSError):
-        return '503 Service Unavailable',dict(error='本机账套暂不可用')
+        return '503 Service Unavailable',dict(error='账套暂不可用')

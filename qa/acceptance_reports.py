@@ -32,6 +32,10 @@ def mount(application,source):
                 return result('403 Forbidden',dict(error='仅限工作台管理员'))
             if env.get('REQUEST_METHOD')!='POST':
                 return result('405 Method Not Allowed',dict(error='仅用于确认销售负责人'))
+            with closing(server.connect()) as db:
+                who=server.session(db,env)
+                if not who or who['role']!='admin' or who['ad_scoped'] or staff_modules.selection(db,who) is not None:
+                    return result('403 Forbidden',dict(error='仅限工作台管理员'))
             return result(*local_owner_review.handle(env,source))
 
         with closing(server.connect()) as db:
@@ -47,17 +51,24 @@ def mount(application,source):
             if any(len(v)!=1 for v in query.values()):
                 raise ValueError
             args={k:v[0] for k,v in query.items()}
+            report_source=source
+            if path in ('/api/local-wms','/api/local-match','/api/local-stats') and args.get('history')=='1':
+                args.pop('history')
+                report_source=full_runtime.history()
+                if not report_source:raise ValueError
             if path in EXTENSIONS:
-                return result('200 OK',EXTENSIONS[path](source.parent,source,args))
+                doc=EXTENSIONS[path](report_source.parent,report_source,args)
+                if report_source!=source:doc.pop('owner_review',None)
+                return result('200 OK',doc)
             if path=='/api/local-brand-spend':
                 if args: raise ValueError
                 return result('200 OK',local_qc_reports.brand_spend(source.parent))
             if path=='/api/local-video-material-evidence':
                 return result('200 OK',local_video_materials.report(source.parent,args))
             if path=='/api/local-wms':
-                return result('200 OK',local_wms.read(source,args))
+                return result('200 OK',local_wms.read(report_source,args))
             if path=='/api/local-match':
-                return result('200 OK',local_match.read(source,args))
+                return result('200 OK',local_match.read(report_source,args))
             view=args.get('view','')
             if not full_runtime.enabled() and path=='/api/trade/orders' and view=='settlement' and args.get('source')=='jackyun':
                 return result('200 OK',local_match.read_settlement(source,args))

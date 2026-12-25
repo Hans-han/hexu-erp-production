@@ -61,6 +61,14 @@ def refresh():
                     logging.warning('Failed to refresh %s',name)
         _checked=time.monotonic()+5
 
+def history():
+    if enabled():
+        path=folder()/'orders-partial.sqlite3'
+        if path.is_file():
+            from qa.local_wms import _private_file
+            return _private_file(path)[0]
+    return None
+
 def install(app):
     if not enabled():return app
     from qa import acceptance_reports,local_books
