@@ -330,7 +330,7 @@ export function LiveFinance({modulesPanel,openDesk,last,route,go,day,setDay,scop
   const writable=invoice&&session.desk_writes?.includes('/api/sales-desk')
   const board=writable&&collection&&!scopeClient&&(session.role==='admin'||session.role==='finance'&&session.agent_feed)
   const available=board?[['summary','财务总览'],...views]:views
-  const view=available.some(([k])=>route.view===k)?route.view:session.localContext==='acceptance'?available[0][0]:'receive'
+  const view=available.some(([k])=>route.view===k)?route.view:(session.full_suite||session.localContext==='acceptance')?available[0][0]:'receive'
   const pay=view==='pay',funds=view==='funds'
   const scope=pay?'':scopeClient||''
   const credit=canUseFinance(session)

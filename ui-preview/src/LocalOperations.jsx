@@ -16,9 +16,9 @@ const featureHelp={
   订单管理:'订单金额按商品行汇总，原单只读。',
   自发货管理:'列出未完结订单。发货方式需人工核对，仅做备货记录。',
   订单标发:'只做标发前检查。需已审核、待发货、有承运商及运单号。不会通知平台。',
-  订单规则:'按状态与仓库试算命中订单，规则仅保存在自己的本机账套，不自动执行。',
+  订单规则:'按状态与仓库试算命中订单，规则仅保存在自己的当前账套，不自动执行。',
   运营计划:'可安排独立计划，也可从下方订单建立跟进事项。',
-  运营待办:'汇集待审核、待复核、待发货及物流异常订单。完成本地待办不会改变原单。',
+  运营待办:'汇集待审核、待复核、待发货及物流异常订单。完成系统内待办不会改变原单。',
 }
 const endpoint=params=>'/api/local-operations?'+new URLSearchParams(params)
 const show=v=>v==null||v===''?'未提供':v
@@ -109,10 +109,10 @@ function Editor({feature,row,save,close,go,drafts,locked,saving,problem}){
       {plan&&<><label>计划标题<input name="title" maxLength={80} defaultValue={match?.title||''} placeholder="如核对活动商品库存，请勿填写收件信息"/></label>
         <label>计划日期<input type="date" name="day" required defaultValue={match?.day}/></label>
         <label>优先级<select name="priority" defaultValue={match?.priority}>{choices(['常规','优先','紧急'])}</select></label></>}
-      <Button kind="primary" type="submit">{mark?'保存预检记录':plan?'保存本地计划':'保存草稿'}</Button>
+      <Button kind="primary" type="submit">{mark?'保存预检记录':plan?'保存系统内计划':'保存草稿'}</Button>
     </form>}
     </fieldset>
-    <p className="sub" role="status">{saving?'正在保存…':'记录保存在当前账号的本机账套，关闭后可继续处理。不会提交给平台。'}</p></>}
+    <p className="sub" role="status">{saving?'正在保存…':'记录保存在当前账号的当前账套，关闭后可继续处理。不会提交给平台。'}</p></>}
   </Drawer>
 }
 
@@ -127,7 +127,7 @@ function Workspace({feature,openFeature,go}){
   const locked=!!(reading||loadError||saving)
   const writing=React.useRef(false)
   const [warning,warn]=useState('')
-  const problem=loadError?'本机账套读取失败，暂时无法保存。请刷新页面重试。'+(loadError.message||String(loadError)):warning
+  const problem=loadError?'当前账套读取失败，暂时无法保存。请刷新页面重试。'+(loadError.message||String(loadError)):warning
   const [editing,edit]=useState(null)
   function begin(row){warn('');edit(row)}
   const [q,type]=useState('')
@@ -172,13 +172,13 @@ function Workspace({feature,openFeature,go}){
         {plan&&<Button kind="primary" disabled={locked} onClick={()=>begin({})}>新增计划</Button>}
         {feature==='产品管理'&&openFeature&&<Button onClick={()=>openFeature('绑定产品辅料管理')}>绑定辅料</Button>}
         {after&&go&&<Button onClick={()=>go({page:'trade',view:'orders'})}>从销售单登记售后</Button>}
-        {reading?<small role="status">正在读取本机账套…</small>:!loadError&&<Button aria-expanded={list} onClick={()=>toggle(!list)}>{list?'收起':'查看'}本地记录 · {visible.length}</Button>}
+        {reading?<small role="status">正在读取当前账套…</small>:!loadError&&<Button aria-expanded={list} onClick={()=>toggle(!list)}>{list?'收起':'查看'}系统内记录 · {visible.length}</Button>}
       </div>
     </div>
     {problem&&!editing&&<div role="alert" className="live-warn">{problem}</div>}
     {list&&!reading&&!loadError&&<div className="lop-drafts" aria-busy={saving}>
-      <small>{saving?'正在保存…':'当前账号的本机记录 · 关闭后保留，不改动吉客云、库存或发货状态。'}</small>
-      {!visible.length&&<p className="sub">暂无本地记录。</p>}
+      <small>{saving?'正在保存…':'当前账号的系统记录 · 关闭后保留，不改动吉客云、库存或发货状态。'}</small>
+      {!visible.length&&<p className="sub">暂无系统内记录。</p>}
       {visible.map(d=><div className="between lop-part" key={d.id}>
         <div style={{flex:'1 1 240px',minWidth:0}}>
           <Tag tone={d.done?'green':d.priority==='紧急'?'amber':'gray'}>{d.done?'已办':d.action}</Tag>{' '}
@@ -224,18 +224,18 @@ function Workspace({feature,openFeature,go}){
       <small>按状态或仓库建规则，先清空关键词。</small>
     </div>}
     {after&&d?.summary?.platform_source==='snapshot'&&<div className="lop-explain" role="status">
-      吉客云平台售后快照：{number(summary.platform_ticket_count)} 笔，{number(summary.platform_unmatched)} 笔未匹配。本机工单另列；平台报告金额不代表退款已到账。
+      吉客云平台售后快照：{number(summary.platform_ticket_count)} 笔，{number(summary.platform_unmatched)} 笔未匹配。系统工单另列；平台报告金额不代表退款已到账。
     </div>}
     {after&&d?.summary?.platform_source==='not_connected'&&<div className="lop-explain" role="status">
-      <strong>吉客云平台售后未同步</strong>。本页仅展示本机销售单登记的工单，不能据此判断平台没有售后。
+      <strong>吉客云平台售后未同步</strong>。本页仅展示系统销售单登记的工单，不能据此判断平台没有售后。
     </div>}
     {loading?<p className="empty" role="status">正在查询…</p>:error||!d?<p role="alert" className="empty">{error} <Button onClick={retry}>重试</Button></p>:
-      d.state==='unconfigured'?<p className="empty">{after?'本机销售单工单账本尚未初始化。':`本机缺少${product?'库存':'售后'}资料，暂时无法查询。`}</p>:<>
+      d.state==='unconfigured'?<p className="empty">{after?'系统销售单工单账本尚未初始化。':`系统缺少${product?'库存':'售后'}资料，暂时无法查询。`}</p>:<>
       {replenish&&<div className="lop-explain">
         {summary.coverage&&<p>历史订单已采 {summary.coverage.days} / {summary.coverage.expected} 天。{!summary.coverage.archive&&'归档订单尚未核齐。'}</p>}
         <p>{summary.days?
           summary.first+' 至 '+summary.last+'（连续 '+summary.days+' 天）：展示已采订单中状态为「已完成」的销量，匹配库存 '+number(summary.matched)+' 项。':
-          '本机没有可用于估算的完整下单日。'}</p>
+          '系统没有可用于估算的完整下单日。'}</p>
         {summary.blocked?<p role="status"><b>暂不出补货量：</b>{summary.blocked}。库存与已采销量仅供核对。</p>:
           <p>目标库存取最低库存与「日均 ×（采购交期＋到货后覆盖天数）」中的较高值；加未占用待发，减可用库存及交期内在途。超交期在途不抵扣。</p>}
       </div>}
@@ -243,9 +243,9 @@ function Workspace({feature,openFeature,go}){
         {summary.coverage.since&&' · 最近连续区间自 '+summary.coverage.since}
         {!summary.coverage.archive&&' · 归档待核'}。平台以原单字段为准，缺失不按店铺名猜。</p>}
       <div className="between lop-count"><span role="status">{number(d.total)} {product?'项':after?'个售后记录':'单'}
-        <small>{d.observed_at?'　'+(d.state==='stale'?'历史快照':'本地快照')+' '+when(d.observed_at):'　本机账本'}</small></span>
+        <small>{d.observed_at?'　'+(d.state==='stale'?'历史快照':'系统内快照')+' '+when(d.observed_at):'　系统账本'}</small></span>
         <Pager {...{offset,total:d.total,jump}}/></div>
-      {!d.rows.length?<div className="empty">{filtered?'没有匹配项，请调整筛选。':after?(summary.platform_source==='snapshot'?'档案与本机当前没有售后记录；不代表所有订单无售后。':'本机尚未登记售后工单，可从销售单进入对应商品行登记。'):'当前范围暂无可处理记录。'}</div>:
+      {!d.rows.length?<div className="empty">{filtered?'没有匹配项，请调整筛选。':after?(summary.platform_source==='snapshot'?'档案与系统当前没有售后记录；不代表所有订单无售后。':'系统尚未登记售后工单，可从销售单进入对应商品行登记。'):'当前范围暂无可处理记录。'}</div>:
       <div className="table-wrap"><table aria-label={feature+'列表'}><thead><tr>{headers.map(k=><th key={k}>{k}</th>)}<th>操作</th></tr></thead>
         <tbody>{d.rows.map(r=>{
           const saved=visible.find(v=>v.code===String(r.key))

@@ -14,7 +14,8 @@ class SnapshotChanged(ValueError):
     pass
 
 
-ROOT = Path(__file__).resolve().parent / 'data' / 'jky-private'
+import full_runtime
+ROOT = full_runtime.folder() if full_runtime.enabled() else Path(__file__).resolve().parent / 'data' / 'jky-private'
 STOCK = 'ownerId skuId skuBarcode goodsNo goodsName skuName unitName displayUnit displaySpec'.split()
 SALES = 'sku goods_name spec barcode qty sale_cents source_sale_unit_cents gift status'.split()
 

@@ -1,4 +1,5 @@
 """禾序 ERP: HTTP entry point, database lifecycle, sessions, and authorization."""
+import full_runtime
 import argparse
 import contextlib
 import datetime as dt
@@ -365,6 +366,7 @@ def session_info(row, db=None):
     if is_unified(row):
         prefs['unified_admin'] = True
     if internal_workspace(row):
+        if full_runtime.enabled():prefs["full_suite"]=True
         from stock_alert_rules import default_threshold
         # Opaque UI preference scope, rotated on login. Never persist the
         # account name, session cookie or CSRF token in the browser.
@@ -1343,7 +1345,7 @@ def route(environ):
                                                 client=query.get("client",""), ledger=None if machine else db,
                                                 scope=sales_scope.for_user(db,who,orders=True),
                                                 audit=query.get("audit") if not machine else None)
-                    if not machine and os.getenv("ERP_LOCAL_CONTEXT")=="acceptance":
+                    if not machine and full_runtime.available():
                         import jky_goods_brand
                         jky_goods_brand.decorate(value["rows"])
                         import source_calibration

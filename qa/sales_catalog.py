@@ -1,3 +1,4 @@
+import full_runtime
 """Local sales worklists. Apply account/platform scope before any aggregation."""
 from contextlib import closing, nullcontext
 import os, sqlite3, json, hashlib, re
@@ -211,11 +212,11 @@ def batch_action(db,who,rights,scope,path,project,read_sources,data,before):
 
 def handle(db,who,method,data):
     feature=data.get('view') if method=='GET' else data.get('action')
-    if (os.getenv('ERP_LOCAL_CONTEXT')!='acceptance' or who.get('ad_scoped')
+    if (not full_runtime.available() or who.get('ad_scoped')
         or who['role'] not in ('sales','admin') or method not in ('GET','POST')
         or (who['role']=='sales' and feature not in (staff_modules.selection(db,who) or []))):
         raise PermissionError
-    scope=sales_scope.for_user(db,who)
+    scope=sales_scope.for_user(db,who,orders=True)
     db.execute("""CREATE TABLE IF NOT EXISTS local_sales_checks(
         actor INTEGER, line TEXT, signature TEXT, feature TEXT, value TEXT, changed TEXT,
         PRIMARY KEY(actor,line,feature))""")

@@ -163,7 +163,7 @@ export default function LocalWms({session,go,initial,memory}){
       <small>吉客云只读快照{ready&&data.start&&data.end?' · '+data.start.slice(0,10)+' 至 '+date(data.end).slice(0,16):''}</small>
     </div>
     {options&&<div className={options.tracking_unavailable||options.state==='stale'?'live-warn':'sub'} role="status">
-      {options.state==='stale'?'本地历史快照。':''}
+      {options.state==='stale'?'系统内历史快照。':''}
       {isCount(options.tracking_known)&&<strong>全量快照有 {number(options.tracking_known)} 单带运单号。 </strong>}
       {options.restored_tracking>0&&<>其中 {number(options.restored_tracking)} 单从已核对的同单历史快照补齐。 </>}
       {options.logistics_evidence_counts?.not_collected>0&&<>{number(options.logistics_evidence_counts.not_collected)} 单未同步物流凭据。 </>}
@@ -189,7 +189,7 @@ export default function LocalWms({session,go,initial,memory}){
     <div className="lw-results" aria-busy={busy} ref={anchor} tabIndex={-1}>
       {busy?<div className="empty" role="status">正在查找物流任务…</div>:
         error?<div className="empty" role="alert">{error} <Button onClick={retry}>重试</Button></div>:
-        !ready?<div className="empty" role="status">本机尚无可用的物流快照。</div>:<>
+        !ready?<div className="empty" role="status">系统尚无可用的物流快照。</div>:<>
           <div className="between lw-count">
             <span role="status"><b>{number(data.total)}</b> 单{filtered?'符合筛选':''} <small> · 状态数量按全部订单统计</small></span>
             <Pager {...{offset,total:data.total,move}}/>

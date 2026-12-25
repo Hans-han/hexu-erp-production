@@ -219,7 +219,7 @@ function Results({data,session,client,account,clear,onCollection,retry,saved,cha
 }
 
 export default function AdMonitor({session,account='',client='',day,close,onCollection,adPriority,setAdPriority,scopeIds,scopeOwners,companyId,scopeLabel,initialStatus='',initialKind=''}){
-  const local=session.localContext==='acceptance'&&session.role==='admin'&&!session.ad_scoped&&session.modules==null
+  const local=(session.full_suite||session.localContext==='acceptance')&&session.role==='admin'&&!session.ad_scoped&&session.modules==null
   const tabsForRole=local?localTabs:tabs
   const [q,query]=useState('')
   const [status,filter]=useState(initialStatus)

@@ -34,7 +34,7 @@ function Table({cols,rows,empty='当前筛选没有匹配项'}){
 }
 function Read({req,children}){
   if(req.error)return <div role="alert" className="la-empty">{req.error} <Button onClick={req.retry}>重试</Button></div>
-  if(!req.data)return <div role="status" className="la-empty">正在核对本机记录…</div>
+  if(!req.data)return <div role="status" className="la-empty">正在核对系统记录…</div>
   return <>{req.stale&&<p className="la-note">更新延迟，当前展示上次记录。</p>}{children(req.data)}</>
 }
 function Search({placeholder,submit}){
@@ -62,7 +62,7 @@ function Match({go,openFeature}){
       <details className="la-origin"><summary>{d.start.slice(0,10)} 至 {d.end.slice(0,10)} · 查看单据来源</summary>
         {Object.entries(origins).map(([key,label])=>{
           const x=d.sources[key]
-          return <div key={key}><b>{label}</b>　{x.origin==='local'?'本机原单':x.origin==='observation'?'仅同步状态':'未接入'}　
+          return <div key={key}><b>{label}</b>　{x.origin==='local'?'系统原单':x.origin==='observation'?'仅同步状态':'未接入'}　
             {x.sync_error==='validation'?'来源校验未通过':x.sync_error==='upstream_null'?'吉客云返回异常':x.sync_error?'采集未完成':x.total==null?'暂无记录':number(x.total)+' 条'}
             {x.state==='stale'?' · 已过期':''}　{x.observed_at||x.attempted_at}</div>
         })}
@@ -94,7 +94,7 @@ function Settlements({openFeature,go}){
     {heading('财务结算','按结算单整单展示，合并订单仅计一次。',<Button onClick={()=>openFeature('订单对账')}>订单对账</Button>)}
     <Search placeholder="输入完整吉客云订单编号" submit={v=>set(v?{order_no:v,offset:0}:{offset:0})}/>
     <Read req={req}>{d=><>
-      <p className="la-note">{d.start?d.start+' 至 '+d.end+' · '+number(d.total)+' 张':'暂无本地结算快照'}{d.state==='stale'?' · 已过期':''}{d.sync_error?' · 数据未能核验':''}</p>
+      <p className="la-note">{d.start?d.start+' 至 '+d.end+' · '+number(d.total)+' 张':'暂无系统内结算快照'}{d.state==='stale'?' · 已过期':''}{d.sync_error?' · 数据未能核验':''}</p>
       <Table cols={['结算单 / 创建时间','关联订单','审核状态 / 审核时间','结算时间','整单金额']} rows={d.rows.map(r=>[
         cell(r.settle_no,r.created_at),r.order_nos.length?r.order_nos.map(n=><Button key={n} kind="link" onClick={()=>go({page:'trade',view:'orders',q:n})}>{n}</Button>):'未关联',
         cell(r.status,r.audited_at),r.settled_at||'—',money(r.amount_cents)
@@ -231,7 +231,7 @@ function Editor({draft,records,close,save,today,saving}){
       await save(draftRecord({...raw,kind},records,today,draft.id||crypto.randomUUID()))
     }catch(error){fail(error.message||'草稿未保存，请重试。')}
   }
-  return <Drawer className="la-drawer" title={kinds[kind]+'草稿'} subtitle="保存至本机独立账套，未过账。" onClose={close}>
+  return <Drawer className="la-drawer" title={kinds[kind]+'草稿'} subtitle="保存至系统独立账套，未过账。" onClose={close}>
     <form className="la-editor" onSubmit={submit} aria-busy={saving}>
       <fieldset disabled={saving} style={{display:'contents'}}>
       {receipt&&<label>进款来源<select required name="sourceId" value={source} onChange={e=>pick(e.target.value)}>
@@ -256,7 +256,7 @@ function Posted({go,openFeature}){
   const [q,set]=useState({offset:0,q:'',settlement:''})
   const req=useRead('/api/collection-desk?'+new URLSearchParams(q),{auto:true})
   return <section className="panel la-panel">
-    {heading('应收与回款流水','按应收单分页，展开查每笔凭证。已确认收款与本机草稿分列。',<Button onClick={()=>openFeature('资金报表')}>按日查收支</Button>)}
+    {heading('应收与回款流水','按应收单分页，展开查每笔凭证。已确认收款与系统草稿分列。',<Button onClick={()=>openFeature('资金报表')}>按日查收支</Button>)}
     <div className="la-bar">
       <Search placeholder="客户、品牌或应收单号" submit={term=>set({...q,q:term,offset:0})}/>
       <select value={q.settlement} aria-label="按核销情况筛选" onChange={e=>set({...q,offset:0,settlement:e.target.value})}>
@@ -318,14 +318,14 @@ function Book({feature,session,openFeature,records,store,saving,go}){
     }finally{lock.current=false}
   }
   function save(item){
-    return update([item,...records.filter(r=>r.id!==item.id)],kinds[item.kind]+' '+item.ref+' 已保存至本机。')
+    return update([item,...records.filter(r=>r.id!==item.id)],kinds[item.kind]+' '+item.ref+(session.full_suite?' 已保存至当前账套。':' 已保存至本机。'))
   }
   async function remove(item){
-    if(lock.current||saving||!window.confirm('从本机独立账套撤销草稿 '+item.ref+'？'))return
+    if(lock.current||saving||!window.confirm('从系统独立账套撤销草稿 '+item.ref+'？'))return
     try{await update(records.filter(r=>r.id!==item.id),'已撤销草稿。')}
     catch(e){say(e.message||'撤销失败，请重试。')}
   }
-  const hint='草稿保存在本机独立账套，关闭页面后仍可查看。未过账，不核销、不开票，也不回写吉客云。'
+  const hint='草稿保存在系统独立账套，关闭页面后仍可查看。未过账，不核销、不开票，也不回写吉客云。'
   const take=r=>edit({kind:'receipt',sourceId:r.id})
   const create=key==='receipt'&&!choices.length?'income':key
   return <>
@@ -370,8 +370,8 @@ function Book({feature,session,openFeature,records,store,saving,go}){
 
 function Ledger(props){
   const {rows:records,save:store,loading,error,saving}=useLocalBook('accounts')
-  if(loading)return <p role="status">正在读取本机财务草稿…</p>
-  if(error||!validBook(records))return <p role="alert">本机财务草稿读取失败，已暂停编辑。请重新打开该模块再试。</p>
+  if(loading)return <p role="status">正在读取系统财务草稿…</p>
+  if(error||!validBook(records))return <p role="alert">系统财务草稿读取失败，已暂停编辑。请重新打开该模块再试。</p>
   return props.feature==='利润报表'?<Profit {...props} records={records}/>:
     <Book {...props} records={records} store={store} saving={saving}/>
 }
@@ -388,6 +388,6 @@ function Screen(props){
 
 export default function LocalAccounts({feature,openFeature,go,data}){
   const session=data?.session
-  if(session?.role!=='admin'||session.localContext!=='acceptance'||session.ad_scoped||session.modules!=null)return <p role="alert">仅限本机验收管理员查看。</p>
+  if(session?.role!=='admin'||(!session.full_suite&&session.localContext!=='acceptance')||session.ad_scoped||session.modules!=null)return <p role="alert">仅限系统验收管理员查看。</p>
   return <div className="la-root"><Screen key={session.username+':'+feature} {...{session,feature,openFeature,go}}/></div>
 }

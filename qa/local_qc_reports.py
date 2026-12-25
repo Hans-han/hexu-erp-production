@@ -1,3 +1,4 @@
+import full_runtime
 """Local-only Qianchuan acceptance. Never join payer-level totals to account rows."""
 import base64
 from contextlib import contextmanager
@@ -34,7 +35,7 @@ OPTIONAL = {
 
 
 def _private(path, limit):
-    if os.getenv('ERP_LOCAL_CONTEXT') != 'acceptance':
+    if not full_runtime.available():
         raise ValueError('仅限本机独立账套')
     directory = path.parent.lstat()
     if not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.geteuid() or directory.st_mode & 0o077:
@@ -118,11 +119,11 @@ def _brand_rows(text,start,end):
 
 def _brand_account_report(folder, start, end):
     """Read source status independently from whether any brand can be verified."""
-    if folder != PRIVATE:
+    if folder != PRIVATE and not (full_runtime.enabled() and folder==full_runtime.folder()):
         return {},dict(state='not_imported')
     candidates = [folder/name for name in ('daily.json','ads.json')
                   if (folder/name).exists() or (folder/name).is_symlink()]
-    mapping = ROOT/'data'/'qc-daily-mapping.json'
+    mapping = (folder if full_runtime.enabled() else ROOT/'data')/'qc-daily-mapping.json'
     if len(candidates) != 1:
         return {},dict(state='duplicate' if candidates else 'not_imported')
     by_account, by_customer = {}, {}

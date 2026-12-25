@@ -24,7 +24,7 @@ export default function SalesOwnerReview({review,go,onSaved}){
  }
  return <section className="ls-owner-drill ls-owner-review" aria-label="销售负责人核对">
   <header className="between"><div><h3>待核销售负责人 · {number(review.count)} 行</h3>
-   <p className="sub">只统计当前筛选的已完成商品行。采用吉客云明确销售员或已核准凭据，不按客户、店铺猜人。确认仅供本机经营归因，不改变员工可见订单、原单或财务凭证。</p>
+   <p className="sub">只统计当前筛选的已完成商品行。采用吉客云明确销售员或已核准凭据，不按客户、店铺猜人。确认仅供系统经营归因，不改变员工可见订单、原单或财务凭证。</p>
   </div><Button kind="soft" aria-expanded={show} onClick={()=>open(!show)}>{show?'收起待分配明细':'核对未分配订单'}</Button></header>
   {show&&<div className="ls-owner-drill-content">
    {!review.count?<p>当前筛选没有待确认的已完成商品行。</p>:<>

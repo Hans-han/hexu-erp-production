@@ -1,3 +1,4 @@
+import full_runtime
 """Authorize optional local admin reports and enrich the source response only after server validation."""
 import json
 import os
@@ -27,19 +28,19 @@ def mount(application,source):
             return result(*local_books.handle(env))
 
         if path==local_owner_review.PATH:
-            if os.getenv('ERP_LOCAL_CONTEXT')!='acceptance':
-                return result('403 Forbidden',dict(error='仅限本地验收管理员'))
+            if not full_runtime.available():
+                return result('403 Forbidden',dict(error='仅限工作台管理员'))
             if env.get('REQUEST_METHOD')!='POST':
                 return result('405 Method Not Allowed',dict(error='仅用于确认销售负责人'))
             return result(*local_owner_review.handle(env,source))
 
         with closing(server.connect()) as db:
             who=server.session(db,env)
-            allowed=(os.getenv('ERP_LOCAL_CONTEXT')=='acceptance' and who and who['role']=='admin'
+            allowed=(full_runtime.available() and who and who['role']=='admin'
                      and not who['ad_scoped'] and staff_modules.selection(db,who) is None)
         if not allowed:
             if path in ROUTES:
-                return result('403 Forbidden',dict(error='仅限本地验收管理员'))
+                return result('403 Forbidden',dict(error='仅限工作台管理员'))
             return application(env,respond)
         try:
             query=parse_qs(env.get('QUERY_STRING',''),keep_blank_values=True,max_num_fields=80)
@@ -58,7 +59,7 @@ def mount(application,source):
             if path=='/api/local-match':
                 return result('200 OK',local_match.read(source,args))
             view=args.get('view','')
-            if path=='/api/trade/orders' and view=='settlement' and args.get('source')=='jackyun':
+            if not full_runtime.enabled() and path=='/api/trade/orders' and view=='settlement' and args.get('source')=='jackyun':
                 return result('200 OK',local_match.read_settlement(source,args))
             if not (path=='/api/trade/orders' and not view and args.get('source')=='jackyun'
                 or path=='/api/sales-desk' and view in ('source','line')):
@@ -83,7 +84,7 @@ def mount(application,source):
             respond(status,headers)
             return [body]
         except (ValueError,TypeError,KeyError,OverflowError):
-            return result('400 Bad Request',dict(error='请检查筛选条件或本机数据范围'))
+            return result('400 Bad Request',dict(error='请检查筛选条件或业务数据范围'))
         except (OSError,sqlite3.Error):
-            return result('503 Service Unavailable',dict(error='本机快照无法读取'))
+            return result('503 Service Unavailable',dict(error='业务快照无法读取'))
     return run

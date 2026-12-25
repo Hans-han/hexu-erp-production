@@ -1,3 +1,4 @@
+import full_runtime
 """Private acceptance drafts. This endpoint never posts sales, cash or platform operations."""
 from collections import defaultdict
 from contextlib import closing
@@ -31,7 +32,7 @@ FIELDS = {'sale','orders','qty','lines','net','priced','gift'}
 
 
 def initialize(db):
-    if os.getenv('ERP_LOCAL_CONTEXT') != 'acceptance':
+    if not full_runtime.available():
         raise ValueError('只在本机验收账套建立草稿表')
     db.execute('''CREATE TABLE IF NOT EXISTS local_draft_books(
         user_id INTEGER NOT NULL REFERENCES erp_users(id) ON DELETE CASCADE,
@@ -146,7 +147,7 @@ def _validate(book,rows):
 def _allowed(db,env):
     import server, staff_modules
     who=server.session(db,env)
-    if (os.getenv('ERP_LOCAL_CONTEXT')!='acceptance' or not who or who['role']!='admin'
+    if (not full_runtime.available() or not who or who['role']!='admin'
             or who['ad_scoped'] or staff_modules.selection(db,who) is not None):
         raise server.ResponseError(403,'仅限本机验收管理员')
     return who

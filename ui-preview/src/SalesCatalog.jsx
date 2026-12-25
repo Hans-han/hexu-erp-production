@@ -145,7 +145,7 @@ export default function SalesCatalog({initialQuery="",initialLine="",page,sessio
   subtitle={product?'按本人订单归集商品与规格 · 可维护个人产品备注':admin?'报价与订单按客户编号、渠道、货号及规格核对':'仅本人订单 · 校对意见记录在订单备注中'}>
   {data?.stats&&<div className="sc-report"><strong>历史报价核对 · 11 月 25 日至 12 月 24 日</strong>
    <div>已找到报价 {data.stats['一致']+data.stats['价差']} 行　原单与报价同价 {data.stats['一致']} 行　原单与报价价差 {data.stats['价差']} 行</div>
-   <small>已排除取消和赠品。下方只展示本地订单快照，按双单号、货号与规格关联。</small></div>}
+   <small>已排除取消和赠品。下方只展示系统内订单快照，按双单号、货号与规格关联。</small></div>}
   <form className="row sc-search" onSubmit={e=>{e.preventDefault();if(leave()){reset();query(term.trim());skip(0)}}}>
    <input type="search" aria-label="查找商品或订单" placeholder={product?'品名、货号、品牌或条码':'订单号、网店单号、商品或品牌'} value={term} onChange={e=>input(e.target.value)} maxLength={80}/>
    {!product&&<label className="sc-brand-filter">品牌 <select aria-label="品牌筛选" value={brand} onChange={e=>{if(leave()){reset();changeBrand(e.target.value);skip(0)}}}>
@@ -223,7 +223,7 @@ export default function SalesCatalog({initialQuery="",initialLine="",page,sessio
       {focus.sheet&&<div><dt>报价单号</dt><dd>{focus.sheet}</dd></div>}</dl>
      </section></>}
     <div className="row sc-detail-links"><Button onClick={()=>openDesk('sales-desk',{order:focus,initial:'sale'})}>查看销售单</Button>
-    {!product&&admin&&session.localContext==='acceptance'&&hasModule(session,'finance')&&session.desk_access?.includes('/api/sales-desk')&&
+    {!product&&admin&&(session.full_suite||session.localContext==='acceptance')&&hasModule(session,'finance')&&session.desk_access?.includes('/api/sales-desk')&&
       <Button kind="link" onClick={()=>{if(leave())openDesk('sales-desk',{order:focus,initial:'price'})}}>查采购凭据</Button>}
     {canArchive&&<Button onClick={()=>go({page:'archive',initial:{order:focus.order_no}})}>关联资料</Button>}</div>
     {writable&&<section className={product?'':'sc-detail-notes'}><label>{product?'个人产品备注':'校对意见'}<textarea rows={product?4:3} maxLength={180} value={value} onChange={e=>change(e.target.value)} placeholder={product?'记录常用名称、包装或销售注意事项':'记录差异原因或需要财务复查的事项'}/></label>

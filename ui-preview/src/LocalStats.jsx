@@ -78,7 +78,7 @@ function Dates({query,set,label="下单日期"}){
 }
 function Loading({req}){
  return req.error?<p role="alert" className="ls-empty">{req.error} <Button onClick={req.retry}>重试</Button></p>:
-  <p role="status" className="ls-empty">正在汇总本机快照…</p>
+  <p role="status" className="ls-empty">正在汇总系统快照…</p>
 }
 function CashSalesReference({session,go,coverage}){
  const req=useRead('/api/trade/orders?source=jackyun&view=evidence&group=status&scope=all',
@@ -112,7 +112,7 @@ function Cash({feature,session,openFeature,go}){
  const rows=list.filter(r=>!kind||kind===r.label)
  const sum=k=>rows.reduce((x,r)=>x+r[k],0)
  const reported=spend.filter(r=>r.spend!=null), totalSpend=reported.reduce((sum,r)=>sum+r.spend,0)
- const cashUnverified=req.data?.ledger?(kind?'当前凭证类别无已登记流水':'当前期间无已登记流水'):'本机资金账本未连接'
+ const cashUnverified=req.data?.ledger?(kind?'当前凭证类别无已登记流水':'当前期间无已登记流水'):'系统资金账本未连接'
  const groups=new Map()
  for(const r of rows){
   const k=r.day
@@ -156,13 +156,13 @@ function Cash({feature,session,openFeature,go}){
    {rows.length>0&&<><h3>已登记收付流水</h3>
     <Metrics items={[['已登记流入',money(sum('income'))],['已登记流出',money(sum('expense'))],
      ['净流入',money(sum('income')-sum('expense'))],['凭证笔数',number(sum('count'))]]}/>
-    <p className="ls-note">按本机已登记收付款日汇总，排除预收抵扣和分账依据。未接银行余额，销售额、开票额和草稿不计入现金。</p>
+    <p className="ls-note">按系统已登记收付款日汇总，排除预收抵扣和分账依据。未接银行余额，销售额、开票额和草稿不计入现金。</p>
    <Chart title="每日收付规模 · 流入加流出" rows={[...groups.values()].reverse()} metric="total" render={money}
     onPick={r=>set({from:r.day,to:r.day})}/>
    <Grid key={JSON.stringify([dates,kind])} headers={headers} rows={rows.map(r=>[r.day,r.label,r.count,money(r.income),money(r.expense),money(r.income-r.expense)])}
    /></>}
    <details className="ls-cash-sources"><summary>应收与财务来源</summary>
-    <div className="between"><h3>本地应收池 · 不代表吉客云全量</h3><Button kind="link" onClick={()=>go({desk:'collection-desk',initial:'unpaid'})}>查看未回款</Button></div>
+    <div className="between"><h3>系统内应收池 · 不代表吉客云全量</h3><Button kind="link" onClick={()=>go({desk:'collection-desk',initial:'unpaid'})}>查看未回款</Button></div>
     {balance.data?<Grid headers={['来源','未结笔数','待核笔数','待收','逾期']} rows={(balance.data.groups||[]).map(g=>[g.origin,g.open,g.pending,money(g.balance),money(g.late_amount)])} empty="暂无已确认应收。"/>:<Loading req={balance}/>}
     <div className="between"><h3>吉客云财务资料 · 原始范围</h3><Button kind="link" onClick={()=>openFeature('订单对账')}>订单对账</Button></div>
     <Grid headers={['类别','覆盖范围','记录数','来源状态']} rows={Object.entries(sources).map(([key,label])=>{
@@ -195,7 +195,7 @@ function salesCoverage(data){
  const c=data.coverage_window
  if(!c)return null
  const range=c.source_start+' 至 '+c.source_end
- if(c.state==='outside')return {label:'超出当前快照范围',note:'本机订单快照范围为 '+range+'。所选日期尚无可核实数据，不是销售为零。',absent:true}
+ if(c.state==='outside')return {label:'超出当前快照范围',note:'系统订单快照范围为 '+range+'。所选日期尚无可核实数据，不是销售为零。',absent:true}
  if(c.state==='uncollected')return data.total?.lines?{label:'所选日期还未完成采集',note:'活跃订单源尚未采集，以下仅显示已取得的归档记录。'}:{label:'所选日期尚未采集',note:'已采 '+number(c.days)+' / '+number(c.expected)+' 天。历史补采前不能判断销售是否为零。',absent:true}
  if(c.state==='partial')return {label:'所选日期仅部分采集',note:'已采 '+number(c.days)+' / '+number(c.expected)+' 天。以下金额仅统计已取得的记录，未采日期不按零。'}
  if(c.state==='covered'&&!c.archive)return {label:'所选日期已采，历史归档待核',note:'已采 '+number(c.days)+' / '+number(c.expected)+' 天。归档未核实，无明细仍不能判为零。'}
@@ -291,7 +291,7 @@ function Sales({feature,go}){
   if(preset[value]){group(preset[value][0]);select(preset[value][1]);goal('')}
  }
  async function commit(items){
-  try{await book.save(items);tell('已保存至本机账套');return true}
+  try{await book.save(items);tell('已保存至当前账套');return true}
   catch(error){tell(error.message||'保存失败，请刷新后重试。');return false}
  }
  async function store(){
@@ -362,7 +362,7 @@ function Sales({feature,go}){
    <div className="ls-saved">
    {saved.map(t=><span key={t.name}><Button kind="link" onClick={()=>pick(t)}>{t.name}</Button>
     <button type="button" disabled={pending} aria-label={'删除 '+t.name} onClick={()=>commit(saved.filter(x=>x!==t))}>×</button></span>)}
-   <small role="status">{book.error?'本机模板读取失败，请刷新后重试。':book.loading?'正在读取…':note||'筛选条件和显示设置保存在本机账套。'}</small></div>
+   <small role="status">{book.error?'系统模板读取失败，请刷新后重试。':book.loading?'正在读取…':note||'筛选条件和显示设置保存在当前账套。'}</small></div>
   </section>}
   {attributing&&ownerReceipt&&<p role="status">{ownerReceipt}</p>}
   {!data?<Loading req={req}/>:attributing?<Attribution data={data} query={query} {...{go}} onOwnerSaved={message=>{setOwnerReceipt(message);req.retry()}} useRecent={(from,to)=>{const next={...query,from,to};set(next);apply(next)}}/>:<>

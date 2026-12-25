@@ -1,3 +1,4 @@
+import full_runtime
 """Read-only, order-level logistics projection for the isolated loopback workspace."""
 from contextlib import contextmanager
 from datetime import date, timedelta
@@ -23,7 +24,7 @@ _active = None
 def _identity(path):
     target = Path(path).absolute()
     known = os.getenv('ERP_JKY_ORDERS_FILE')
-    if os.getenv('ERP_LOCAL_CONTEXT') != 'acceptance' or (known and target != Path(known).absolute()):
+    if not full_runtime.available() or (known and target != Path(known).absolute()):
         raise PermissionError('只限本地验收账套')
     return _private_file(target)
 

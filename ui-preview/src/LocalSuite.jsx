@@ -13,7 +13,7 @@ export function SuitePicker({initial,close,go,hidden,save,recent,modules}){
  const visible=publishedFeatures.filter(f=>(area==='all'||f.section===area)&&(edit||!hidden.includes(f.id))&&featureKeywords(f).toLowerCase().includes(q))
  function jump(id){close();go(moduleRoute(id))}
  const adjust=(ids,off)=>save(off?[...new Set([...hidden,...ids])]:hidden.filter(id=>!ids.includes(id)))
- return <Drawer title={edit?'管理模块':labels[area]} subtitle={edit?'按账号保存在本机账套，停用后保留数据。':undefined} className="hx-picker" onClose={close}
+ return <Drawer title={edit?'管理模块':labels[area]} subtitle={edit?'按账号保存在当前账套，停用后保留数据。':undefined} className="hx-picker" onClose={close}
   footer={<><span className="sub">{modules?.error?'设置读取失败，请刷新':modules?.loading?'加载设置中…':modules?.saving?'正在保存…':(publishedFeatures.filter(f=>!hidden.includes(f.id)).length)+' / '+publishedFeatures.length+' 已启用'}</span>
    {edit&&<Button disabled={pending} kind="link" onClick={()=>save([])}>全部启用</Button>}
    <Button disabled={pending} kind={edit?'primary':'soft'} onClick={()=>toggle(!edit)}>{edit?<><IconListCheck size={16}/>完成</>:<><IconAdjustmentsHorizontal size={16}/>管理模块</>}</Button></>}>

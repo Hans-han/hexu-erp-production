@@ -38,7 +38,7 @@ window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()})
 async function checkSession(){
   try{
     const s=await api('/api/session')
-    if(!allowed(s)||s.agent_pilot!==identity.agent_pilot||s.unified_admin!==identity.unified_admin||JSON.stringify(s.modules)!==JSON.stringify(identity.modules)||s.username!==identity.username||s.role!==identity.role||s.can_read_products!==identity.can_read_products||s.can_write_products!==identity.can_write_products||s.can_refresh_stock!==identity.can_refresh_stock||s.can_plan_stock!==identity.can_plan_stock||s.can_edit_groups!==identity.can_edit_groups||s.agent_feed!==identity.agent_feed||s.can_manage_contracts!==identity.can_manage_contracts||JSON.stringify(s.desk_access)!==JSON.stringify(identity.desk_access)||JSON.stringify(s.desk_writes)!==JSON.stringify(identity.desk_writes)||s.csrf!==identity.csrf)return expire()
+    if(!allowed(s)||s.full_suite!==identity.full_suite||s.agent_pilot!==identity.agent_pilot||s.unified_admin!==identity.unified_admin||JSON.stringify(s.modules)!==JSON.stringify(identity.modules)||s.username!==identity.username||s.role!==identity.role||s.can_read_products!==identity.can_read_products||s.can_write_products!==identity.can_write_products||s.can_refresh_stock!==identity.can_refresh_stock||s.can_plan_stock!==identity.can_plan_stock||s.can_edit_groups!==identity.can_edit_groups||s.agent_feed!==identity.agent_feed||s.can_manage_contracts!==identity.can_manage_contracts||JSON.stringify(s.desk_access)!==JSON.stringify(identity.desk_access)||JSON.stringify(s.desk_writes)!==JSON.stringify(identity.desk_writes)||s.csrf!==identity.csrf)return expire()
     if(ended)return false
     syncWorkspace?.(s)
     checked=Date.now()
@@ -67,7 +67,7 @@ async function start(){
     if(!allowed(s))return expire()
     const {username,role,today,can_read_products,can_write_products,can_refresh_stock,can_plan_stock,can_edit_groups,agent_feed,can_manage_contracts}=s
     bindSession(s.csrf)
-    identity={agent_pilot:s.agent_pilot,modules:s.modules,unified_admin:s.unified_admin,username,role,today,can_read_products,can_write_products,can_refresh_stock,can_plan_stock,can_edit_groups,agent_feed,can_manage_contracts,desk_access:s.desk_access,desk_writes:s.desk_writes,csrf:s.csrf}
+    identity={full_suite:s.full_suite,agent_pilot:s.agent_pilot,modules:s.modules,unified_admin:s.unified_admin,username,role,today,can_read_products,can_write_products,can_refresh_stock,can_plan_stock,can_edit_groups,agent_feed,can_manage_contracts,desk_access:s.desk_access,desk_writes:s.desk_writes,csrf:s.csrf}
     if(s.agent_pilot){
       document.title='禾序 ERP · Agent 只读试点'
       const close=async()=>{try{await post('/api/logout',{})}finally{location.assign('/')}}
@@ -94,9 +94,10 @@ async function start(){
       session.preferenceScope=s.preference_scope
       session.syncNotices=s.sync_notices
       session.trialSheets=s.trial_sheets
-      session.localContext=s.local_context||(['127.0.0.1','localhost'].includes(location.hostname)?'local':'')
+      session.localContext=session.full_suite?'':s.local_context||(['127.0.0.1','localhost'].includes(location.hostname)?'local':'')
       session.orderCalendar=s.order_calendar===true
       session.localArchive=location.hostname==='127.0.0.1'?s.local_archive:null
+      if(session.full_suite)document.title='禾序 ERP · 业务工作台'
       if(session.localContext==='acceptance')document.title='禾序 ERP · 本地验收'
       session.ledgerName=({acceptance:'本地验收',sample:'演练账套',reports:'本地报表',local:'本地账套'})[session.localContext]||'正式账套'
       let workspace=workspaceSession(session)

@@ -119,7 +119,7 @@ export default function SalesClients({page,initial,session,go,back,openDesk,prod
  const c=list.find(x=>x.id===choice)||(choice==='*'?null:page==='my_quotes'?list.find(x=>x.products.some(p=>p.offer))||list[0]:list[0])
  return <Drawer title={names[page]} subtitle={'本人负责 · 吉客云订单快照 '+data.observed.slice(0,16).replace('T',' ')} onClose={back}>
   <div className="sc-space">
-   {data.period&&<details className="sc-period"><summary>吉客云 API · 已采 {data.period.days} / {data.period.expected} 天 · 连续记录 {data.period.since} 至 {data.period.end}{page==='my_quotes'&&!data.period.quotes?' · 报价使用本地快照，发送前请核对':''}</summary>
+   {data.period&&<details className="sc-period"><summary>吉客云 API · 已采 {data.period.days} / {data.period.expected} 天 · 连续记录 {data.period.since} 至 {data.period.end}{page==='my_quotes'&&!data.period.quotes?' · 报价使用系统内快照，发送前请核对':''}</summary>
     <small>目标 {data.period.start} 至 {data.period.end}。{!data.period.archive&&'归档覆盖待核。'}复购仅统计连续区间内发货在途和已完成的非赠品。{data.period.quotes?'报价更新于 '+data.period.quotes:'报价来自上次吉客云导出，未实时核验。'}</small></details>}
    <div className="between"><select aria-label="客户及渠道" value={c?.id||'*'} onChange={e=>{choose(memory.rebuyClient=e.target.value);memory.rebuyMax=20}}>
     {page==='repurchase'&&<option value="*">全部客户</option>}

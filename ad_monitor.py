@@ -3,6 +3,7 @@
 All input dates are Beijing dates. Balances represent a single account only.
 The reporting tables are observations, not ledger entries or wallet allocations.
 """
+import full_runtime
 from access import can_finance
 import json
 import os
@@ -603,10 +604,10 @@ def handle(db, who, method, data):
     if method == 'GET' and not data.keys() - {'day','kind'}:
         kind = data.get('kind', 'monitor')
         if kind in ('day', 'week_current') and not (
-            os.getenv('ERP_LOCAL_CONTEXT') == 'acceptance' and who['role'] == 'admin'
+            full_runtime.available() and who['role'] == 'admin'
             and not dict(who).get('ad_scoped') and _full_local_admin(db, who)
         ):
-            raise PermissionError('该报表仅用于本机验收管理员')
+            raise PermissionError('该报表仅对管理员开放')
         return _report(db, who, kind, data.get('day', _now().date().isoformat()))
     if method == 'POST':
         agency, dates = _load(who)

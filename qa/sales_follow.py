@@ -1,3 +1,4 @@
+import full_runtime
 """Personal follow-ups for the local acceptance ledger. Never dispatch notifications."""
 from contextlib import closing
 from datetime import date
@@ -24,10 +25,10 @@ def handle(db, who, method, data):
     from qa import sales_clients, sales_exceptions
     view=data.get('view') if method=='GET' else 'sales_follow'
     modules = staff_modules.selection(db,who) or []
-    if (os.getenv('ERP_LOCAL_CONTEXT') != 'acceptance' or who['role'] != 'sales'
+    if (not full_runtime.available() or who['role'] != 'sales'
             or who.get('ad_scoped') or view not in modules):
         raise PermissionError
-    scope = sales_scope.for_user(db,who)
+    scope = sales_scope.for_user(db,who,orders=True)
     if scope is None:
         raise PermissionError
     db.execute("""CREATE TABLE IF NOT EXISTS local_sales_follow(
@@ -90,7 +91,7 @@ def handle(db, who, method, data):
             src.execute('CREATE TEMP TABLE assigned(id TEXT PRIMARY KEY)')
             import sales_adjustments
             src.executemany('INSERT OR IGNORE INTO assigned VALUES(?)', db.execute('SELECT line_id FROM ('+sales_adjustments.effective_sql()+')'))
-            cursor=src.execute('SELECT '+cols+',code,channel FROM lines JOIN crm USING(line_id) WHERE source_salesperson=? OR line_id IN (SELECT id FROM assigned) ORDER BY ordered_at DESC,line_id',(scope.owner,))
+            cursor=src.execute('SELECT '+cols+',code,channel FROM lines JOIN crm USING(line_id) WHERE ? OR source_salesperson=? OR line_id IN (SELECT id FROM assigned) ORDER BY ordered_at DESC,line_id',(scope.pooled,scope.owner))
         else:
             cursor=src.execute('SELECT '+cols+' FROM lines ORDER BY ordered_at DESC,line_id')
         while True:

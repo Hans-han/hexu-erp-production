@@ -10,6 +10,7 @@ import re
 from agent_pilot_runtime import ERP_VIEW_TOOL, ERP_VIEWS, MODEL_ID, MODEL_VERSION
 
 import server
+import full_runtime
 import staff_modules
 import sales_scope
 import unicodedata
@@ -19,6 +20,10 @@ WORDS=re.compile('订单|销售单|明细|网店|状态|待审核|审核中|审�
 CHART=re.compile(r'图表|柱状图|柱形图|折线图|分布图|趋势|画.*图')
 
 def allowed(db,user):
+    if full_runtime.enabled():
+        return bool(user and server.internal_workspace(user) and not server.ai_reader(user)
+                    and ((user['role']=='admin' and not server.reserved_staff(user['name']))
+                         or (user['role']=='sales' and {'order_assistant','sales'}<=set(staff_modules.selection(db,user) or []))))
     return bool(os.getenv('ERP_LOCAL_CONTEXT')=='acceptance' and not server.demo_mode()
                 and user and not user['ad_scoped'] and not server.ai_reader(user)
                 and ((user['name']=='localadmin' and user['role']=='admin' and staff_modules.selection(db,user) is None)
@@ -37,8 +42,8 @@ def access(env,method,expected=None):
         scope=None
         if user['role']=='sales':
             if env.get('PATH_INFO')!='/api/agent/chat':
-                raise server.ResponseError(403,'销售账号仅支持查询本人负责的订单')
-            scope=sales_scope.for_user(db,user)
+                raise server.ResponseError(403,'销售账号仅支持查询授权范围内的订单')
+            scope=sales_scope.for_user(db,user,orders=True)
             if scope is None:
                 raise server.ResponseError(403,'未配置销售范围')
         auth=(dict(user),scope)
@@ -62,7 +67,7 @@ def classify(words,proxy):
         view='summary' if flags & {'分布图','分布','汇总','统计'} and not flags & {'待审核','审核中'} else 'orders'
     else:
         view='unsupported'
-    if view not in ERP_VIEWS:
+    if full_runtime.enabled() or view not in ERP_VIEWS:
         return view
     # DSH sees a single enumerated operation and a generic receipt, never the
     # user's text, local identifiers, chart data, permissions or result rows.
@@ -81,7 +86,7 @@ def money(cents):
 
 def read(path,view,text,q,limit,*,scope):
     if scope is not None and view!='orders':
-        raise server.ResponseError(403,'销售账号仅支持查询本人负责的订单')
+        raise server.ResponseError(403,'销售账号仅支持查询授权范围内的订单')
     from qa import local_wms
     import jackyun_report,order_snapshot,source_calibration
     chart=None
@@ -108,7 +113,7 @@ def read(path,view,text,q,limit,*,scope):
         chart=dict(kind='line',label='全域消耗（元）',points=points,default=bool(CHART.search(text)))
         return dict(answer=f'截至最新日报 {latest.isoformat()} 的 14 日窗口：{total} 天有已核全域消耗。其余未核，不按零计算。广告消耗不等于付款。',
                     card=dict(kind='jky',title='千川全域日耗趋势',columns=['日报日期','全域消耗（元）','状态'],
-                              rows=rows,source='本机千川日报 · '+latest.isoformat(),chart=chart),
+                              rows=rows,source='千川日报 · '+latest.isoformat(),chart=chart),
                     runtime='harness-real',model=MODEL_ID,model_version=MODEL_VERSION)
     if view=='stock':
         target=os.getenv('ERP_JKY_INVENTORY_FILE')
@@ -175,7 +180,7 @@ def read(path,view,text,q,limit,*,scope):
         answer=('本人负责的订单中未找到匹配记录' if not total else '仅本人负责的订单 · '+answer)
     if data.get('state')=='stale':answer+=' · 快照已过期'
     card=dict(kind='jky',title=title,columns=cols,
-        source='吉客云本地快照 '+str(data['observed_at']),rows=rows if view=='summary' else rows[:limit],
+        source='吉客云订单快照 '+str(data['observed_at']),rows=rows if view=='summary' else rows[:limit],
         filter=('关键词 '+q) if q else None)
     if chart:card['chart']=chart
     return dict(answer=answer,card=card,runtime='harness-real',model=MODEL_ID,model_version=MODEL_VERSION)
@@ -201,7 +206,7 @@ def request(env,method):
         if re.search('成本|毛利|利润|底价|进货|进价|采购价|供货价|拿货价|供方价|出库价|cost|margin|profit',normalized):
             raise server.ResponseError(403,'销售账号无权查看商品成本价。可以查询本人负责的订单和销售金额。')
         if re.search('复核|核价|库存|物流|运单|汇总|统计|财务|广告|密钥|其他销售|别人的',normalized):
-            raise server.ResponseError(403,'销售账号仅支持查询本人负责的订单')
+            raise server.ResponseError(403,'销售账号仅支持查询授权范围内的订单')
     if re.search('修改|改价|删除|写入|付款|退款|开票|取消订单|sk-|密码|密钥',text):
         raise server.ResponseError(400,'仅支持只读查询，请勿输入密钥')
     if re.search(r'昨天|昨日|今天|今日|本周|上周|本月|上月|前天|\d+月|\d+天|\d{4}-\d|利润|销售额|已取消|已完成|按品牌|按客户|排序',text):
@@ -227,7 +232,7 @@ def request(env,method):
     path,proxy=env['hexu.real_agent']
     view=classify(words,proxy)
     if scope is not None and view!='orders':
-        raise server.ResponseError(403,'销售账号仅支持查询本人负责的订单')
+        raise server.ResponseError(403,'销售账号仅支持查询授权范围内的订单')
     if '成本' in terms and view!='cost' or ('库存' in terms and view!='stock') or (
             any(k in terms for k in ('物流','快递','运单','在途','发货','签收')) and view!='shipping'):
         raise server.ResponseError(400,'查询类别不明确，请单独查成本、库存或物流')
@@ -236,4 +241,8 @@ def request(env,method):
     access(env,method,auth)
     result=read(path,view,terms,q,limit,scope=scope)
     access(env,method,auth)
+    if full_runtime.enabled():
+        result.update(runtime='erp-query',model='ERP',model_version='1')
+        if scope and scope.pooled:
+            result['answer']=result['answer'].replace('本人负责的订单','共享订单池')
     return 200,server.json_bytes(result),'application/json',[('Cache-Control','private, no-store')]

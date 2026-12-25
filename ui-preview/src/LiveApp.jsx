@@ -76,7 +76,7 @@ const pages=[
 ]
 const Mark=()=> <span className="brand-mark" aria-hidden="true"><i/><i/><i/></span>
 function localReports(session){
- return session.localContext==='acceptance'&&session.role==='admin'&&!session.ad_scoped&&session.modules==null
+ return (session.full_suite||session.localContext==='acceptance')&&session.role==='admin'&&!session.ad_scoped&&session.modules==null
 }
 function AdReports(props){
  const {session,route,go,openDesk,day}=props
@@ -122,7 +122,7 @@ function Finder({go,hidden,close,last,day,pick,adAccess,stock,session}){
   const sales=!!session.desk_access?.includes('/api/sales-desk')
   const finance=sales&&canUseFinance(session)&&!restrictedPreview(session)
   if(term){
-   if(session.localContext==='acceptance'&&session.role==='admin'&&finance&&session.desk_access?.includes('/api/collection-desk'))add('功能页面',IconReceipt,'财务总览','销售金额、应收和开票进度',{page:'finance'},'打开','回款 核销 对账')
+   if((session.full_suite||session.localContext==='acceptance')&&session.role==='admin'&&finance&&session.desk_access?.includes('/api/collection-desk'))add('功能页面',IconReceipt,'财务总览','销售金额、应收和开票进度',{page:'finance'},'打开','回款 核销 对账')
    if(canVisit(session,{page:'suite'}))for(const f of publishedFeatures)if(!hidden.includes(f.id))
     add('功能页面',IconLayoutGrid,f.label,f.group,moduleRoute(f.id),'打开',featureKeywords(f))
    if(localReports(session))add('功能页面',IconChartBar,'品牌日耗','本机 Excel 原表',{page:'ads',view:'brands'},'打开','千川 广告 品牌消耗 日报 主体')
@@ -475,7 +475,7 @@ export function App({session,adsError}){
  }
  // Share one in-memory read between the dashboard and its inventory drill-down.
  // Leaving both screens releases the snapshot. No business data is persisted.
- const localHome=acceptance&&session.role==='admin'&&!custom&&canMap&&session.desk_access?.includes('/api/collection-desk')
+ const localHome=(acceptance||session.full_suite)&&session.role==='admin'&&!custom&&canMap&&session.desk_access?.includes('/api/collection-desk')
  const needsStock=tradeAccess&&((!localHome&&page==='home'&&adAccess&&!custom)||(page==='trade'&&route.view==='stock')||finder==='find')
  const stock=useRead(needsStock?'/api/trade/stock?include_jackyun=1':'',{auto:true,paused:!!finder})
  const base=session.stockThreshold
@@ -594,10 +594,10 @@ export function App({session,adsError}){
     {nearby?.name||'已选客户'}在 {day} 无对应归属。<Button kind="link" onClick={()=>go(selected)}>重新选择日期或客户</Button>
    </aside>}{page!=='names'&&adsError&&<div className="panel live-warn" role="alert">{adsError} 稍后会自动重试。</div>}{page==='names'&&canMap?
     <Names go={go} sample={session.localContext==='sample'&&session.trialSheets?.mapping} guard={mappingGuard} back={back} goOrders={()=>go(shortcuts.orders)}/>:
-    page==='suite'&&suite?modules.loading?<p role="status">正在读取本机模块设置…</p>:modules.error?<p role="alert">无法读取启用状态，请刷新后重试。</p>:<LocalSuite {...{route,go,session,hidden,back}} show={showPanel} save={saveModules}/>:
+    page==='suite'&&suite?modules.loading?<p role="status">正在读取模块设置…</p>:modules.error?<p role="alert">无法读取启用状态，请刷新后重试。</p>:<LocalSuite {...{route,go,session,hidden,back}} show={showPanel} save={saveModules}/>:
     page==='home'?(follow?<SalesFollow home key={index.current} {...{session,go,openDesk,back,canArchive}} memory={memory.current}/>:localHome?<SalesWorkbench {...business} adsDay={day} balances={balances}/>:adAccess&&!custom?<Overview balances={balances} {...props} range={range}/>:<div className="stack">
     <h1>{session.role==='sales'?'我的销售工作台':'经营工作台'}</h1><section className="panel stack"><h2>{session.role==='sales'?'订单与客户跟进':'常用业务'}</h2>
-    {custom&&<p className="sub">{session.username} · {job(session)} · {session.role==='sales'?'仅本人授权订单及应收，可查审核状态和提交开票需求':'仅显示已授权的功能'}</p>}
+    {custom&&<p className="sub">{session.username} · {job(session)} · {session.role==='sales'?'仅授权范围内的订单及应收，可查审核状态和提交开票需求':'仅显示已授权的功能'}</p>}
     <div className="row">{adAccess&&<Button kind="primary" onClick={()=>go(shortcuts.ads)}>客户与广告</Button>}
     {tradeAccess&&<Button kind="primary" onClick={()=>go(shortcuts.groups)}>查看开团排期</Button>}
     {feishu&&<Button onClick={()=>open('feishu')}>{feishuLabel}</Button>}

@@ -400,7 +400,7 @@ function SaleLines({openDesk,initial,route,pricing=false,alignment=false,day:glo
   const [priceScope,choosePriceScope]=useEntry(memory,'priceScope',null)
   const [orderScope,chooseOrderScope]=useEntry(memory,'orderScope','all')
   const [auditSelected,setAudit]=useEntry(memory,'orderAudit','all')
-  const audit=session.localContext==='acceptance'&&!alignment&&!pricing?auditSelected:''
+  const audit=(session.full_suite||session.localContext==='acceptance')&&!alignment&&!pricing?auditSelected:''
   const canReview=!alignment&&!session.demo&&!restrictedPreview(session)&&session.desk_writes?.includes('/api/sales-desk')
   const scope=!canReview?'all':pricing?(priceScope??(q||client?'all':'review')):orderScope
   const review=scope==='review'

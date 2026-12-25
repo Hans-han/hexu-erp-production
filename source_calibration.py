@@ -1,3 +1,4 @@
+import full_runtime
 """Local-only, provenance-preserving Jackyun order calibration."""
 from decimal import Decimal, ROUND_HALF_UP
 import json
@@ -16,7 +17,7 @@ EXCLUDED = {'4121','4122','5010','5020','5030'}
 
 
 def enabled():
-    return os.getenv('ERP_LOCAL_CONTEXT') == 'acceptance'
+    return full_runtime.available()
 
 
 def init(db):

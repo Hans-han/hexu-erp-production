@@ -3,7 +3,7 @@ import {api,post} from './liveApi.js'
 
 function checked(value){
  if(!Array.isArray(value?.rows)||!Number.isSafeInteger(value.version)||value.version<0)
-   throw new Error('本机账套返回的草稿格式错误，请重新打开。')
+   throw new Error('当前账套返回的草稿格式错误，请重新打开。')
  return value
 }
 

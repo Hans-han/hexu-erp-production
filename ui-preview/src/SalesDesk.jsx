@@ -656,7 +656,7 @@ function SalesWorkspace({session,order,close,initial,stage='all',onCollection,ba
  const [filters,search]=useState(batchScope||{q:'',offset:0})
  const [batchExceptions,setBatchExceptions]=useState(true)
  const [batchRows,setBatchRows]=useState([])
- const localCalibration=session.localContext==='acceptance'
+ const localCalibration=(session.full_suite||session.localContext==='acceptance')
  const batchRowIndex=batchRows.findIndex(item=>item.line_id===line?.line_id)
  const nextBatchRow=batchRowIndex>=0?batchRows[batchRowIndex+1]:null
  const [range,rangeSet]=useState({start:session.localContext==='acceptance'?'2000-01-01':session.today.slice(0,8)+'01',end:session.today,q:''})

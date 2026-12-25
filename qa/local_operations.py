@@ -109,10 +109,16 @@ def _times(root,catalog):
 def _stock(root,orders,feature,days,floor):
     out=dict(state='unconfigured',observed_at=None,summary={})
     path=root/'stock.json'
-    if not path.exists():
-        return [],out
-    doc=stock._read(path)
-    catalog=stock._stock(doc)
+    import full_runtime
+    if full_runtime.enabled() and os.getenv('ERP_JKY_INVENTORY_FILE'):
+        import jackyun_report
+        catalog=jackyun_report.load_report(os.environ['ERP_JKY_INVENTORY_FILE'])
+        if catalog.get('kind')!='inventory':return [],out
+        doc=dict(rows=catalog['rows'],end=catalog['end'])
+    else:
+        if not path.exists():return [],out
+        doc=stock._read(path)
+        catalog=stock._stock(doc)
     times=_times(root,catalog['rows']) if feature=='产品管理' else {}
     stamp=doc['end']
     out.update(state='stale' if snap._now()-snap.date_time(stamp)>timedelta(hours=4) else 'ready',observed_at=stamp)
@@ -178,7 +184,7 @@ def _stock(root,orders,feature,days,floor):
             created.add(times[key])
         available=sum(r['useQuantity'] for r in parts) if same else None
         item=dict(key=key+('/'+wh if wh else ''),sku=sku,sku_id=key,goods_name=head['goodsName'],
-            barcode=head['skuBarcode'],spec=head['skuName'] or head['displaySpec'],unit=head['unitName'],
+            barcode=head['skuBarcode'],spec=head['skuName'] or head.get('displaySpec',''),unit=head['unitName'],
             created_at=next(iter(created)) if len(created)==1 else '',warehouses=whs,available=available,
             parts=[dict(warehouse=r['warehouseName'],available=r['useQuantity']) for r in parts])
         if '补货' in feature:

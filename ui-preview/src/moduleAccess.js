@@ -18,7 +18,7 @@ export function sharedAdmin(session){
 }
 
 export function canViewLogistics(session){
-  return session?.localContext==='acceptance' && session.role==='admin' &&
+  return (session?.full_suite||session?.localContext==='acceptance') && session.role==='admin' &&
     !session.ad_scoped && !session.ai_reader && !restrictedPreview(session) &&
     session.modules==null && !!session.desk_access?.includes('/api/sales-desk')
 }
@@ -40,13 +40,13 @@ export function canVisit(session,r){
   if(r.page==='suite')return canViewLogistics(session) && !!session.agent_feed && !!session.desk_access?.includes('/api/collection-desk')
   if(r.page==='trade'&&r.view==='wms')return canViewLogistics(session)
   if(r.page==='desk')return ['sales-desk','collection-desk','ad-monitor'].includes(r.work?.name)&&!!session.desk_access?.includes('/api/'+r.work.name)
-  if(['sales_follow','my_clients','my_quotes','repurchase'].includes(r.page))return session.role==='sales'&&session.localContext==='acceptance'&&hasModule(session,r.page)&&!!session.desk_access?.includes('/api/sales-desk')
-  if(['my_products','crosscheck'].includes(r.page))return session.localContext==='acceptance'&&['admin','sales'].includes(session.role)&&hasModule(session,r.page)&&session.desk_access?.includes('/api/sales-desk')
+  if(['sales_follow','my_clients','my_quotes','repurchase'].includes(r.page))return session.role==='sales'&&(session.full_suite||session.localContext==='acceptance')&&hasModule(session,r.page)&&!!session.desk_access?.includes('/api/sales-desk')
+  if(['my_products','crosscheck'].includes(r.page))return (session.full_suite||session.localContext==='acceptance')&&['admin','sales'].includes(session.role)&&hasModule(session,r.page)&&session.desk_access?.includes('/api/sales-desk')
   if(r.page==='archive'&&session.role==='sales')return session.localContext==='acceptance'&&session.localArchive==='private'&&hasModule(session,'materials')
   if(r.page==='archive')return session.role==='admin' && !session.ad_scoped &&
     ['sample','reports','acceptance'].includes(session.localContext)&&['private','trial'].includes(session.localArchive)
   if(r.page==='staff')return session.role==='admin'
-  if(r.page==='helper'&&session.role==='sales'&&session.realAgent&&session.localContext==='acceptance')return hasModule(session,'sales')
+  if(r.page==='helper'&&session.role==='sales'&&session.realAgent&&(session.full_suite||session.localContext==='acceptance'))return hasModule(session,'sales')
   if(r.page==='helper'||r.page==='model')return hasModule(session,'assistant')
   if(r.page==='feishu')return hasModule(session,'feishu')
   // An employee opening the admin link can switch account, but cannot run setup.

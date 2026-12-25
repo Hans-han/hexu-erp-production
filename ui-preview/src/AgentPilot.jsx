@@ -82,19 +82,19 @@ export default function AgentPilot({session,real=false,scoped=false,role,live=fa
  const detail='把订单 DEMO-1001 的明细列成表'
  const latest=turns.at(-1)?.result?.card
  const salesOnly=real&&role==='sales'
- const suggestions=salesOnly?['我的订单','把本人负责的订单状态做成图表','待审核订单','审核中订单']:real?['最近10行销售单明细','画订单审核状态分布图','画千川广告日耗趋势','发货在途物流','查商品库存','最新订单成本']:role==='sales'?[detail,examples[2]]:[...examples.slice(0,scoped?1:5).filter(text=>text!==examples[1]),...(!scoped?[detail]:[]),
+ const suggestions=salesOnly?['我的订单','把订单状态做成图表','待审核订单','审核中订单']:real?['最近10行销售单明细','画订单审核状态分布图','画千川广告日耗趋势','发货在途物流','查商品库存','最新订单成本']:role==='sales'?[detail,examples[2]]:[...examples.slice(0,scoped?1:5).filter(text=>text!==examples[1]),...(!scoped?[detail]:[]),
   ...(live&&role==='admin'?['用吉客云本地快照列出一笔订单','核验吉客云 CLI 连接','核验千川 MCP 连接']:[])]
  if(real&&work)return <AgentBrand session={session} text={work.text} close={()=>setWork(null)}/>
  return <section className="stack ea-conversation agent-chat" aria-label="Agent 对话试点">
   <div className="agent-top">
    <div className="between"><div className="agent-identity"><span className="agent-sparkle"><IconSparkles size={17} aria-hidden="true"/></span><strong>Agent 对话</strong> <Tag tone="blue">只读</Tag></div>
     {turns.length>0&&<Button kind="link" onClick={clear}>清空对话</Button>}</div>
-   <small>{real?'DeepSeek V4.1 Flash · 只读。仅发送受控查询类别，单号、金额和结果留在本机。':live?'真实 DeepSeek API · 测试账套。标明来源的 ERP 快照只在本机处理。':'本机 Harness · 模拟账套。'} {real?'请勿在对话中输入密钥。':'请勿输入真实业务数据或密钥。'}</small>
+   <small>{session?.full_suite?'ERP 数据查询 · 按当前账号权限读取，支持品牌筛选和核价转办。':real?'DeepSeek V4.1 Flash · 只读。仅发送受控查询类别，单号、金额和结果留在本机。':live?'真实 DeepSeek API · 测试账套。标明来源的 ERP 快照只在本机处理。':'本机 Harness · 模拟账套。'} {real?'请勿在对话中输入密钥。':'请勿输入真实业务数据或密钥。'}</small>
   </div>
   {real&&<button className="ab-entry" disabled={busy} onClick={()=>setWork({text:''})}>品牌与核价工作台 <span>看差异 · 转办 · 开票 →</span></button>}
-  {live&&role==='admin'&&<AgentKeyPanel/>}
+  {!session?.full_suite&&live&&role==='admin'&&<AgentKeyPanel/>}
   {!turns.length&&<div className="agent-start">
-   <h3>{salesOnly?'查询我负责的订单':real?'查询吉客云订单、物流和库存':'在对话里查数、看表、继续追问'}</h3>
+   <h3>{salesOnly?'查询授权范围内的订单':real?'查询吉客云订单、物流和库存':'在对话里查数、看表、继续追问'}</h3>
    <p>{salesOnly?'可按单号、网店单号或「商品名称」查明细，也可把本人订单状态画成图。只显示已授权订单。':real?'可以直接说想看什么表或什么图，例如「画订单审核状态分布图」。订单明细默认显示前 10 行。':role==='sales'?'查看你负责的订单明细，再按状态筛选或按数量排序。':'可查订单、广告日耗与已授权数据。金额和合计由 ERP 计算。'}</p>
    <div className="row ea-examples">{suggestions.map(text=><Button key={text} kind="soft" disabled={busy} onClick={()=>ask(text)}>{text}</Button>)}</div>
   </div>}
@@ -114,13 +114,13 @@ export default function AgentPilot({session,real=false,scoped=false,role,live=fa
    <div className={'agent-compose-glow'+(busy?' is-busy':'')}>
     <form className="ea-entry" onSubmit={e=>{e.preventDefault();file?upload(file):ask(question)}}>
      <input ref={fileInput} type="file" hidden accept=".xlsx,.png,.jpg,.jpeg" aria-label="选择附件文件" onChange={pickFile}/>
-     {!salesOnly&&<Button kind="soft" className="agent-attach" aria-label="添加附件" title="添加 Excel 或图片" disabled={busy} onClick={()=>fileInput.current?.click()}><IconPaperclip size={18} aria-hidden="true"/></Button>}
+     {!session?.full_suite&&!salesOnly&&<Button kind="soft" className="agent-attach" aria-label="添加附件" title="添加 Excel 或图片" disabled={busy} onClick={()=>fileInput.current?.click()}><IconPaperclip size={18} aria-hidden="true"/></Button>}
      <input autoComplete="off" aria-label="Agent 问题" value={question} maxLength={160} onChange={e=>setQuestion(e.target.value)} disabled={!!file} placeholder={file?'附件处理完成后可继续查数':salesOnly?'查本人订单，或让助手画状态图':real?'例如：画千川广告日耗趋势':'输入查询，或接着追问'}/>
      <Button kind="primary" type="submit" disabled={busy||(!file&&!question.trim())}>{busy?'查询中…':file?'处理附件':'查询'}</Button>
     </form>
     {file&&<div className="agent-file-chip"><span>{file.name}</span><Button kind="link" aria-label="移除附件" disabled={busy} onClick={removeFile}><IconX size={15} aria-hidden="true"/></Button></div>}
    </div>
-   {!salesOnly&&<small className="agent-file-note">Excel（.xlsx）、PNG、JPEG · 每次 1 个，最大 2 MiB · 本机预览与汇总，不发给模型。图片可预览，若本机识别可用则补充文字。</small>}
+   {!session?.full_suite&&!salesOnly&&<small className="agent-file-note">Excel（.xlsx）、PNG、JPEG · 每次 1 个，最大 2 MiB · 本机预览与汇总，不发给模型。图片可预览，若本机识别可用则补充文字。</small>}
   </div>
  </section>
 }

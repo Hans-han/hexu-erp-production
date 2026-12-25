@@ -261,7 +261,7 @@ export function Ads({openDesk,session,route,day,setDay,go,directory,update,rates
    </section></section>
  if(!c)return <>
   {session.localContext==='acceptance'&&<p className="sub">千川账户快照：{FIRST_DAY} 至 {LAST_DAY}。已接入全域消耗；竞价、赠款、实时余额需有独立凭证，不按 0 显示。</p>}
-  <AdDirectory canCompare={canCompare} localEvidence={session.localContext==='acceptance'} today={session?.today} {...{monitor,route,day,setDay,go,directory,update,adPriority,setAdPriority,directoryTabsInHeader}}/>
+  <AdDirectory canCompare={canCompare} localEvidence={(session.full_suite||session.localContext==='acceptance')} today={session?.today} {...{monitor,route,day,setDay,go,directory,update,adPriority,setAdPriority,directoryTabsInHeader}}/>
  </>
  const {account='',view='daily'}=route
  const ids=account?[account]:idsOf(c)
