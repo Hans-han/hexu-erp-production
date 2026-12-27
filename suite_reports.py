@@ -50,8 +50,13 @@ def _revision(source, key):
         paths = [source.with_name(n) for n in ('daily.json','ads.json','qc-daily-mapping.json','brand-spend.xlsx')]
     elif key != 'wms':
         paths.extend(source.with_name(name) for name in (HISTORY, LINKS, SETTLEMENTS, 'erp-observation.json'))
-    marks = [1, key, source.name, fin._now().date().isoformat()]
+    marks = [2, key, source.name, fin._now().date().isoformat()]
+    if key in ('match','receiving'):
+        marks.append(runtime.revision((HISTORY, LINKS, SETTLEMENTS)))
     if key == 'brands':
+        if not runtime.readable('ads.json'):
+            raise ValueError('广告来源未启用')
+        marks.append(runtime.revision(('ads.json',)))
         external = os.environ.get('ERP_QC_DAILY_MAPPING','').strip()
         marks.extend([os.getenv('ERP_REBATE_AGENT_ID'), external])
         if external:
@@ -142,18 +147,21 @@ def run():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return dict(state='busy')
-        os.environ.setdefault('ERP_SUITE_SOURCE', os.environ['ERP_JKY_ORDERS_FILE'])
+        os.environ.setdefault('ERP_SUITE_SOURCE', os.getenv('ERP_JKY_ORDERS_FILE',''))
         failed = runtime.refresh(scheduled=True)
         current = root/'orders.sqlite3'
         rows = {}
-        old = os.environ['ERP_JKY_ORDERS_FILE']
+        old = os.getenv('ERP_JKY_ORDERS_FILE')
         os.environ['ERP_JKY_ORDERS_FILE'] = str(current)
         try:
             for source in (current, root/'orders-partial.sqlite3'):
                 if source != current and not source.exists():
                     continue
                 for key in DEFAULTS:
-                    if key == 'brands' and (source != current or not os.getenv('ERP_AGENT_FILE') or 'ads.json' in failed):
+                    if key == 'brands':
+                        if source != current or not runtime.readable('ads.json'):
+                            continue
+                    elif source == current and 'orders.sqlite3' in failed:
                         continue
                     name = source.stem+'-'+key
                     try:
@@ -162,7 +170,10 @@ def run():
                         logging.warning('Report %s skipped (%s)', name, type(exc).__name__)
                         failed.append(name)
         finally:
-            os.environ['ERP_JKY_ORDERS_FILE'] = old
+            if old is None:
+                os.environ.pop('ERP_JKY_ORDERS_FILE',None)
+            else:
+                os.environ['ERP_JKY_ORDERS_FILE'] = old
         return dict(state='partial' if failed else 'ready', rows=rows, failed=failed)
 
 

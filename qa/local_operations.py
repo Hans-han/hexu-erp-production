@@ -182,7 +182,9 @@ def _stock(root,orders,feature,days,floor,platform=''):
     out=dict(state='unconfigured',observed_at=None,summary={})
     path=root/'stock.json'
     import full_runtime
-    if full_runtime.enabled() and os.getenv('ERP_JKY_INVENTORY_FILE'):
+    if full_runtime.enabled():
+        if not full_runtime.readable('stock.json'):
+            return [],out
         import jackyun_report
         catalog=jackyun_report.load_report(os.environ['ERP_JKY_INVENTORY_FILE'])
         if catalog.get('kind')!='inventory':return [],out

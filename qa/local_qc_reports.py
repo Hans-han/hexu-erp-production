@@ -122,6 +122,8 @@ def _brand_account_report(folder, start, end):
     from qa import fangzhou_days
     if folder != PRIVATE and not fangzhou_days.local(folder) and not (full_runtime.enabled() and folder==full_runtime.folder()):
         return {},dict(state='not_imported')
+    if not full_runtime.readable('ads.json'):
+        return {},dict(state='not_imported')
     candidates = [folder/name for name in ('daily.json','ads.json')
                   if (folder/name).exists() or (folder/name).is_symlink()]
     mapping = (folder if full_runtime.enabled() else ROOT/'data')/'qc-daily-mapping.json'
@@ -301,6 +303,9 @@ def proxy_feed(private_dir=PRIVATE, start=START, end=None, *, strict=True):
     from ads import today
     end = end or today().isoformat()
     folder = Path(private_dir)
+    if not full_runtime.readable('ads.json'):
+        yield False
+        return
     paths = [folder/name for name in ('daily.json','ads.json')
              if (folder/name).exists() or (folder/name).is_symlink()]
     if not paths:

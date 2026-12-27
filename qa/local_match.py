@@ -8,6 +8,7 @@ from threading import Lock
 from copy import deepcopy
 import sqlite3
 
+import full_runtime
 import jky_financial as fin
 import jky_settlement as settlement
 import order_snapshot as snap
@@ -67,7 +68,7 @@ def _state(stamp):
 
 def _settlements(folder):
     target = folder / local.SETTLEMENTS
-    if not target.exists():
+    if not full_runtime.readable(local.SETTLEMENTS) or not target.exists():
         return None
     data = fin._read_json(_file(target))
     fin._require(type(data) is dict and set(data) == {'company', 'start', 'end', 'rows'})
@@ -107,6 +108,10 @@ def read_settlement(path, query):
 
 def _evidence(folder):
     sources = _observations(folder)
+    if not full_runtime.readable(local.HISTORY):
+        return {k:_meta() for k in KINDS}, {}, {}
+    if not full_runtime.readable(local.SETTLEMENTS):
+        sources['settlement'] = _meta()
     by_order, by_settlement = defaultdict(list), defaultdict(list)
     archives = doc = None
     try:
@@ -139,7 +144,7 @@ def _evidence(folder):
                 rows = doc['sources']['sales']['rows']
                 sales = {r['bill_no']: r for r in rows}
                 fin._require(len(rows) == len(sales))
-                links = local.load_links(folder)
+                links = local.load_links(folder) if full_runtime.readable(local.LINKS) else []
                 if links:
                     # Avoid pairing links from a concurrent replacement snapshot.
                     fin._require(local._sales_key(fin._load(target)) == local._sales_key(doc))

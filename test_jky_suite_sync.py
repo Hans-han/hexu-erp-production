@@ -281,12 +281,56 @@ class FinanceLinks(unittest.TestCase):
         self.assertEqual(self.update()['sales'],'validation')
         self.assertEqual(self.load_mirror(),[])
 
-    def test_checkpointed_sales_cannot_publish_tail_only_links(self):
+    def test_checkpointed_sales_replace_old_links_only_after_full_batch(self):
+        self.update()
+        previous=self.links.read_bytes()
+        self.rows=[self.bill(i,'JY-'+str(i)) for i in range(1,1252)]
+        self.requests=0
+        self.assertEqual(self.update()['sales'],'pending')
+        self.assertLessEqual(self.requests,20)
+        self.assertEqual(self.links.read_bytes(),previous)
+        self.assertNotIn('JY-',(self.root/'.finance.json.pending').read_text())
+        stage=self.root/'.finance.json.pending.links'
+        self.assertEqual(stage.stat().st_mode & 0o777,0o600)
+        self.assertNotIn('omitted',stage.read_text())
+        self.requests=0
+        self.assertEqual(self.update()['sales'],1251)
+        self.assertLessEqual(self.requests,20)
+        self.assertFalse(stage.exists())
+        self.assertEqual(self.load_mirror(),[dict(bill_no='XS'+str(i),source_bill_no='JY-'+str(i))
+                                             for i in range(1,1252)])
+
+    def test_reference_drift_on_resume_rejects_entire_projection(self):
         self.rows=[self.bill(i,'JY-'+str(i)) for i in range(1,1052)]
         self.assertEqual(self.update()['sales'],'pending')
+        self.rows[0]['sourceBillNum']='CHANGED'
+        self.assertEqual(self.update()['sales'],'validation')
         self.assertFalse(self.links.exists())
-        self.assertNotIn('JY-',(self.root/'.finance.json.pending').read_text())
+
+    def test_mask_survives_multiple_checkpoints(self):
+        self.rows=[self.bill(i,'JY-'+str(i)) for i in range(1,2252)]
+        self.rows[200]['desensitizationItem']=['sourceBillNum']
+        self.assertEqual(self.update()['sales'],'pending')
+        self.assertNotIn('JY-',(self.root/'.finance.json.pending.links').read_text())
+        self.assertEqual(self.update()['sales'],'pending')
+        self.assertEqual(self.update()['sales'],2251)
+        self.assertFalse(self.links.exists())
+
+    def test_missing_stage_restarts_without_partial_links(self):
+        self.rows=[self.bill(i,'JY-'+str(i)) for i in range(1,1052)]
+        self.assertEqual(self.update()['sales'],'pending')
+        (self.root/'.finance.json.pending.links').unlink()
+        self.assertEqual(self.update()['sales'],'pending')
+        self.assertFalse(self.links.exists())
         self.assertEqual(self.update()['sales'],1051)
+        self.assertEqual(len(self.load_mirror()),1051)
+
+    def test_changed_stage_cannot_supply_evidence(self):
+        self.rows=[self.bill(i,'JY-'+str(i)) for i in range(1,1052)]
+        self.assertEqual(self.update()['sales'],'pending')
+        stage=self.root/'.finance.json.pending.links'
+        stage.write_text(stage.read_text().replace('JY-200','OTHER'))
+        self.assertEqual(self.update()['sales'],'validation')
         self.assertFalse(self.links.exists())
 
     def test_unsafe_path_is_rejected_before_collecting(self):

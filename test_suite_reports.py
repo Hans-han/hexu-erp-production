@@ -27,6 +27,7 @@ class SuiteReports(unittest.TestCase):
                     patch.object(jobs.fin, '_now', return_value=self.now),
                     patch.object(jobs.snap, '_now', return_value=self.now),
                     patch.object(runtime, '_versions', {}), patch.object(runtime, '_checked', 0),
+                    patch.object(runtime, '_last_config', None), patch.object(runtime, '_last_failed', ()),
                     patch('socket.socket.connect', side_effect=AssertionError('no external calls'))):
             ctx.start()
             self.addCleanup(ctx.stop)
@@ -123,3 +124,76 @@ class SuiteReports(unittest.TestCase):
         self.assertFalse(jobs._valid(dict(rows=[],total=0,sources=dict(sales=src)),'match'))
         self.assertEqual(json.loads(jobs._target(self.source,'match').read_text())['report']['total'],2)
 
+
+    def test_cold_start_outage_and_recovery_keep_ad_reads_isolated(self):
+        import secrets
+        import server
+        from qa.p0_wsgi import TestClient
+        day = jobs.local_qc_reports.datetime.now(jobs.local_qc_reports.timezone(timedelta(hours=8))).date().isoformat()
+        feed = self.root/'daily.json'
+        feed.write_text(json.dumps(dict(source='qianchuan_agent', days={day:[['12','测试账户','34','回款方',1200,False]]})))
+        feed.chmod(0o600)
+        pwd = secrets.token_urlsafe(24)
+        os.environ.update(ERP_ADMIN_USER='adminqa', ERP_ADMIN_PASSWORD=pwd, ERP_AGENT_FILE=str(feed),
+                          ERP_AGENT_READER='adqa', ERP_DEMO='0')
+        offline = self.root/'offline'
+        self.raw.rename(offline)
+        server.initialize()
+        with patch.object(server,'application',runtime.install(server.application)):
+            result = jobs.run()
+            self.assertEqual(result['failed'], ['orders.sqlite3'])
+            self.assertEqual(result['rows'], {'orders-brands':1})
+            c = TestClient()
+            c.call(jobs.BRANDS,expected=403)
+            c.call('/api/login',dict(username='adminqa',password=pwd))
+            self.assertEqual(c.call(jobs.BRANDS)['days'], [day])
+            c.call(jobs.WMS,expected=503)
+            c.call('/api/sales-desk',{},expected=503)
+            offline.rename(self.raw)
+            runtime._checked=0
+            self.assertEqual(c.call(jobs.WMS)['total'],2)
+            self.raw.rename(offline)
+            runtime._checked=0
+            self.assertEqual(c.call(jobs.BRANDS)['days'], [day])
+            c.call(jobs.WMS,expected=503)
+            c.call('/api/sales-desk',{},expected=503)
+            with self.assertRaises(ValueError):
+                runtime.refresh()
+
+    def test_disabled_feeds_invalidate_caches_and_live_readers(self):
+        from qa import local_stats,local_operations
+        import test_local_match
+        fx = test_local_match.OrderMatchTest()
+        fx.setUp()
+        self.addCleanup(fx.doCleanups)
+        fx.publish()
+        day = jobs.local_qc_reports.datetime.now(jobs.local_qc_reports.timezone(timedelta(hours=8))).date().isoformat()
+        ad = self.root/'daily.json'
+        ad.write_text(json.dumps(dict(source='qianchuan_agent', days={day:[['12','测试账户','34','回款方',1200,False]]})))
+        ad.chmod(0o600)
+        os.environ.update(ERP_AGENT_FILE=str(ad),ERP_JKY_FINANCE_FILE=str(fx.root/jobs.HISTORY),
+                          ERP_JKY_FINANCE_LINKS_FILE=str(fx.root/jobs.LINKS))
+        jobs.run()
+        root = runtime.folder()
+        self.assertEqual(jobs.cached(self.source,jobs.MATCH,{})['sources']['sales']['total'],1)
+        self.assertEqual(jobs.cached(self.source,jobs.BRANDS,{})['days'],[day])
+        self.assertTrue(jobs.local_match._evidence(root)[2])
+        self.assertEqual(len(local_stats._cash(root,None,'','')['spend']),1)
+        os.environ.pop('ERP_JKY_FINANCE_LINKS_FILE')
+        self.assertFalse(jobs.local_match._evidence(root)[2])
+        self.assertIsNone(jobs.cached(self.source,jobs.MATCH,{}))
+        runtime.mirror(fx.root/jobs.SETTLEMENTS,root/jobs.SETTLEMENTS)
+        self.assertIsNone(jobs.local_match._settlements(root))
+        runtime.mirror(ad,root/'stock.json')
+        self.assertEqual(local_operations._stock(root,self.source,'产品管理',7,0)[1]['state'],'unconfigured')
+        os.environ.pop('ERP_AGENT_FILE')
+        os.environ['ERP_JKY_FINANCE_FILE']='  '
+        self.assertIsNone(jobs.cached(self.source,jobs.BRANDS,{}))
+        self.assertNotIn('orders-brands',jobs.run()['rows'])
+        self.assertEqual(jobs.local_qc_reports.brand_spend(root)['state'],'missing')
+        self.assertFalse(local_stats._cash(root,None,'','')['spend'])
+        for args in ({'keyword':'X'}, {'scope':'receiving'}, {}):
+            doc = jobs.cached(self.source,jobs.MATCH,args) or jobs.local_match.read(self.source,args)
+            self.assertTrue(all(v['state']=='unconfigured' for v in doc['sources'].values()))
+        self.assertTrue((root/jobs.HISTORY).is_file())
+        self.assertTrue((root/'ads.json').is_file())
