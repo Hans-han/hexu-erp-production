@@ -36,6 +36,7 @@ export function workspaceSession(session){
 }
 
 export function canVisit(session,r){
+  if(r.page==='structure')return session.username==='localadmin'&&session.localContext==='acceptance'&&!session.full_suite&&canVisit(session,{page:'suite'})
   if(session.role==='sales'&&r.page==='trade'&&r.view==='performance'&&!hasModule(session,'performance'))return false
   if(r.page==='suite')return canViewLogistics(session) && !!session.agent_feed && !!session.desk_access?.includes('/api/collection-desk')
   if(r.page==='trade'&&r.view==='wms')return canViewLogistics(session)

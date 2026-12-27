@@ -1,5 +1,19 @@
 @import "./brand.css";
 :root{
+ /* 禾序品牌色：常规操作和图表共用，预警色单独用于状态。 */
+ --erp-green-ink:#18332b;
+ --erp-green-text:#284940;
+ --erp-green-muted:#4e665e;
+ --erp-green-action:#126454;
+ --erp-green-strong:#0d5043;
+ --erp-green-chart:#287d66;
+ --erp-green-mid:#658b7d;
+ --erp-green-soft-mid:#8dc0ad;
+ --erp-green-mint:#b9dccd;
+ --erp-green-border:#d8e7df;
+ --erp-green-wash:#e4f2eb;
+ --erp-green-soft:#edf6f1;
+ --erp-green-surface:#f5faf7;
  --paper:#f4f7f6;--surface:#fff;--ink:#192f2b;--text:#213832;--muted:#627570;--faint:#778882;--line:#dfe7e3;
  --forest:#125d50;--pine:#126454;--accent:#116955;--soft:#eaf4ef;--amber:#8a520c;--radius:12px;--shadow:0 2px 4px rgb(23 58 49 / 2%);
  --nav:211px;--pad:clamp(22px,2.5vw,42px);font:14px/1.55 -apple-system,BlinkMacSystemFont,'Inter','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif;
@@ -40,7 +54,7 @@ tr:last-child td{border-bottom:0}tbody tr:hover td{background-color:#f8fbf9}.num
 .tabs>button{position:relative;font-size:14px;font-weight:500;padding:6px 1px 12px;white-space:nowrap;color:#51655f;border-bottom:2px solid transparent}
 .tabs>button:hover,.tabs>button.active{color:var(--pine)}.tabs>button.active{font-weight:640;border-color:var(--pine)}
 .tag{display:inline-flex;align-items:center;white-space:nowrap;border-radius:5px;line-height:20px;padding:1px 7px;font-size:12px;font-weight:520;gap:5px}
-.tag-gray{background:#f0f3f2;color:#596b65}.tag-green{background:#e5f5ed;color:#12724f}.tag-amber{background:#fff2de;color:#965509}.tag-red{background:#fff0ed;color:#b24028}.tag-blue{background:#edf3ff;color:#3e60a4}
+.tag-gray{background:#f0f3f2;color:#596b65}.tag-green{background:#e5f5ed;color:#12724f}.tag-amber{background:#fff2de;color:#965509}.tag-red{background:#fff0ed;color:#b24028}.tag-info{background:var(--erp-green-wash);color:var(--erp-green-action)}
 dialog{border:0;padding:0;color:var(--ink);outline:0;box-shadow:0 15px 70px #002e2428}
 dialog::backdrop{background:#102f2a45;backdrop-filter:blur(2px)}
 dialog.modal{position:fixed;top:12vh;margin:0 auto;width:min(610px,94vw);max-height:79dvh;max-width:100%;border-radius:15px}

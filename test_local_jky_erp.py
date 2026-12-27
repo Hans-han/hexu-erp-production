@@ -102,7 +102,7 @@ class LocalOrders(unittest.TestCase):
     def test_brand_batch_to_invoice_request(self):
         now=order_snapshot._now()
         rows=[dict(self.row,source_brand='验收品牌',line_id='JKY-'+str(i)*64, order_no='TEST-'+str(i),
-                   web_order_no='WEB-'+str(i)) for i in (1,2)]
+                   web_order_no='WEB-'+str(i),source_shop_key='JKY-'+'a'*64,web_sub_order_no=str(i)) for i in (1,2)]
         order_snapshot.publish(self.file,dict(start=str(now-dt.timedelta(hours=1)),end=str(now),observed_at=str(now),rows=rows))
         with local.workspace(full=True,keep=True) as pwd, patch.object(server,'application',local.local_app(10180,full=True)), patch.dict(os.environ,ERP_LOCAL_DEEPSEEK='1'):
             c=FixtureClient()
@@ -125,10 +125,18 @@ class LocalOrders(unittest.TestCase):
             for line in result['lines']:
                 item=line['item']
                 self.assertEqual(item['invoice_need'],'normal')
-                self.assertFalse(item['hold'] or item['need_lock'])
+                self.assertIn('平台售后未同步',item['hold'])
+                self.assertFalse(item['need_lock'])
                 self.assertEqual(item['titles'],[{'has_tax':True}])
             entries=[dict(line_id=r['source']['line_id'],title_id=1,kind='普票',note='') for r in result['lines']]
             req=dict(action='invoice_request',version=result['version'],entries=entries)
+            self.assertIn('平台售后未同步',c.call(local.SALES,req,400)['error'])
+            from qa import local_platform_after as after
+            evidence=self.folder/after.FILE
+            evidence.write_text(json.dumps(dict(format=after.FORMAT,method=after.METHOD,observed_at=str(now),
+                rows=[],verified_orders=[{k:r[k] for k in after.IDENTITY[:3]} for r in rows])))
+            evidence.chmod(0o600)
+            self.assertTrue(all(not r['item']['hold'] for r in batch()['lines']))
             self.assertEqual(c.call(local.SALES,req)['count'],2)
             c.call(local.SALES,req,409)
             self.assertEqual([r['item']['status'] for r in batch()['lines']],['pending','pending'])
@@ -288,6 +296,9 @@ class LocalOrders(unittest.TestCase):
             report=ad.call('/api/my-ads?day='+day)
             self.assertEqual(report['report_state'],'reported')
             self.assertEqual([(r['account_id'],r['daily_cents']) for r in report['rows']],[('101',12300)])
+            with patch('qa.local_scoped_ads._source',return_value=({'101':('变更后客户',day)},{day:{'101':('变更后客户',900)}})):
+                changed=ad.call('/api/my-ads?day='+day)
+                self.assertEqual((changed['report_state'],changed['rows']),('scope_changed',[]))
             current=ad.call('/api/my-ads?day=2026-12-24')
             self.assertEqual((current['report_state'],current['rows']),('open_day',[]))
             with patch('ads.today',return_value=dt.date(2026,12,25)):

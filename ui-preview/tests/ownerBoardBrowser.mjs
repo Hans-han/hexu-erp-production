@@ -20,6 +20,7 @@ const requests={
    '2026-12-24':[['11','户一','101','客户',400,false]],
    '2026-12-25':[['11','户一','101','客户',0,false],['12','户二','101','客户',null,false]]}},
  '/api/collection-desk':{groups:[{origin:'ERP',received:100,balance:null,late_amount:null,count:3,known:1,pending:2}],source:{state:'unconfigured'},today},
+ '/api/local-stats':{total:{lines:3,profit_lines:0,profit_cents:null}},
  '/api/sales-desk':{rows:[],observed:'2026-12-25T12:00:00',snapshot:{state:'ready',rows:[],total:0}},
 }
 test('admin home shows source-linked charts and incomplete amounts, not visible to Sales',async()=>{
@@ -47,6 +48,16 @@ test('admin home shows source-linked charts and incomplete amounts, not visible 
    await page.goto(entry)
    if(role==='admin'){
     await page.getByRole('heading',{name:'经营总盘',exact:true}).waitFor()
+    const kpis=page.locator('.ob-kpis')
+    await kpis.getByRole('button',{name:'可计算毛利',exact:true}).getByText('缺可比出库成本 · 3 行待核',{exact:true}).waitFor()
+    assert.deepEqual(await kpis.locator('.ob-kpi-label').allTextContents(),['已完成销售','可计算毛利','已登记净回款','已确认逾期应收'])
+    await kpis.getByRole('button',{name:'已确认逾期应收',exact:true}).getByText('2 笔待确认或复核',{exact:true}).waitFor()
+    assert.equal(await page.locator('.ob-ad-area .ob-ad-summary').count(),1)
+    for(const width of [1280,760,390]){
+     await page.setViewportSize({width,height:900})
+     assert.ok(await kpis.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
+    }
+    await page.setViewportSize({width:1280,height:900})
     const table=page.getByRole('table',{name:'销售、资金与广告来源及覆盖'})
     await table.getByRole('row',{name:/已完成销售金额.*¥3\.14/}).waitFor()
     await table.getByRole('row',{name:/可催未收.*待核实.*已确认本金 1 \/ 3 笔.*待确认／复核 2 笔/}).waitFor()

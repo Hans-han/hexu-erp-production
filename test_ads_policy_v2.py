@@ -83,6 +83,14 @@ class AdTermsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.post("/confirmations", policy_id="PLATFORM", date="2026-04-01", amount=1)
 
+    def test_shortened_policy_competes_on_effective_period(self):
+        rival=dict(combination='highest',component='专项')
+        self.policy('A1',**rival)
+        self.policy('A2',start_date='2026-04-01',previous_id='A1',**rival)
+        self.policy('B1',end_date='2026-03-31',**rival)
+        self.spend('2026-03-30',5000,4000)
+        self.assertEqual(self.get('/rebates','2026-03-30')['totals'][0]['estimated'],400)
+
     def test_components_stack_but_rivals_take_highest_capped_amount(self):
         self.spend("2026-03-30", 5000, 4000)
         self.policy("BASE", combination="stack", component="基础")

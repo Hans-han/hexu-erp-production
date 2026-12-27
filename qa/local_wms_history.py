@@ -8,18 +8,29 @@ from qa import jky_month as month
 
 HISTORY_FILE='orders-export.sqlite3'
 
-def _headers(db,schema):
+def _headers(db,schema,orders=None):
     # Compare source business lines, not the differently generated technical
     # line IDs or a tracking number (which can appear on several orders).
     rows=defaultdict(lambda:(set(),set(),Counter(),set(),set()))
+    where=''
+    if orders is not None and any(
+            not idx['partial'] and idx['name']=='by_number' for idx in db.execute('PRAGMA main.index_list(lines)')):
+        # Read just the order numbers for which the archive has evidence.
+        # The membership guard below still requires exact string equality.
+        db.execute('CREATE TEMP TABLE archive_numbers(number TEXT PRIMARY KEY) WITHOUT ROWID')
+        db.executemany('INSERT INTO archive_numbers VALUES(?)',((n,) for n in orders if n is not None))
+        where=' WHERE order_no IN (SELECT number FROM temp.archive_numbers)'
     for order,when,status,web,sku,spec,qty,gift,client,warehouse in db.execute(f"""
             SELECT order_no,ordered_at,status,web_order_no,sku,spec,qty,gift,source_client,warehouse_code
-            FROM {schema}.lines"""):
+            FROM {schema}.lines{where}"""):
+        if orders is not None and order not in orders:
+            continue
         days,states,goods,clients,warehouses=rows[order]
         days.add(when);states.add(status)
         goods[web,sku,spec,qty,gift]+=1
         if client:clients.add(client)
         if warehouse:warehouses.add(warehouse)
+    if where:db.execute("DROP TABLE temp.archive_numbers")
     return rows
 
 def _matches(new,old):
@@ -70,7 +81,7 @@ def restore(db,legacy,primary,columns):
         if not archive.execute("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='delivery'").fetchone():
             return False
         old=_headers(archive,'main')
-        new=_headers(db,'main')
+        new=_headers(db,'main',{r[0] for r in archive.execute('SELECT order_no FROM main.delivery')})
         safe=('order_no',)+tuple(k for k in columns if k in {
             row['name'] for row in archive.execute('PRAGMA main.table_info(delivery)')})
         rows=[]

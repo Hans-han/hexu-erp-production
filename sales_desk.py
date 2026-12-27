@@ -44,6 +44,10 @@ REPORT_MAX = 20000
 
 
 def init(db):
+    import full_runtime
+    if full_runtime.available():
+        from qa import sales_catalog
+        sales_catalog.init(db)
     sales_workspace.init(db)
     source_calibration.init(db)
     sales_scope.init(db)
@@ -151,11 +155,12 @@ def _sources(ids, *, window=None, orders=()):
             meta, = src.execute('SELECT * FROM snapshot LIMIT 2').fetchall()
             if not meta or not 0 <= meta['size'] <= snapshot.MAX_LINES or not 0 <= meta['excluded'] <= snapshot.MAX_ORDERS:
                 raise ValueError
-            _, end = snapshot._window(meta['start'], meta['end'], meta['observed_at'])
+            snapshot._window(meta['start'], meta['end'], meta['observed_at'])
             if src.execute('SELECT COUNT(*) FROM lines').fetchone()[0] != meta['size']:
                 raise ValueError
             columns = snapshot.line_columns(meta['format'])
-            stale = snapshot._now() - end > snapshot.STALE_AFTER
+            freshness = snapshot.coverage_info(src, meta)
+            stale = snapshot.is_stale(freshness)
             matches = {}
             for offset in range(0, len(ids), 500):
                 batch = ids[offset:offset+500]
@@ -164,7 +169,7 @@ def _sources(ids, *, window=None, orders=()):
                     row = snapshot._checked_row(dict(result))
                     if row['line_id'] in matches:
                         raise ValueError
-                    matches[row['line_id']] = dict(row=row, observed_at=meta['observed_at'], stale=stale,
+                    matches[row['line_id']] = dict(freshness, row=row, observed_at=meta['observed_at'], stale=stale,
                         signature=snapshot.source_signature(row))
             if window is not None:
                 # A changed order can lose its original SKU/line ID. Do not label it archived.
@@ -174,7 +179,7 @@ def _sources(ids, *, window=None, orders=()):
                     marks = ','.join('?' for _ in batch)
                     visible.update(r[0] for r in src.execute(
                         f'SELECT DISTINCT order_no FROM lines WHERE order_no IN ({marks})', batch))
-                window.update(start=meta['start'], end=meta['end'], observed_at=meta['observed_at'],
+                window.update(freshness, start=meta['start'], end=meta['end'], observed_at=meta['observed_at'],
                               stale=stale, visible=visible)
             return matches
     except (OSError, sqlite3.Error, TypeError, ValueError, OverflowError, IndexError):
@@ -186,6 +191,11 @@ def _source(line_id):
     return _sources([line_id]).get(line_id)
 
 
+def _stale_reason(source, action='需重新同步'):
+    reason = {'missing_tail': '销售快照截止日尚未采集', 'invalid': '销售快照采集范围无效'}
+    return reason.get(source.get('coverage_state'), '销售快照已超过 24 小时') + '，' + action
+
+
 def _hold(line, current):
     if line['source']['status'] == '4121' or (current and current['row']['status'] == '4121'):
         return '销售原单取消中，请等待吉客云确认'
@@ -195,7 +205,7 @@ def _hold(line, current):
         return ('销售原单有变，现已取消' if current['row']['status'] in VOID else
                 '销售原单有变，请核对最新明细')
     if current['stale']:
-        return '销售快照已超过 24 小时，需重新同步'
+        return _stale_reason(current)
     return ''
 
 
@@ -228,7 +238,7 @@ def _statuses(db, lines, rights):
         archived = approved = False
         if window and not live:
             if window['stale']:
-                reason = '销售快照已超过 24 小时，需重新同步'
+                reason = _stale_reason(window)
             elif row['status'] in VOID or row['status'] == '4121' or row['order_no'] in window['visible']:
                 reason = '发现取消或同单商品行变化，请先核对原单'
             elif (row['ordered_at'] >= window['start'] or line['observed_at'] >= window['observed_at']
@@ -383,7 +393,7 @@ def _save_line(db, data, current, rights, *, actor, batch_source=None):
             if not hint or data['prefill_signature'] != hint['signature']:
                 raise ValueError('吉客云预填资料已变化，请刷新后重新核实')
         if latest['stale'] and data.get('stale_ok') is not True:
-            raise ValueError('销售快照已超过 24 小时，请先确认原单')
+            raise ValueError(_stale_reason(latest, '请先确认原单'))
         row = latest['row']
         current = dict(source=row, observed_at=latest['observed_at'], tickets=[], invoice=None)
     if row['status'] == '4121':
@@ -656,6 +666,8 @@ def _invoice(db, action, data, line, actor, today, *, face=None, live=None, inve
     totals = _totals(line)
     if action == 'invoice_issued' and (not inv or _invoice_flags(line, totals)):
         raise ValueError('请先完成并复核有效的开票申请')
+    if action == 'invoice_issued' and not inv.get('handoff'):
+        raise ValueError('请先登记财务交接，再回录下游实票')
     if action == 'invoice' and inv and not _invoice_flags(line, totals):
         raise ValueError('本行已有开票申请，避免重复申报')
     title = db.execute('SELECT * FROM sd_titles WHERE client=? AND id=?',
@@ -1163,7 +1175,16 @@ def _handle(db,who,method,data,rights,scope):
         return sales_workspace.write(db,who,data)
     if not isinstance(action, str) or action not in _ALLOWED:
         raise ValueError('不支持的操作')
-    if data.keys() - {'action', 'version', '_actor'} - _ALLOWED[action]:
+    from_book = action == 'line' and 'price_book_revision' in data
+    if from_book:
+        if (os.getenv('ERP_LOCAL_CONTEXT')!='acceptance' or who['role']!='admin'
+                or limited or not rights['finance'] or who.get('ad_scoped')):
+            _denied()
+        import staff_modules
+        if staff_modules.selection(db,who) is not None:
+            _denied()
+    extra = {'price_book_revision'} if from_book else set()
+    if data.keys() - {'action', 'version', '_actor'} - _ALLOWED[action] - extra:
         raise ValueError('表单含额外字段，请刷新后重试')
     today = trade.today().isoformat()
     finance_control.ensure_open_day(db, today)
@@ -1223,7 +1244,13 @@ def _handle(db,who,method,data,rights,scope):
         line = _load(db, key)
         adjustment = None
         if action == 'line':
+            if from_book and line:
+                raise ValueError('只有新核价明细能引用客户价格档案')
             line = _save_line(db, data, line, rights, actor=who['name'])
+            if from_book:
+                # Same transaction as the line write. A revoked preview cannot be reused.
+                from qa import customer_price_book
+                customer_price_book.verify_sale(db,line,data)
         elif not line:
             raise ValueError('请先核价并保存订单行')
         elif action == 'title':
@@ -1274,7 +1301,8 @@ def _handle(db,who,method,data,rights,scope):
             else:
                 # A second application can change a previously checked incoming
                 # invoice after handoff, including on a different order or month.
-                if action == 'invoice_issued' and not adjustment and (line.get('invoice') or {}).get('handoff'):
+                if not adjustment and ((action == 'invoice_handoff' and line.get('invoice')) or
+                                       (action == 'invoice_issued' and (line.get('invoice') or {}).get('handoff'))):
                     import invoice_export
                     titles = {row['id']: dict(row) for row in db.execute(
                         'SELECT * FROM sd_titles WHERE client=?', (line['client'],))}
@@ -1282,7 +1310,7 @@ def _handle(db,who,method,data,rights,scope):
                     # after-sales feed cannot prevent recording that actual document.
                     # All face, source, amount and posted-refund checks still apply.
                     issues, _ = invoice_export.review_candidates(db, [line], rights, states, titles,
-                                                                 check_platform=False)
+                                                                 check_platform=action == 'invoice_handoff')
                     if key in issues:
                         raise ValueError(issues[key] + '，请先复核')
                 _invoice(db, action, data, line, who['name'], today, live=verified_sources.get(key))

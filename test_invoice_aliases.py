@@ -40,6 +40,7 @@ class FourNames(unittest.TestCase):
         self.catalog.clear()
         self.assertEqual(self.export()['count'],1)
         actual=dict(title_id=1,kind='专票',out_no='OUT-1',qty=3,amount=7800,confirmed=True)
+        self.f.sale('invoice_handoff',reference='TEST-H-X',confirmed=True,evidence='交接凭据')
         self.f.sale('invoice_issued',name='商品1',expected=400,**actual)
         self.f.sale('invoice_issued',name='保湿精华液',**actual)
         self.review(expected=400)

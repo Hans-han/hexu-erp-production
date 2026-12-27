@@ -153,11 +153,19 @@ def workflow(call, today):
     require(covered['platform_after']['state']=='checked' and not covered['platform_invoice_hold'],
             'simulated complete platform coverage was not recognized')
     print('PASS 平台售后未核实拦截申请，独立模拟完整范围后解除')
-    write('invoice_request',batch=True,entries=request)
-    require(call(SALES + '?view=invoice_summary')['counts']['pending']['count'] == 1,
+    sent=write('invoice_request',batch=True,entries=request)
+    inbox=call(SALES + '?view=invoice_summary')
+    require(inbox['counts']['pending']['count']==inbox['awaiting_receipt']==1,
             'workbench missing invoice pending review')
     require(pool('pending') == 1, 'missing pending invoice')
-    write('invoice_batch', batch=True, entries=[dict(line_id=key, title_id=title_id, **receipt)])
+    write('invoice_ack',batch=True,entries=[dict(line_id=key)])
+    meta=call(SALES+'?'+urlencode(dict(view='invoice_meta',ids=json.dumps([key]))))['items'][0]
+    require(meta['invoice_request']['batch']==sent['batch'] and meta['status']=='pending'
+            and meta['timeline'][-1]['label']=='财务签收'
+            and call(SALES+'?view=invoice_summary')['awaiting_receipt']==0, 'missing finance receipt')
+    write('invoice_ack',batch=True,entries=[dict(line_id=key)],expected=400)
+    write('invoice_batch',batch=True,entries=[dict(line_id=key,reuse_incoming=True,review_confirmed=True)])
+    print('PASS 财务收到申请、签收回执、阻止重复签收、沿用已登记进项审核')
     require(pool('ready') == 1, 'missing approved invoice')
     ready = call(SALES + '?view=invoice_preflight' + period)
     require((ready['count'], ready['total_cents'], ready['unchecked']) == (1, sale, 0), 'invoice preflight')

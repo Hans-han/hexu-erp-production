@@ -21,13 +21,26 @@ function roundFraction(numerator, denominator) {
 function awards(total, prior, days, priorDays) {
   const t = BigInt(total), p = BigInt(prior), d = BigInt(days), pd = BigInt(priorDays)
   const diff = t * pd - p * d
-  if (diff <= 0n) return { growthBonus: 0, incrementBonus: 0 }
-  // Use the exact daily-average ratio, with 1% at 15% growth.
-  const growthBonus = diff * 20n >= 3n * p * d
-    ? roundFraction(t, 100n)
-    : roundFraction(t * diff, 15n * p * d)
-  const incrementBonus = roundFraction(diff * 3n, pd * 200n)
-  return { growthBonus, incrementBonus }
+  const met=p>0n && diff*20n>=3n*p*d
+  const incrementBonus=diff>=0n?roundFraction(diff*3n,pd*200n):null
+  const growthBonus=met?roundFraction(t,100n):null
+  return {growthBonus,incrementBonus,met,policyPending:!met||incrementBonus==null}
+}
+
+function percentage(text) {
+  if(text==null || String(text).trim()==='')return null
+  const raw=String(text).trim()
+  if(!/^(?:\d{1,3}(?:\.\d{0,2})?|\.\d{1,2})$/.test(raw))return null
+  const [whole,frac='']=raw.split('.')
+  const bps=Number(whole)*100+Number(frac.padEnd(2,'0'))
+  return bps<=10000?bps:null
+}
+
+// Only the caller's explicitly supplied percentages for this same spend scope.
+export function materialAward(total, qualityPct, firstPct) {
+  const q=percentage(qualityPct), f=percentage(firstPct)
+  if(total==null||!Number.isSafeInteger(total)||total<0||q==null||f==null)return null
+  return roundFraction(BigInt(total)*BigInt(q+f),400000n)
 }
 
 function fee(total, input) {
@@ -69,23 +82,10 @@ export function calculatePeriods(total,refTotal,days,refDays,deductionPct) {
     growth: null, growthBonus: null, incrementBonus: null, bonus: null, profit: null}
   if (missing) return common
 
-  function result(growthBonus, incrementBonus) {
-    const bonus = growthBonus + incrementBonus
-    return {...common, growthBonus, incrementBonus, bonus, profit: deduction == null ? null : bonus - deduction}
-  }
-
-  if (zeroBase) {
-    // Match ad_profit: round each award to fen, then discount their sum.
-    // Display the extra discounted amount in the full-growth scenario so the
-    // two components always add up to the displayed platform total.
-    const grossIncrement = roundFraction(BigInt(total) * 15n, 1000n)
-    const grossGrowth = roundFraction(BigInt(total), 100n)
-    const discount = amount => roundFraction(BigInt(amount) * 7n, 10n)
-    const increment = discount(grossIncrement)
-    const maximum = discount(grossIncrement + grossGrowth) - increment
-    return {...common, incrementBonus: increment, scenarios: [result(0, increment), result(maximum, increment)]}
-  }
-  const {growthBonus, incrementBonus} = awards(total, refTotal, days, refDays)
-  const growth = 100 * (total * refDays - refTotal * days) / (refTotal * days)
-  return {...result(growthBonus, incrementBonus), growth}
+  const {growthBonus,incrementBonus,met,policyPending}=awards(total,refTotal,days,refDays)
+  const growth=zeroBase?null:100*(total*refDays-refTotal*days)/(refTotal*days)
+  const bonus=policyPending?null:growthBonus+incrementBonus
+  return {...common,growthBonus,incrementBonus,growth,met,policyPending,bonus,
+    // This helper only knows two components; the caller adds verified material before displaying full profit.
+    profit:bonus==null||deduction==null?null:bonus-deduction}
 }

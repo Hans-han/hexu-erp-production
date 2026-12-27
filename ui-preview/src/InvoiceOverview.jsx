@@ -7,7 +7,7 @@ import './invoiceOverview.css'
 const cards=[
  ['pending','待审核',IconClipboardCheck,'#996318','#fff4db'],
  ['ready','待开票',IconFileInvoice,'#086957','#def5ec'],
- ['handoff','待回录',IconInbox,'#315c9d','#e7f0ff'],
+ ['handoff','待回录',IconInbox,'var(--erp-green-action)','var(--erp-green-wash)'],
  ['blocked','异常申请',IconAlertTriangle,'#ae402e','#fff0ec'],
  ['month','本月已开票',IconReceipt,'#146352','#e6f5ef']
 ]

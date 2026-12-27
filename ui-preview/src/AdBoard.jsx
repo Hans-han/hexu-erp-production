@@ -148,6 +148,7 @@ function DailyBusiness({company,day,rows,metrics,groups}){
 }
 
 export default function AdBoard({rows,companies,day,setDay,watch,isToday,balances,accounts,directory,update,onAccount,canCompare,localEvidence}){
+  const [compact,setCompact]=useState(false)
   const evidenceScope=Boolean(localEvidence&&canCompare&&watch&&!accounts&&!directory.customer&&!directory.q?.trim()&&!directory.activeOnly)
   const fetched=useRead(evidenceScope?'/api/local-video-material-evidence?'+new URLSearchParams({day}):'')
   const snapshot=fetched.data
@@ -180,9 +181,11 @@ export default function AdBoard({rows,companies,day,setDay,watch,isToday,balance
     grant:'标准及全域赠款合计',paid:'标准及全域非赠款合计',
     first:'占全推广 '+ratio(metrics.split.firstBps,metrics.amount),quality:'占全推广 '+ratio(metrics.split.qualityBps,metrics.amount)}
   return <section className="ab-board" aria-label="千川投放看板">
+    <div className="hx-board-head"><h2>投放概览</h2><span>{day} · {rows.length} 个账户</span>
+     <button type="button" aria-expanded={!compact} onClick={()=>setCompact(!compact)}>{compact?'展开图表':'收起图表'}</button></div>
     {watch&&<div className="ab-metrics" style={{'--ab-count':visible.length}} role="group" aria-label={day+' 推广指标'}>
       {visible.map(key=>
-        <button key={key} type="button" aria-pressed={metric===key} onClick={()=>update({adMetric:key})}>
+        <button key={key} type="button" aria-pressed={metric===key} onClick={()=>{setCompact(false);update({adMetric:key})}}>
           <span>{labels[key]}</span><strong>{evidenceLabel(metrics,key,metrics[key])}</strong>
           {materialMetric(key)?(metrics[key]!=null?<small>{metrics.amount===0?'已核无消耗':notes[key]}</small>:
             metrics.evidence[key].known>0?<small>已核 {metrics.evidence[key].known} 户</small>:null):
@@ -201,7 +204,7 @@ export default function AdBoard({rows,companies,day,setDay,watch,isToday,balance
     {watch&&metrics.split.coverage>0&&metrics.split.coverage<rows.length&&<small className="ab-coverage" role="status">
       标准与全域两项同时可核 {metrics.split.coverage} / {rows.length} 户；部分金额仅列已核小计。
     </small>}
-    <div className="ab-body">
+    <div className="ab-body" hidden={compact}>
       {metric==='full'?<FullTrend {...{rows,day,setDay,update}} n={directory.trendDays||7}/>:
         <Composition {...{metrics,metric,day,officialMaterial}}/>}
       <Ranking {...{metric,day,groups,byAccount}} onDrill={item=>byAccount?onAccount(item):update({customer:item.id})}/>

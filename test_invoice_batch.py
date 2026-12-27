@@ -6,6 +6,73 @@ import unittest
 import invoice_batch
 import invoice_export
 import test_sales_finance as fixture
+import test_invoice_requests as requests
+
+
+class ReuseIncoming(unittest.TestCase):
+    def setUp(self):
+        api = self.api = requests.Requests()
+        self.addCleanup(api.doCleanups)
+        api.setUp()
+        self.f = api.f
+        self.refs = [dict(line_id=e['line_id'], reuse_incoming=True, review_confirmed=True)
+                     for e in api.entries]
+
+    def save(self, i=0):
+        self.f.sale('incoming_invoice', i, supplier='测试供方', in_no='00123', incoming='简写',
+                    reason='货号一致', in_qty=2, in_amount=4800, confirmed=True,
+                    receipt_qty=0, receipt_ref='RK-01', in_diff_reason='整箱分拆', in_diff_confirmed=True)
+
+    def submit(self, rows, status=200, version=None):
+        return self.api.write('invoice_batch', rows, self.f.fin, status, version=version)
+
+    def test_double_confirmation_uses_ledger_without_reallocating_receipts(self):
+        self.save()
+        self.save(1)
+        self.f.confirm(self.f.groups()['in'])
+        before = self.f.groups()['in']
+        self.api.write()
+        pending = self.api.pool(status='pending')
+        self.assertEqual(pending['total'], 2)
+        self.assertTrue(all(r['incoming_invoice']['confirmed'] for r in pending['rows']))
+        self.assertEqual(self.submit(self.refs)['count'], 2)
+        self.assertEqual(self.api.pool(status='ready')['total'], 2)
+        self.assertEqual(self.f.groups()['in'], before)
+        for i in range(2):
+            line = self.f.line(i)['line']
+            out = line['invoice']
+            self.assertEqual(out['request']['status'], 'approved')
+            self.assertEqual((out['title']['id'], out['note']), (1, '销售备注'))
+            self.assertEqual((out['incoming'], out['in_qty'], out['receipt_qty']), ('简写',2,0))
+            self.assertEqual(out['in_diff_reason'], '整箱分拆')
+            self.assertIsNone(out['issued'])
+            self.assertNotIn('handoff', out)
+        self.submit(self.refs, 409, version=pending['version'])
+        self.submit(self.refs, 400)
+
+    def test_no_unrequested_reuse_no_tamper_no_partial_commit(self):
+        self.save()
+        first, second = self.refs
+        self.f.sale('invoice_kind', kind='专票')
+        self.submit([first], 400)
+        self.api.write()
+        self.api.write('invoice_batch', [first], self.f.ops, 403)
+        manual = self.api.approvals[1]
+        before = self.api.pool()['version']
+        for patch in [dict(reuse_incoming=1), dict(review_confirmed=False), dict(review_confirmed=1),
+                      dict(in_no='00123'), dict(title_id=1), dict(note='篡改'), dict(in_amount=4800)]:
+            self.submit([manual, dict(first, **patch)], 400)
+        self.submit([first, second], 400)
+        self.assertEqual(self.api.pool()['version'], before)
+        self.assertEqual(self.api.pool(status='pending')['total'], 2)
+        self.assertEqual(self.submit([first, manual])['count'], 2)
+
+    def test_reuse_rejected_after_return(self):
+        self.save()
+        self.api.write()
+        self.api.write('invoice_return', self.api.reject, self.f.fin)
+        self.submit(self.refs[:1], 400)
+        self.assertEqual(self.api.pool(status='returned')['total'], 1)
 
 
 class InvoiceBatch(unittest.TestCase):

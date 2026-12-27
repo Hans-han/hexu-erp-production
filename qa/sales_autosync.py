@@ -6,6 +6,7 @@ from qa.half_sales import daypart,window,CACHE,api,snap
 from qa.jky_catalog_read import connect
 from qa.half_quotes import update,archives,QUOTE
 from qa.sales_period import publish
+from qa import jky_budget as meter
 
 class Limit(Exception):pass
 
@@ -24,14 +25,21 @@ class Reader:
 
 def run(period):
     first,last=period
-    read=Reader(connect())
+    if not meter.budget(CACHE.parent)['history']:
+        print('已到历史采集上限，保留实时业务预算')
+        return False
+    read=Reader(connect(history=True))
     try:
         for i in range((last-first).days+1):
             day=last-dt.timedelta(days=i)
-            daypart(read,day,1)
+            if not (CACHE/(str(day)+'-web.json')).is_file():daypart(read,day,1)
+        # First close uncovered dates, then enrich Excel-only days with customer IDs.
+        for i in range((last-first).days+1):
+            day=last-dt.timedelta(days=i)
+            if (CACHE/(str(day)+'-web.json')).is_file():daypart(read,day,1)
         update(read,first,last)
         archives(read,first,last)
-    except Limit:
+    except (Limit,meter.Exhausted):
         print('已停止本轮，保留完整日',flush=True)
     finally:
         publish(True,period)

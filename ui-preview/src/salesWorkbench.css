@@ -9,7 +9,7 @@
 .wb-metric svg:last-child,.wb-links svg:last-child{margin-left:auto;color:#8ca39c}
 .wb-metric strong{font-size:clamp(21px,2.45cqw,29px);letter-spacing:-.45px;font-weight:650;line-height:1.35;overflow-wrap:anywhere}
 .wb-metric:first-child strong,.wb-amber strong{color:var(--tone)}
-.wb-blue{--tone:#3b68a0}.wb-amber{--tone:#9b5a0d}
+.wb-jade{--tone:var(--erp-green-action)}.wb-amber{--tone:#9b5a0d}
 .wb-links{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
 .wb-links button{background:#fff;min-height:45px;padding:9px var(--wb-pad);border:1px solid var(--line);border-radius:9px;font-weight:550}
 .wb-grid{display:grid;gap:16px;align-items:start;grid-template-columns:minmax(0,1fr) minmax(230px,25%)}
@@ -33,7 +33,7 @@
 .wb-line{padding:15px var(--wb-pad);width:100%;text-align:left}
 .wb-line b{margin-left:auto}.wb-line svg{color:#80958f}
 .wb-line i{width:7px;height:7px;border-radius:50%;background:#c58c31}
-.wb-ready i{background:#318c78}.wb-handoff i{background:#648bba}.wb-blocked i{background:#c96b59}
+.wb-ready i{background:#318c78}.wb-handoff i{background:var(--erp-green-mid)}.wb-blocked i{background:#c96b59}
 .wb-invoice footer{margin:8px var(--wb-pad) 0;border-top:1px solid var(--line);padding-block:16px}
 .wb-invoice footer button{width:100%;justify-content:center}
 .wb-tip{margin-block:-6px}

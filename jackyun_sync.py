@@ -51,8 +51,10 @@ def field(obj, path, optional=False):
 
 def date_time(value):
     try:
-        date = dt.datetime.strptime(value, TIME_FORMAT)
-        if date.strftime(TIME_FORMAT) == value:
+        # fromisoformat parses in C. Keep the exact timezone-free wire format.
+        date = dt.datetime.fromisoformat(value)
+        if date.tzinfo is None and (date.isoformat(sep=' ', timespec='seconds')
+                                    if date.year >= 1000 else date.strftime(TIME_FORMAT)) == value:
             return date
     except (TypeError, ValueError):
         pass

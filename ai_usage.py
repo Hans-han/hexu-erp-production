@@ -1,5 +1,8 @@
 """Employee model usage, independent of the result of the enclosing business operation."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from decimal import Decimal
+import json
+import re
 from datetime import datetime, timezone, timedelta
 import time
 
@@ -16,6 +19,13 @@ def init(db):
       CREATE TABLE IF NOT EXISTS employee_ai_budgets(
         user_id INTEGER PRIMARY KEY REFERENCES erp_users(id) ON DELETE CASCADE,
         budget INTEGER, revision INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS agent_prices(
+        model TEXT NOT NULL, revision INTEGER NOT NULL, editor INTEGER NOT NULL,
+        created INTEGER NOT NULL, uncached TEXT, cached TEXT, output TEXT,
+        PRIMARY KEY(model,revision));
+      CREATE TABLE IF NOT EXISTS agent_usage_price(
+        entry INTEGER PRIMARY KEY REFERENCES employee_ai_usage(id) ON DELETE CASCADE,
+        model TEXT NOT NULL, revision INTEGER NOT NULL);
     """)
 
 
@@ -29,7 +39,7 @@ def _limits(db, uid):
     return tuple(row) if row else (None,0)
 
 
-def _start(db, uid, purpose, provider):
+def _start(db, uid, purpose, provider, model=None):
     import llm_provider
     if db.in_transaction:
         raise llm_provider.ProviderError('请完成当前操作再发起云端请求')
@@ -46,8 +56,13 @@ def _start(db, uid, purpose, provider):
                 raise llm_provider.ProviderError('本周 AI 额度已用完，仍可使用本地功能')
             if pending:
                 raise llm_provider.ProviderError('该账号有正在处理的模型请求，请稍后再试')
-        return db.execute("""INSERT INTO employee_ai_usage(user_id,week,started,purpose,provider,state)
+        entry=db.execute("""INSERT INTO employee_ai_usage(user_id,week,started,purpose,provider,state)
             VALUES(?,?,?,?,?,'pending')""",(uid,week,now,purpose,provider)).lastrowid
+        if model:
+            db.execute("""INSERT INTO agent_usage_price
+                         SELECT ?,?,coalesce(max(revision),0) FROM agent_prices WHERE model=?""",
+                       (entry,model,model))
+        return entry
 
 
 @contextmanager
@@ -137,3 +152,123 @@ def set_budget(db, who, data):
     db.execute("""INSERT INTO employee_ai_budgets VALUES(?,?,1) ON CONFLICT(user_id)
         DO UPDATE SET budget=excluded.budget,revision=revision+1""",(uid,limit))
     return dict(ok=True,revision=rev+1)
+
+
+def stream_usage(raw):
+    """Extract only numeric counters. Streaming output counts are cumulative."""
+    usage={}
+    for line in raw.splitlines():
+        if not line.startswith(b'data:'):
+            continue
+        if line[5:].strip()==b'[DONE]':
+            return usage
+        try:
+            data=json.loads(line[5:])
+        except ValueError:
+            continue
+        if not isinstance(data,dict):
+            continue
+        if data.get('type')=='message_start':
+            msg=data.get('message')
+            values=msg.get('usage') if isinstance(msg,dict) else None
+        elif data.get('type')=='message_delta':
+            values=data.get('usage')
+        elif data.get('type')=='message_stop':
+            return usage
+        else:
+            continue
+        if isinstance(values,dict):
+            usage.update(values)
+    return {}
+
+
+def _counts(usage):
+    def valid(n):
+        return type(n) is int and 0<=n<=10**9
+    if not isinstance(usage,dict):
+        return None
+    inp,out=usage.get('input_tokens'),usage.get('output_tokens')
+    read=usage.get('cache_read_input_tokens',0)
+    write=usage.get('cache_creation_input_tokens',0)
+    if not all(map(valid,(inp,out,read,write))):
+        return None
+    # Messages API reports uncached input separately from cache reads/writes.
+    return inp+read+write,out,read if 'cache_read_input_tokens' in usage else None
+
+
+@contextmanager
+def agent_request(uid,purpose,model):
+    """One upstream HTTP request per entry, including each Harness turn."""
+    if uid is None:  # detached synthetic harness
+        yield lambda usage:None
+        return
+    import server
+    with closing(server.connect()) as db:
+        entry=_start(db,uid,purpose,'deepseek',model)
+        counts=None
+        def accept(usage):
+            nonlocal counts
+            counts=_counts(usage)
+        try:
+            yield accept
+        finally:
+            with db:
+                db.execute("""UPDATE employee_ai_usage SET state=?,input_count=?,output_count=?,cached=?
+                              WHERE id=?""",('reported' if counts else 'unknown',
+                                             *(counts or (None,None,None)),entry))
+
+
+_RATE_KEYS=('uncached','cached','output')
+
+
+def _prices(db,model):
+    row=db.execute("""SELECT revision,uncached,cached,output FROM agent_prices
+                      WHERE model=? ORDER BY revision DESC LIMIT 1""",(model,)).fetchone()
+    return dict(zip(('revision',*_RATE_KEYS),row or (0,None,None,None)))
+
+
+def agent_report(db,who,model):
+    """Estimates apply prospectively to this model only. Never reprice old calls."""
+    result=report(db,who)
+    members={u['user_id']:u for u in result['members']}
+    sums={uid:Decimal(0) for uid in members}
+    for u in members.values():
+        u.update(priced=0,unpriced=0,deepseek_calls=0,deepseek_tokens=0)
+    rows=db.execute("""SELECT e.user_id,e.state,e.input_count,e.output_count,e.cached,
+                             p.uncached,p.cached,p.output
+                      FROM employee_ai_usage e JOIN agent_usage_price a ON e.id=a.entry
+                      LEFT JOIN agent_prices p ON p.model=a.model AND p.revision=a.revision
+                      WHERE week=? AND a.model=? AND (? OR e.user_id=?)""",
+                    (result['week'],model,int(result['admin']),who['id']))
+    for uid,state,inp,out,hit,base,cache,output in rows:
+        if uid not in members:continue
+        m=members[uid]
+        m['deepseek_calls']+=1
+        if state!='reported':continue
+        m['deepseek_tokens']+=inp+out
+        if None in (base,cache,output) or (hit is None and inp and Decimal(base)!=Decimal(cache)):
+            m['unpriced']+=1
+            continue
+        hit=hit or 0
+        sums[uid]+=((inp-hit)*Decimal(base)+hit*Decimal(cache)+out*Decimal(output))/1000000
+        m['priced']+=1
+    for uid,u in members.items():
+        u['estimate']=format(sums[uid],'f') if u['priced'] else None
+    result.update(model=model,prices=_prices(db,model))
+    return result
+
+
+def agent_prices(db,who,model,data):
+    import server
+    if who['role']!='admin':
+        raise server.ResponseError(403,'仅管理员可维护 AI 费率')
+    rates=[data.get(k) for k in _RATE_KEYS]
+    if (set(data)!={'usage','revision',*_RATE_KEYS} or type(data.get('revision')) is not int
+        or (rates!=[None]*3 and not all(isinstance(n,str) and re.fullmatch(
+            r'(?:0|[1-9][0-9]{0,5})(?:\.[0-9]{1,6})?',n) for n in rates))):
+        raise ValueError('请填写三项人民币费率，最多六位小数，或全部清空。')
+    rev=_prices(db,model)['revision']
+    if rev!=data['revision']:
+        raise server.ResponseError(409,'费率已变更，请重新打开用量面板核对。')
+    db.execute('INSERT INTO agent_prices VALUES(?,?,?,?,?,?,?)',
+               (model,rev+1,who['id'],int(time.time()),*rates))

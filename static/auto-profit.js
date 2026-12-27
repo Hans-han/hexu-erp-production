@@ -39,8 +39,8 @@ export function mountAuto(host, ui, accounts, day) {
     </details>
     <form class="ap-trial" data-rebate-options hidden>
       <label>核算口径<select name="basis">
-        <option value="growth_increment">增速 ＋ 增量</option>
-        <option value="legacy">历史三项复核（含素材）</option>
+        <option value="legacy">三项返点（含素材）</option>
+        <option value="growth_increment">仅查增速与增量小计</option>
       </select></label>
       <label data-deduction>对客扣点（%，选填）<input name="trial_pct" inputmode="decimal" maxlength="6" placeholder="如 1.5"></label>
       <button class="ap-btn" type="submit">试算</button>
@@ -64,7 +64,7 @@ export function mountAuto(host, ui, accounts, day) {
     ui.tabState.rebateBasis=basis.value;
     for(const el of options.querySelectorAll('[data-deduction],button'))el.hidden=!growthOnly();
   };
-  if(ui.tabState.rebateBasis==='legacy')basis.value='legacy';
+  if(ui.tabState.rebateBasis==='growth_increment')basis.value='growth_increment';
   syncBasis();
   const resetRate=()=>{ rate.value=''; };
   options.onsubmit=e=>{e.preventDefault();load();};
@@ -121,13 +121,13 @@ export function mountAuto(host, ui, accounts, day) {
       heroVal = !row.complete ? '消耗缺报' : '消耗有差异';
       heroSub = r.missing&&!p.missing ? '参照期缺报，仅展示有依据的激励期分项。补齐后再核算增速、增量和利润。' : !row.complete ? '请先补齐下方缺报的账户日，再计算返点。' : '请先核对消耗差异，再计算合计和利润。';
     } else if (pending) {
-      heroLabel = '参照期消耗为零';
-      heroVal = '两种口径并列试算';
-      heroSub = two?'增速与增量合计后打七折，对客返点不打折。两种结果均不入账。':'平台三项奖励合计后打七折，客户返点不打折。两种结果均不入账。';
+      heroLabel = '返点规则待确认';
+      heroVal = '暂不计算利润';
+      heroSub = (row.policy_issues||[]).join('；') || '只显示已确认分项。';
     } else if (two) {
-      heroLabel='平台返点合计';
+      heroLabel='增速与增量小计（不含素材）';
       heroVal=money(row.total);
-      heroSub='增速返点 '+money(row.growth)+' ＋ 增量返点 '+money(row.increment)+'。素材不再单独计奖。';
+      heroSub='增速返点 '+money(row.growth)+' ＋ 增量返点 '+money(row.increment)+'。此模式不含素材，不是完整利润。';
     } else if (completeProfit) {
       heroLabel = '试算利润';
       heroVal = money(row.profit);
@@ -139,22 +139,14 @@ export function mountAuto(host, ui, accounts, day) {
         (materialMissing ? '，未含素材返点' : ' ＋ 素材 '+money(row.material));
     }
     const sideInfo = two
-      ? '<div><small>扣点后试算利润</small><b>'+(completeProfit?money(row.profit):pending?'见两种口径':masked?'需核对消耗':'可填扣点')+'</b></div>'
+      ? '<div><small>扣点后试算利润</small><b>'+(completeProfit?money(row.profit):pending?'规则待确认':masked?'需核对消耗':'小计不是利润')+'</b></div>'
       : completeProfit
       ? '<div><small>平台返点合计</small><b>'+money(row.total)+'</b></div>'
-      : '<div><small>试算利润</small><b>'+(masked?'需先核对消耗':pending?'见两种口径':materialMissing&&row.customer==null?'缺素材和合同':materialMissing?'缺素材数据':'缺客户合同')+'</b></div>';
+      : '<div><small>试算利润</small><b>'+(masked?'需先核对消耗':pending?'规则待确认':materialMissing&&row.customer==null?'缺素材和合同':materialMissing?'缺素材数据':'缺客户合同')+'</b></div>';
     const sideCustomerVal = row.customer != null ? money(row.customer) : !row.complete ? '消耗缺报' : two ? '未扣减' : '需合同返点金额或比例';
-    const scenarios = row.scenarios || row.known_scenarios || [];
-    const scenHtml = pending&&!masked ? `<div class="ap-scenarios">${scenarios.map((s, idx) => `<div class="ap-scen">
-      <strong>${idx === 0 ? '口径一 · 不计增速' : '口径二 · 增速按 1%'}</strong>
-      <span>折前增速返点 ${money(s.growth)} · 折前增量返点 ${money(row.increment)}</span>
-      <span>${s.known_platform_cents != null ? '七折后小计（未含素材） '+money(s.known_platform_cents) : '七折后平台返点 '+money(s.total)}</span>
-      ${s.profit != null?'<b>试算利润 '+money(s.profit)+'</b>':''}
-    </div>`).join('')}</div>` : '';
-
-    const growthFormula = pending ? '参照期日均为零，无法计算增速。按两种口径试算。' :
-      !row.complete ? '需补齐两期消耗后计算日均增速' :
-      `激励期消耗 ${money(p.spend)} × 奖励率。日均增速 ${pct(row.growth_pct)} ÷ 15% × 1%，奖励率约 ${pct(row.growth_rate_pct)}（最低 0%，最高 1%）。`;
+    const growthFormula = !row.complete ? '需补齐两期消耗后计算日均增速' :
+      row.growth==null?'规则未确认，不估算增速返点':
+      `日均增速 ${pct(row.growth_pct)}，达到 15% 后按激励期消耗 × 1%。`;
     const materialFormula = row.material_summary
       ? `优质消耗 ${money(row.material_summary.quality_cents)} × 2.5% ＋ 首发消耗 ${money(row.material_summary.first_cents)} × 2.5%。依据已核验的素材明细。`
       : materialMissing
@@ -165,9 +157,9 @@ export function mountAuto(host, ui, accounts, day) {
       i.customer_bps!=null ? '激励期消耗 × 合同返点比例 '+bps(i.customer_bps)+(ui.agentFeed?' · '+row.customer_source:'') :
       (ui.agentFeed ? (row.customer_source || '缺少客户合同')+'。请由管理员或财务维护合同，或手动填写金额试算。' : '按激励期消耗 × 合同返点比例，或按约定固定金额返还给客户。利润中要减去这笔钱。');
     const items = [
-      ['增速返点', growthFormula, row.growth, pending?'见两种口径':'消耗缺报'],
-      [pending?'增量返点（折前）':'增量返点', `（激励期日均消耗 − 参照期日均消耗）× ${p.days} 天 × 1.5%，负增量按 0 计。`, row.increment, '消耗缺报'],
-      [pending||r.missing?'素材返点（折前）':'素材返点', materialFormula, row.material, materialMissing?'缺素材消耗':'消耗缺报'],
+      ['增速返点', growthFormula, row.growth, pending?'规则待确认':'消耗缺报'],
+      ['增量返点', `（激励期日均消耗 − 参照期日均消耗）× ${p.days} 天 × 1.5%。`, row.increment, pending?'规则待确认':'消耗缺报'],
+      ['素材返点', materialFormula, row.material, materialMissing?'缺素材消耗':'消耗缺报'],
       ['返给客户的金额', customerFormula, row.customer, !row.complete?'消耗缺报':'缺合同返点']
     ];
     if(two) items.splice(2,2);
@@ -191,9 +183,8 @@ export function mountAuto(host, ui, accounts, day) {
         </div>
       </div>
       ${row.scope_notice?'<p class="ap-notice">'+esc(row.scope_notice)+'</p>':''}
-      ${scenHtml}
       ${(masked||two&&issues.length)?'<div class="ap-notice">'+issues.map(t=>'<p>'+esc(t)+'</p>').join('')+'</div>':''}
-      ${two?'<p class="ap-notice">'+esc(row.customer!=null?row.customer_source+' · 实际采用 '+bps(i.customer_bps)+' × 激励期消耗。':'未扣减对客返点，合计为平台奖励。填入扣点后可试算利润，不修改合同。')+'</p>':''}
+      ${two?'<p class="ap-notice">'+esc(row.customer!=null?row.customer_source+' · 实际采用 '+bps(i.customer_bps)+' × 激励期消耗。':'此处仅显示两项已核小计，完整利润还需要素材返点和对客依据。')+'</p>':''}
       ${!two&&!masked&&need.length?`<div class="ap-supplement"><span>还需补充${esc(need.join('、'))}。将沿用所选账户和日期。</span><button type="button" class="ap-btn" data-fill-profit>补充资料试算</button></div>`:''}
       <div class="ap-lines">
         ${items.map(([title,formula,amount,missing]) => `<div class="ap-line">

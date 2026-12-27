@@ -1,4 +1,6 @@
-import React,{useEffect,useRef,useState} from 'react'
+import {indexReminders} from './repurchaseIndex.js'
+import SmartSelect from './SmartSelect.jsx'
+import React,{useEffect,useMemo,useRef,useState} from 'react'
 import {api,useRead} from './liveApi.js'
 import {Button,Drawer} from './ui.jsx'
 import {Edit} from './SalesFollow.jsx'
@@ -90,11 +92,14 @@ function Reminders({list,today,session,retry,go,memory}){
  const [max,more]=useState(memory.rebuyMax||20)
  const [q,search]=useState(memory.rebuyQuery||'')
  const [edit,select]=useState(null),[msg,say]=useState('')
- const items=list.flatMap(c=>c.products.map(p=>({...p,customer:c}))).sort((a,b)=>(a.due||'9999').localeCompare(b.due||'9999'))
- const phase=p=>p.task&&!p.task.done?'已安排':p.task?.done&&p.task.note?.startsWith('回访复购需求')?'已跟进':!p.due?'记录不足':p.due<=today?'待回访':'即将复购'
- const visible=items.filter(p=>(filter==='全部'||phase(p)===filter)&&[p.customer.name,p.sku,p.goods_name,p.spec].some(x=>x?.toLowerCase().includes(q.trim().toLowerCase())))
+ const groups=useMemo(()=>indexReminders(list,today),[list,today])
+ const needle=q.trim().toLowerCase()
+ const visible=useMemo(()=>{
+  const rows=groups[filter]||[]
+  return needle?rows.filter(p=>p.searchText.includes(needle)):rows
+ },[groups,filter,needle])
  return <>
-  <div className="sc-tabs">{['待回访','即将复购','已安排','已跟进','记录不足','全部'].map(k=><button key={k} aria-pressed={filter===k} onClick={()=>{apply(memory.rebuyFilter=k);more(memory.rebuyMax=20)}}>{k} <b>{k==='全部'?items.length:items.filter(p=>phase(p)===k).length}</b></button>)}</div>
+  <div className="sc-tabs">{['待回访','即将复购','已安排','已跟进','记录不足','全部'].map(k=><button key={k} aria-pressed={filter===k} onClick={()=>{apply(memory.rebuyFilter=k);more(memory.rebuyMax=20)}}>{k} <b>{groups[k]?.length||0}</b></button>)}</div>
   <input type="search" placeholder="搜索客户、商品、货号或规格" value={q} onChange={e=>{search(memory.rebuyQuery=e.target.value);more(memory.rebuyMax=20)}}/>
   <small>同一客户、渠道、商品按采购日去重，至少 3 天记录。预计日期为最近采购日加上采购间隔中位数，仅供回访参考。</small>
   {!visible.length&&<p>当前没有匹配记录，可切换到其他状态查看。</p>}
@@ -114,6 +119,10 @@ export default function SalesClients({page,initial,session,go,back,openDesk,prod
  const [choice,choose]=useState(memory.rebuyClient??initial??(page==='repurchase'?'*':''))
  const [historic,archive]=useState(!!session.historyAccess&&(memory.historic??true))
  const {data,error,stale,retry}=useRead('/api/sales-desk?view='+page+(historic?'&history=1':''),{auto:false})
+ const options=useMemo(()=>[
+  ...(page==='repurchase'?[{value:'*',label:'全部客户'}]:[]),
+  ...(data?.customers||[]).map(x=>({value:x.id,label:label(x)}))
+ ],[data,page])
  if(error||stale)return <p role="alert">客户数据暂不可用 <Button onClick={retry}>重试</Button></p>
  if(!data)return <p role="status">正在核对吉客云客户编号和订单…</p>
  const list=data.customers
@@ -123,9 +132,8 @@ export default function SalesClients({page,initial,session,go,back,openDesk,prod
    {session.historyAccess&&<Button kind="soft" onClick={()=>{archive(memory.historic=!historic);choose(page==='repurchase'?'*':'')}}>{historic?'查看近期订单':'查看历史订单'}</Button>}
    {data.period&&<details className="sc-period"><summary>吉客云 API · 已采 {data.period.days} / {data.period.expected} 天 · 连续记录 {data.period.since} 至 {data.period.end}{page==='my_quotes'&&!data.period.quotes?' · 报价使用系统内快照，发送前请核对':''}</summary>
     <small>目标 {data.period.start} 至 {data.period.end}。{!data.period.archive&&'归档覆盖待核。'}复购仅统计连续区间内发货在途和已完成的非赠品。{data.period.quotes?'报价更新于 '+data.period.quotes:'报价来自上次吉客云导出，未实时核验。'}</small></details>}
-   <div className="between"><select aria-label="客户及渠道" value={c?.id||'*'} onChange={e=>{choose(memory.rebuyClient=e.target.value);memory.rebuyMax=20}}>
-    {page==='repurchase'&&<option value="*">全部客户</option>}
-    {list.map(x=><option key={x.id} value={x.id}>{label(x)}</option>)}</select>
+   <div className="between"><SmartSelect label="客户及渠道" value={c?.id||'*'} onChange={id=>{choose(memory.rebuyClient=id);memory.rebuyMax=20}}
+    options={options}/>
     <small>已排除取消和赠品{data.missing?' · '+data.missing+' 行待确认客户':''}</small></div>
    {!list.length?<p>暂无可关联的客户订单</p>:page==='my_clients'?<Profile historic={historic} key={c.id} {...{c,session,go,openDesk}} cash={data.cash}/>:page==='my_quotes'?<Quote historic={historic} productId={initial===c.id?productId:null} key={c.id} c={c} enabled={hasModule(session,'orders_excel')}/>:<Reminders key={choice} list={c?[c]:list} {...{session,retry,go,memory}} today={data.today}/>}
   </div></Drawer>

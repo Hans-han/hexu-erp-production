@@ -1,0 +1,27 @@
+.fc.panel{display:grid;gap:12px;padding:18px 20px;margin-bottom:16px}
+.fc-links,.fc-counts{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.fc-links button,.fc-counts button,.fc-config{background:var(--soft,#f3f7f5);color:inherit;border-radius:10px;padding:9px 13px;font-size:13px;border:1px solid transparent}
+.fc-links button:hover,.fc-counts button:hover{border-color:#8cbaab}
+.fc-counts button{display:grid;text-align:left;flex:1;gap:4px;min-width:90px}
+.fc-counts strong{font-size:22px;font-variant-numeric:tabular-nums}
+.fc-counts button[aria-pressed=true]{background:#165d50;color:#fff}
+.fc-counts button[aria-pressed=true] small{color:#edf7f2}
+.fc-order,.fc-link{background:none;color:#156451;border:none;font-size:13px}
+.fc-link b{color:white;background:#b4422e;border-radius:12px;padding:2px 6px}
+.fc-order{display:flex;gap:10px;text-align:left;flex-wrap:wrap;padding:10px 2px;border-bottom:1px solid var(--line,#e5ece8)}
+.fc-order span{margin-left:auto}
+.fc-order:hover{background:#eff8f4}
+.fc-detail section{padding:16px;border:1px solid var(--line,#dae6e1);border-radius:12px}
+.fc-detail p,.fc-detail small,.fc small{font-size:12px;color:#63776f;overflow-wrap:anywhere}
+.fc-detail dl>div{display:flex;gap:15px;padding:6px 0}
+.fc-detail dt{color:#63776f;min-width:44px}
+.fc-detail dd{margin:0;overflow-wrap:anywhere}
+.fc-config{display:grid;gap:10px}
+.fc-subscribe{min-width:0;margin:0}
+.fc-subscribe label{display:grid;gap:4px}
+.fc-subscribe input,.fc-subscribe select{width:100%;min-width:0;border:1px solid var(--line);border-radius:8px;background:white;color:inherit;padding:8px}
+.fc-subscribe button{border:0;border-radius:8px;background:#176650;color:white;padding:10px}
+.fc-watch{display:grid;gap:6px;padding:12px;background:white;border-radius:10px;min-width:0}
+.fc-watch button{padding:0;text-align:left;overflow-wrap:anywhere}
+.fc-watch summary{cursor:pointer;color:#12644f}
+.fc-watch pre{white-space:pre-wrap;line-height:1.8;font-family:inherit;overflow-wrap:anywhere;margin:8px 0 0}

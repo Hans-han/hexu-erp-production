@@ -64,7 +64,7 @@ export function ReviewRow({item,products,change,board}){
     </details>
    </>}
   </div>
-  <div className="nr-check"><Tag tone={blocked?'red':saved||checked?'green':bulk?'blue':'amber'}>{checked?'已勾选':status}</Tag>
+  <div className="nr-check"><Tag tone={blocked?'red':saved||checked?'green':bulk?'info':'amber'}>{checked?'已勾选':status}</Tag>
    {!saved&&<label><input type="checkbox" checked={checked} disabled={!product||blocked} onChange={e=>change({checked:e.target.checked})}/>
     {blocked?'核对规格后再勾选':row.inactive?'已核对并确认重新启用此映射':replace?'已核对并同意替换原映射':'已核对品名、货主及规格'}</label>}
    {board?.edited&&<Button kind="link" className="nm-undo" onClick={()=>change({sku:undefined})}><IconArrowBackUp size={15}/>还原本行</Button>}

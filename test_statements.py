@@ -150,7 +150,7 @@ class MonthlyStatements(unittest.TestCase):
         self.assertIsNone(self.get()["settled_spread"]["amount"])
 
     def test_profit_alternatives_and_revised_spend(self):
-        self.spend("2026-01-30", 9000)
+        self.spend("2026-01-30", 8500)
         self.spend("2026-01-31", 10000)
         for bps in (100,200):
             p = dict(client="甲", ref_start="2026-01-30", ref_end="2026-01-30",

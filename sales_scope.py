@@ -114,9 +114,18 @@ class Scope:
             if self.allows(row,saved.get(key),reviews.get(key)):
                 yield key
 
+    def source_owner_only(self,ledger):
+        # A local pricing record can reassign even an originally foreign row.
+        # Narrow SQL candidates only if that exception is impossible.
+        return (not self.pooled and ledger.in_transaction and
+                not ledger.execute('SELECT 1 FROM sd_lines LIMIT 1').fetchone())
+
     def page_keys(self,ledger,source,columns,clause,params):
         # One immutable source connection for selection, visible clients,
         # search results and export. Never return global totals to a salesperson.
+        if columns==order_snapshot.line_columns(order_snapshot.FORMAT) and self.source_owner_only(ledger):
+            clause+=(' AND ' if clause else ' WHERE ')+'source_salesperson=?'
+            params=(*params,self.owner)
         cursor=source.execute('SELECT '+columns+' FROM lines'+clause,params)
         while True:
             rows=[dict(r) for r in cursor.fetchmany(400)]

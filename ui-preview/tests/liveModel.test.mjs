@@ -8,7 +8,7 @@ const row=(amount,adv=id,co='5',name='甲',mismatch=false)=>[adv,'店铺 '+adv,c
 const feed=days=>({source:'qianchuan_agent',days})
 const start='2026-07-01',end='2026-07-14'
 function weeks(){
-  return Object.fromEntries(Array.from({length:14},(_,i)=>[shift(start,i), [row(i<7?5000000:5500000)]]))
+  return Object.fromEntries(Array.from({length:14},(_,i)=>[shift(start,i), [row(i<7?5000000:6000000)]]))
 }
 test('真实日报接口保持长 ID，区分同名客户，金额缺失不补零，空日没有假数据',()=>{
   initializeAds(feed({[start]:[row(0),row(null,'4','6')],'2026-07-02':[],[end]:[row(30)]}))
@@ -67,16 +67,16 @@ test('全域按当日快照统计，账户归属改变时不能转嫁历史金�
   assert.equal(spend(id,start),300)
   assert.equal(spend(id,end),null)
   assert.equal(accountList.find(a=>a.id===id).client.id,'1')
-  assert.equal(overviewCost(end),5500000)
+  assert.equal(overviewCost(end),6000000)
 })
 test('两期试算与手动输入同分，缺日报不计奖，归属有冲突的账户只显示消耗',()=>{
   const data=weeks()
   initializeAds(feed(data))
   const result=period(idsOf(clients[0]),end,null,'0.5')
-  assert.equal(result.bonus,309167)
-  assert.equal(result.profit,116667)
-  assert.deepEqual(result,manualTrial('385000','350000',7,7,'0.5'))
-  assert.equal(mtd([id],end),73500000)
+  assert.equal(result.bonus,525000)
+  assert.equal(result.profit,315000)
+  assert.deepEqual(result,manualTrial('420000','350000',7,7,'0.5'))
+  assert.equal(mtd([id],end),77000000)
   delete data[start]
   initializeAds(feed(data))
   assert.equal(period([id],end).bonus,null)
@@ -97,7 +97,7 @@ test('客户全户试算不遗漏消失账户，单户可以独立核对',()=>{
   data[start].push(row(1000,'3'))
   initializeAds(feed(data))
   assert.equal(period(idsOf(clients[0]),end).missing,true)
-  assert.equal(period([id],end).bonus,309167)
+  assert.equal(period([id],end).bonus,525000)
 })
 test('拒绝格式错误的响应且清空旧状态',()=>{
   for(const bad of [feed({'2026-02-29':[row(1)]}),feed({[end]:[row(30),row(5)]}),
@@ -115,19 +115,19 @@ test('2026 年算法不套用到其他年份，重叠日期拒绝试算',()=>{
   initializeAds(feed(weeks()))
   assert.equal(calc([id],end,end,start,end).bonus,null)
 })
-test('零基数按正式规则先把各项计至分，再将合计打七折，扣点不打折且不自动入账',()=>{
-  for(const [n,expected] of [[34,[1,1]],[92,[1,1]],[10046,[106,176]],[10099,[106,176]],[1611846,[16925,28207]]]){
+test('零基数可按公式求已知增量，不生成增速奖、合计、利润或折扣情景',()=>{
+  for(const n of [34,92,10046,10099,1611846]){
     initializeAds(feed({[start]:[row(0)],[end]:[row(n)]}))
     const auto=calc([id],end,end,start,start,'1')
+    assert.equal(auto.growthBonus,null)
+    assert.equal(auto.incrementBonus,Math.floor((n*15+500)/1000))
     assert.equal(auto.bonus,null)
     assert.equal(auto.profit,null)
+    assert.equal(auto.deduction,Math.floor((n+50)/100))
     assert.equal(auto.zeroBase,true)
-    assert.deepEqual(auto.scenarios.map(s=>s.bonus),expected)
+    assert.equal(auto.policyPending,true)
+    assert.equal(auto.scenarios,undefined)
     assert.deepEqual(auto,manualTrial((n/100).toFixed(2),'0',1,1,'1'))
-    for(const s of auto.scenarios){
-      assert.equal(s.bonus,s.incrementBonus+s.growthBonus)
-      assert.equal(s.profit,s.bonus-Math.floor((n+50)/100))
-    }
   }
 })
 test('同公司多种名称与跨公司合并都不得自动奖励',()=>{
@@ -136,7 +136,8 @@ test('同公司多种名称与跨公司合并都不得自动奖励',()=>{
   assert.equal(coverage(end).mismatches,2)
   assert.equal(overviewCost(end),550)
   assert.equal(calc([id],end,end,start,start).bonus,null)
-  assert.equal(calc(['3'],end,end,start,start).bonus,0)
+  assert.equal(calc(['3'],end,end,start,start).incrementBonus,0)
+  assert.equal(calc(['3'],end,end,start,start).bonus,null)
   assert.match(calc([id,'3'],end,end,start,start).missingReason,/同一客户/)
 })
 test('已消失账户按截止日前最后归属核查，后续新户或转户不改变历史试算',()=>{
@@ -148,11 +149,11 @@ test('已消失账户按截止日前最后归属核查，后续新户或转户�
   const result=period(idsOf(clients[0]),end)
   assert.equal(result.bonus,null)
   assert.match(result.missingReason,/客户日报缺报/)
-  assert.equal(period([id],end).bonus,309167)
+  assert.equal(period([id],end).bonus,525000)
   data['2026-06-29']=[row(100,'3','8','乙')]
   initializeAds(feed(data))
   selectAdsDay(end)
-  assert.equal(period(idsOf(clients[0]),end).bonus,309167)
+  assert.equal(period(idsOf(clients[0]),end).bonus,525000)
 })
 
 test('客户逐日归属覆盖转入和转出，月内明细、趋势、跳转一致，试算按日归属，不把转户前消耗转嫁',()=>{
@@ -179,7 +180,7 @@ test('客户逐日归属覆盖转入和转出，月内明细、趋势、跳转�
     const estimated=period(ids,day,trial)
     assert.equal(estimated.dailyOwnership,true)
     assert.deepEqual([estimated.refTotal,estimated.total],ids===a?[100000,12000]:[5000,15000])
-    assert.equal(estimated.bonus,ids===a?0:300)
+    assert.equal(estimated.bonus,ids===a?null:300)
     assert.equal(period(ids,day,trial,null,{fixedOnly:true}).bonus,null)
   }
   assert.equal(mtd([id],day),22000)

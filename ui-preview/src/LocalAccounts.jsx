@@ -1,5 +1,5 @@
 import DateRange from './DateRange.jsx'
-import React,{useRef,useState} from 'react'
+import React,{useMemo,useRef,useState} from 'react'
 import {useLocalBook} from './localBook.js'
 import {Button,Drawer,Tag,money,number} from './ui.jsx'
 import {useRead} from './liveApi.js'
@@ -59,7 +59,15 @@ function Match({go,openFeature,session}){
     <Read req={req}>{d=><>
       <div className="la-counts">{Object.entries(statuses).map(([s,name])=><button key={s} type="button" aria-pressed={query.status===s} onClick={()=>change({status:s})}>
         {name} <strong>{number(d.counts[s])}</strong></button>)}</div>
-      {d.coverage&&<p className="la-note">吉客云订单已采集 {number(d.coverage.days)} / {number(d.coverage.expected)} 天，仅核对已采集订单；未采集日不计为零。</p>}
+      {d.budget&&<p className="la-note" role="status">本机采集{d.budget.state} · 今日已知 {d.budget.known} / 300 次 · 历史补采可用 {d.budget.history} 次</p>}
+      {d.coverage&&<p className="la-note">订单覆盖 {number(d.coverage.days)} / {number(d.coverage.expected)} 天 · 缺 {number(d.coverage.expected-d.coverage.days)} 天，缺失日期不计为零。</p>}
+      {d.excluded_count>0&&<details className="la-origin"><summary>另有 {number(d.excluded_count)} 单数量异常 · 待核对，未计入销售</summary>
+        <Table cols={['吉客云 / 网店订单号','下单时间','订单状态','货号','数量','原单金额（元）']} rows={d.excluded_rows.map(r=>[cell(r.order_no,r.web_order_no),r.ordered_at,r.status,r.sku,r.qty,r.amount])}/>
+        {d.excluded_rows.length===50&&<p>仅列出最近 50 行</p>}
+      </details>}
+      {d.reasons&&<details className="la-origin"><summary>有订单应收 {number(d.due_known)} 单 · 查看核对结果分布</summary>
+        {Object.entries(d.reasons).sort((a,b)=>b[1]-a[1]).map(([reason,count])=><div key={reason}>{reason}　<b>{number(count)} 单</b></div>)}
+      </details>}
       {d.sources?.sales?.total===0&&d.sources?.settlement?.total===0&&<p role="status" className="la-note">本期未查到销售财务单或结算单。订单金额仅供核对，未据此登记收款。{d.sources?.customer_balance?.sync_error&&' 客户余额暂未取得。'}</p>}
       <details className="la-origin"><summary>{d.start.slice(0,10)} 至 {d.end.slice(0,10)} · 查看单据来源</summary>
         {Object.entries(origins).map(([key,label])=>{
@@ -81,7 +89,7 @@ function Match({go,openFeature,session}){
     {detail&&<Drawer title={detail.order_no} subtitle={detail.reason} className="la-drawer" onClose={()=>select(null)}
       footer={<><Button onClick={()=>select(null)}>返回列表</Button><Button kind="primary" onClick={()=>go({page:'trade',view:'orders',q:detail.order_no})}>查看销售单</Button></>}>
       <dl>{[['客户',detail.customer],['公司',detail.company],['网店订单号',detail.web_order_nos.join('、')],
-        ['订单应收',money(detail.due_cents)],['结算单号',detail.settlement_nos.join('、')],['结算金额',money(detail.settlement_cents)],
+        [detail.due_source?'订单应收 · '+detail.due_source:'订单应收',money(detail.due_cents)],['结算单号',detail.settlement_nos.join('、')],['结算金额',money(detail.settlement_cents)],
         ['财务单号',detail.bill_nos.join('、')],['财务应收',money(detail.receivable_cents)],['结算减订单',money(detail.settlement_difference_cents)],
         ['财务减订单',money(detail.difference_cents)]].map(([k,v])=><div key={k}><dt>{k}</dt><dd>{v||'—'}</dd></div>)}</dl>
       <p className="sub">只按单号关联。缺少应收时不以商品金额代替，合并结算需核对分配依据。</p>
@@ -188,7 +196,13 @@ function Advertising({edit,go,saving}){
 const categories={expense:['运费','包装','平台手续费','广告','办公','其他'],adInvoice:['普票','专票'],income:['银行转账','平台打款','其他'],receipt:['销售回款','广告回款','客户预存','其他']}
 const fields=['party','day','ref','order','category','note','brand','sourceId']
 const clean=value=>String(value||'').trim()
-const balance=(records,record)=>record.amount-records.filter(r=>r.kind==='receipt'&&r.sourceId===record.id).reduce((a,b)=>a+b.amount,0)
+function balancesFor(records){
+  const used=new Map()
+  for(const r of records){
+    if(r.kind==='receipt')used.set(r.sourceId,(used.get(r.sourceId)??0)+r.amount)
+  }
+  return record=>record.amount-(used.get(record.id)??0)
+}
 function validBook(rows){
   return Array.isArray(rows)&&rows.every(r=>r&&Object.hasOwn(kinds,r.kind)&&isAmount(r.amount)&&r.amount>0&&
     typeof r.id==='string'&&fields.every(k=>typeof r[k]==='string'))
@@ -208,7 +222,7 @@ export function draftRecord(input,records,today,id){
   if(r.kind==='receipt'){
     const src=others.find(x=>x.id===r.sourceId&&x.kind==='income')
     if(!src||src.party!==r.party||src.day>r.day)throw Error('请核对进款来源、付款主体和日期。')
-    if(balance(others,src)<r.amount)throw Error('金额超过该笔进款的可分配额。')
+    if(balancesFor(others)(src)<r.amount)throw Error('金额超过该笔进款的可分配额。')
     if(!r.order)throw Error('请填写应收单号或业务单号。')
   }else r.sourceId=''
   if(r.kind==='income'&&others.some(x=>x.sourceId===r.id))throw Error('该进款已关联收款草稿，请先撤销关联草稿。')
@@ -220,10 +234,11 @@ function Editor({draft,records,close,save,today,saving}){
   const [source,pick]=useState(draft.sourceId||'')
   const {kind}=draft
   const receipt=kind==='receipt',invoice=kind==='adInvoice'
-  const available=records.filter(r=>r.id!==draft.id)
-  const candidates=available.filter(r=>r.kind==='income'&&balance(available,r)>0)
+  const available=useMemo(()=>records.filter(r=>r.id!==draft.id),[records,draft.id])
+  const remaining=useMemo(()=>balancesFor(available),[available])
+  const candidates=available.filter(r=>r.kind==='income'&&remaining(r)>0)
   const selected=candidates.find(r=>r.id===source)
-  const amount=selected&&source!==draft.sourceId?balance(available,selected):draft.amount??(selected&&balance(available,selected))
+  const amount=selected&&source!==draft.sourceId?remaining(selected):draft.amount??(selected&&remaining(selected))
   async function submit(e){
     e.preventDefault()
     if(saving)return
@@ -237,7 +252,7 @@ function Editor({draft,records,close,save,today,saving}){
     <form className="la-editor" onSubmit={submit} aria-busy={saving}>
       <fieldset disabled={saving} style={{display:'contents'}}>
       {receipt&&<label>进款来源<select required name="sourceId" value={source} onChange={e=>pick(e.target.value)}>
-        <option value="">请选择进款流水</option>{candidates.map(r=><option key={r.id} value={r.id}>{r.ref} · {r.party} · 可分配 {money(balance(available,r))}</option>)}
+        <option value="">请选择进款流水</option>{candidates.map(r=><option key={r.id} value={r.id}>{r.ref} · {r.party} · 可分配 {money(remaining(r))}</option>)}
       </select></label>}
       <label>{kind==='expense'?'收款方':'付款主体'}<input key={source} required name="party" maxLength={100} readOnly={receipt} defaultValue={selected?.party||draft.party||''}/></label>
       <label>{kind==='income'?'到账日期':'业务日期'}<input type="date" required name="day" defaultValue={draft.day||today} max={today} min={selected?.day}/></label>
@@ -280,9 +295,10 @@ function Posted({go,openFeature}){
 }
 
 function exportDrafts(title,rows,records){
+  const refs=new Map(records.map(r=>[r.id,r.ref]))
   const header=['状态','单据类型','业务日期','往来主体','品牌','单号','类别','金额（元）','进款流水号','关联业务单号','备注']
   const data=rows.map(r=>['未过账草稿',kinds[r.kind],r.day,r.party,r.brand,r.ref,r.category,(r.amount/100).toFixed(2),
-    records.find(x=>x.id===r.sourceId)?.ref||'',r.order,r.note])
+    refs.get(r.sourceId)||'',r.order,r.note])
   const quote=value=>{
     const text=String(value).replace(/[\r\n\t]/g,' ')
     return '"'+(/^\s*[=+@-]/.test(text)?"'":'')+text.replaceAll('"','""')+'"'
@@ -303,10 +319,12 @@ function Book({feature,session,openFeature,records,store,saving,go}){
   const [q,filter]=useState('')
   const [offset,jump]=useState(0)
   const [type,choose]=useState('')
-  const income=records.filter(x=>x.kind==='income')
+  const income=useMemo(()=>records.filter(x=>x.kind==='income'),[records])
+  const incomeById=useMemo(()=>new Map(income.map(r=>[r.id,r])),[income])
+  const remaining=useMemo(()=>balancesFor(records),[records])
   const pool=feature==='进款池',journal=feature==='往来流水'
   const key=pool?'income':journal?type:kindsByPage[feature]
-  const choices=income.filter(r=>balance(records,r)>0)
+  const choices=income.filter(r=>remaining(r)>0)
   const rows=(pool?choices:records).filter(x=>(!key||x.kind===key)&&search(q,x.party,x.ref,x.order,x.brand,x.note))
   const title=key==='adInvoice'?'广告发票草稿':feature
   async function update(next,message){
@@ -337,8 +355,8 @@ function Book({feature,session,openFeature,records,store,saving,go}){
       {heading(title,hint,journal?<Button onClick={()=>openFeature('进款池')}>进款池</Button>:
         <Button kind="primary" disabled={saving} onClick={()=>edit({kind:create})}>{create!==key?'先登记进款':'新建'+kinds[key]}</Button>)}
       {(pool||key==='income'||key==='receipt')&&!journal&&<>
-        <Metrics items={[['进款草稿合计',money(sum(income.map(r=>r.amount)))],['已分配至收款草稿',money(sum(income.map(r=>r.amount-balance(records,r))))],
-          ['剩余可分配',money(sum(income.map(r=>balance(records,r))))]]}/>
+        <Metrics items={[['进款草稿合计',money(sum(income.map(r=>r.amount)))],['已分配至收款草稿',money(sum(income.map(r=>r.amount-remaining(r))))],
+          ['剩余可分配',money(sum(income.map(r=>remaining(r))))]]}/>
         <div className="la-bar">{['进款池','进款单','收款单'].filter(v=>v!==feature).map(v=><Button key={v} onClick={()=>openFeature(v)}>{v}</Button>)}
           <Button kind="link" onClick={()=>desk(go,'unpaid')}>去核销应收</Button></div>
       </>}
@@ -346,19 +364,19 @@ function Book({feature,session,openFeature,records,store,saving,go}){
         <input type="search" aria-label="筛选草稿" placeholder="查主体、单号、品牌、备注" value={q} onChange={e=>{filter(e.target.value);jump(0)}}/>
         {journal&&<select aria-label="单据类别" value={type} onChange={e=>{choose(e.target.value);jump(0)}}>
           <option value="">全部单据</option>{Object.entries(kinds).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select>}
-        <span>{rows.length} 笔{key?' · '+money(sum(rows.map(r=>pool?balance(records,r):r.amount))):' · 进款与收款关联展示，不重复汇总'}</span>
+        <span>{rows.length} 笔{key?' · '+money(sum(rows.map(r=>pool?remaining(r):r.amount))):' · 进款与收款关联展示，不重复汇总'}</span>
         {!pool&&rows.length>0&&<Button kind="link" onClick={()=>exportDrafts(title,rows,records)}>导出筛选草稿</Button>}
       </div>
       {notice&&<p className="la-note" role="status">{notice}</p>}
       <Table cols={['单号 / 日期','主体 / 品牌','类型 / 分类','草稿金额','关联或余额','操作']}
         empty={q?'没有符合筛选的草稿。':pool?'暂无待分配进款。登记流水后，可分笔生成收款单。':key==='receipt'?'先登记进款，再按应收单号分配到账金额。':'尚无'+title+'记录。'}
         rows={rows.slice(offset,offset+25).map(r=>{
-          const source=income.find(x=>x.id===r.sourceId)
-          const locked=r.kind==='income'&&balance(records,r)<r.amount
+          const source=incomeById.get(r.sourceId)
+          const locked=r.kind==='income'&&remaining(r)<r.amount
           return [cell(r.ref,r.day),cell(r.party,r.brand),cell(kinds[r.kind],r.category),money(r.amount),
-            r.kind==='income'?'可分配 '+money(balance(records,r)):cell(r.order||r.note,source?.ref||r.note),
+            r.kind==='income'?'可分配 '+money(remaining(r)):cell(r.order||r.note,source?.ref||r.note),
             <div className="la-actions">
-              {r.kind==='income'&&balance(records,r)>0&&<Button kind="soft" disabled={saving} onClick={()=>take(r)}>认领收款</Button>}
+              {r.kind==='income'&&remaining(r)>0&&<Button kind="soft" disabled={saving} onClick={()=>take(r)}>认领收款</Button>}
               {locked?<Button kind="link" onClick={()=>openFeature('收款单')}>查看收款</Button>:<>
                 <Button kind="link" disabled={saving} onClick={()=>edit(r)}>编辑</Button><Button kind="link" disabled={saving} onClick={()=>remove(r)}>撤销</Button></>}
             </div>]

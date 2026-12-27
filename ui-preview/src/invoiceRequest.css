@@ -25,3 +25,7 @@ dialog.drawer.invoice-request{width:min(500px,100vw);overflow-wrap:anywhere}
 .ir-timeline li:last-child{padding-bottom:0;border-color:transparent}
 .ir-timeline li:before{content:'';position:absolute;left:-4px;top:5px;width:7px;height:7px;background:var(--pine);border-radius:50%}
 .ir-timeline time{font-variant-numeric:tabular-nums;color:var(--pine)}
+
+.ir-check{margin:12px 0;padding:12px 14px;border-radius:10px;background:#f1f7f4;color:#195243;line-height:1.6}
+.ir-check p{margin:4px 0;font-size:14px}
+.ir-check small{color:#46665b}

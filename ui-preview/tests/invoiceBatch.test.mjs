@@ -72,3 +72,27 @@ test('批量申请排除无需开票的零售，已登记进项引导到单行�
  assert.match(html,/001-B/)
  assert.equal((html.match(/type="checkbox"/g)||[]).length,1)
 })
+test('仅财务待审可沿用进项，拒绝编辑、覆盖粘贴和跳过复核，允许混合批次',()=>{
+ const {reviewDraft,reviewEligible}=mod.exports
+ const row={...a,status:'pending',
+  invoice_request:{title_id:1,title:'甲',kind:a.invoice_kind,status:'pending',qty:2,amount:5000},
+  incoming_invoice:{confirmed:true,in_no:'0001',incoming:'商品简称',supplier:'供方',in_qty:2,in_amount:2999,
+   receipt_qty:0,receipt_ref:'RK-01',in_diff_reason:'整箱拆分',in_diff_confirmed:true}}
+ const draft=reviewDraft(row)
+ assert.equal(draft.receipt_qty,'0')
+ assert.equal(draft.in_amount,'29.99')
+ assert.equal(eligible(row),false)
+ assert.equal(reviewEligible(row),true)
+ assert.equal(reviewEligible({...row,status:'returned'}),false)
+ assert.equal(reviewEligible({...row,invoice_request:null}),false)
+ assert.equal(reviewEligible({...row,incoming_invoice:{...row.incoming_invoice,confirmed:false}}),false)
+ const marks={a:draft,b:{...d,title_id:'2'}}
+ assert.throws(()=>pasteRows('A\t001\t0001\t商品简称\t2\t29.99',[row,b],marks),/请勿覆盖/)
+ assert.throws(()=>collectBatch([row,b],marks,titles,false,true))
+ assert.throws(()=>collectBatch([row,b],marks,titles,true,false))
+ assert.throws(()=>collectBatch([row,b],{...marks,a:{...draft,in_no:'tampered'}},titles,true,true))
+ assert.throws(()=>collectBatch([{...row,net:4900},b],marks,titles,true,true))
+ const result=collectBatch([row,b],marks,titles,true,true)
+ assert.deepEqual(result.entries[0],{line_id:'a',reuse_incoming:true,review_confirmed:true})
+ assert.equal(result.entries[1].incoming,'洗面奶')
+})

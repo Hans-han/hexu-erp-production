@@ -147,7 +147,10 @@ def render(card):
         rows=[{f'v{i}': _cell(r.get(c['key']), c['type']) for i,c in enumerate(cols)} for r in rows]))
     if card.get('note'):
         elements.append(_plain(str(card['note'])[:450]))
-    elements.append(_plain('个人订阅 · 仅供本人核对，可在禾序 ERP 的「我的飞书」退订。' if report else '个人查询快照 · 仅供本人核对，更多记录请登录禾序 ERP。'))
+    if report and card.get('assistant_schedule') is True:
+        elements.append(_plain('个人订阅 · 仅供本人核对，可在工作台的「定时报告」停用。'))
+    else:
+        elements.append(_plain('个人订阅 · 仅供本人核对，可在禾序 ERP 的「我的飞书」退订。' if report else '个人查询快照 · 仅供本人核对，更多记录请登录禾序 ERP。'))
     summary = '禾序 ERP · ' + (card['title'] if report else '个人查询')
     result = dict(schema='2.0', config=dict(enable_forward=False, summary=dict(content=summary)),
                   header=dict(template='green', title=dict(tag='plain_text', content=card['title'][:60])),

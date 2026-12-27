@@ -159,7 +159,17 @@ export function Sources({sources,edit,busy,save}){
   </>
 }
 
-function Posters({detail,edit,busy,save}){
+export function posterExcerpt(content,start,end){
+  const text=typeof content==='string'?content.replace(/\r\n?/g,'\n'):''
+  const selected=Number.isInteger(start)&&Number.isInteger(end)&&start>=0&&end>start&&end<=text.length
+  const excerpt=(selected?text.slice(start,end):text).trim()
+  if(!excerpt)return {error:'所选资料没有可用正文。'}
+  if(excerpt.length>160)return {error:'请先在原文框里选取 160 字以内的文案。'}
+  return {excerpt}
+}
+
+export function Posters({detail,edit,busy,save,onDraftChange}){
+
   const {product,sources,drafts}=detail
   const active=sourceGroups(sources).map(versions=>versions[0])
   const optionLabel=s=>s.title+(s.version>1||active.some(i=>i.id!==s.id&&i.kind===s.kind&&i.title===s.title)?' · V'+s.version+' · #'+s.id:'')
@@ -167,14 +177,37 @@ function Posters({detail,edit,busy,save}){
   const [error,fail]=useState('')
   const [rendering,wait]=useState(false)
   const [draft,update]=useState({title:product.name.slice(0,40),copy:'',theme:'forest',layout:'editorial',image_id:'',source_id:''})
+  const [excerptNotice,inform]=useState('')
+  const [excerptOrigin,identify]=useState('')
+  const source=active.find(i=>String(i.id)===draft.source_id&&i.kind!=='image')
+  const excerptRef=React.useRef(null)
+  const assets=active.filter(i=>i.kind==='image')
+  const paired=i=>!!source&&(String(i.deck_id)===String(source.id)||String(i.page_id)===String(source.id))
+  const linked=assets.filter(paired), other=assets.filter(i=>!paired(i))
+  function change(key,value){
+    update(prev=>({...prev,[key]:value}));show(null);fail('');inform('')
+    onDraftChange?.()
+  }
   function field(key){
     return {value:draft[key],disabled:busy||rendering,onChange:e=>{
-      update({...draft,[key]:e.target.value});show(null);fail('')
+      if(key==='copy'&&!e.target.value.trim())identify('')
+      change(key,e.target.value)
     }}
+  }
+  function insertExcerpt(){
+    const el=excerptRef.current
+    if(!edit||busy||rendering||!el)return
+    const result=posterExcerpt(el.value,el.selectionStart,el.selectionEnd)
+    if(result.error){fail(result.error);inform('');return}
+    change('copy',result.excerpt)
+    identify(draft.source_id)
+    inform('已填入原文，仍可编辑。生成预览前请复核。')
   }
   async function preview(record){
     show(null);wait(true);fail('')
     try{
+      if(!record&&draft.copy.trim()&&excerptOrigin&&excerptOrigin!==draft.source_id)
+        throw Error('文案含上一份资料的摘录。请重新选取当前资料原文，或清空文案后重新填写。')
       const snapshot=record?.snapshot||{...draft,sku:product.sku,brand:product.brand,product:product.name}
       if(!snapshot.title.trim())throw Error('请填写海报标题')
       const canvas=document.createElement('canvas')
@@ -184,14 +217,26 @@ function Posters({detail,edit,busy,save}){
     finally{wait(false)}
   }
   return <>
-    {edit&&<form className="pl-form" onSubmit={e=>{e.preventDefault();save('drafts',()=>draft)}}>
+    {edit&&<form className="pl-form" onSubmit={e=>{
+      e.preventDefault()
+      if(!busy&&!rendering&&poster&&!poster.version)save('drafts',()=>draft)
+    }}>
       <label>海报标题<input {...field('title')} required maxLength={40}/></label>
       <label>宣传文案<textarea {...field('copy')} rows={2} maxLength={160}/></label>
       <label>引用资料<select {...field('source_id')}><option value="">不引用</option>
         {active.filter(i=>i.kind!=='image').map(i=><option key={i.id} value={i.id}>{optionLabel(i)}</option>)}
       </select></label>
+      {source&&<div className="pl-excerpt">
+        {source.content?.trim()?<>
+          <label>资料原文<textarea key={source.id} ref={excerptRef} value={source.content} rows={5} readOnly/></label>
+          <small>可先选一段原文；未选时仅使用不超过 160 字的完整内容。</small>
+          <Button disabled={busy||rendering} onClick={insertExcerpt}>{draft.copy?'用所选原文替换文案':'把所选原文填入文案'}</Button>
+          {excerptNotice&&<small role="status">{excerptNotice}</small>}
+        </>:<small>{source.kind==='link'?'此链接尚无正文摘录，可在「资料与笔记」补充网页原文。':'此资料没有可用正文，可按原件核对后填写文案。'}</small>}
+      </div>}
       <label>商品图<select {...field('image_id')}><option value="">纯文字海报</option>
-        {active.filter(i=>i.kind==='image').map(i=><option key={i.id} value={i.id}>{optionLabel(i)}</option>)}
+        {!!linked.length&&<optgroup label="该资料附带的图">{linked.map(i=><option key={i.id} value={i.id}>{optionLabel(i)}</option>)}</optgroup>}
+        {!!other.length&&<optgroup label="其他商品图">{other.map(i=><option key={i.id} value={i.id}>{optionLabel(i)}</option>)}</optgroup>}
       </select></label>
       <label>主题<select {...field('theme')}><option value="forest">松绿</option><option value="sand">浅沙</option><option value="ink">墨蓝</option></select></label>
       <label>版式<select {...field('layout')}><option value="editorial">标题优先</option><option value="product">商品图优先</option></select></label>
@@ -259,7 +304,7 @@ function Archive({entry,edit,busy,wait,back,dirty}){
     {data&&<>
       <Tabs value={tab} label="商品资料" options={[['sources','资料与笔记'],['poster','商品海报'],['history','档案变更']]} onChange={v=>{if(!busy){pick(v);tell('');fail('')}}}/>
       {tab==='sources'?<Sources sources={data.sources} {...{edit,busy,save}}/>:
-        tab==='poster'?<Posters detail={data} {...{edit,busy,save}}/>:
+        tab==='poster'?<Posters detail={data} {...{edit,busy,save}} onDraftChange={()=>{dirty.current=true}}/>:
         <><h3>当前档案版本 {data.product.revision} · 最近 20 次修改</h3>
           {!data.changes.length&&<p>建档后未修改过商品名称或品牌。</p>}
           {data.changes.map(c=><article className="pl-card" key={c.revision}>

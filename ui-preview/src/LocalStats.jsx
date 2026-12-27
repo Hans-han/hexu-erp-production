@@ -1,3 +1,5 @@
+import Grid from './ReportGrid.jsx'
+import SmartSelect from './SmartSelect.jsx'
 import DateRange from './DateRange.jsx'
 import SalesAttributionCharts from './SalesAttributionCharts.jsx'
 import SalesOwnerReview from './SalesOwnerReview.jsx'
@@ -35,18 +37,6 @@ function Download({name,headers,rows,mapRow}){
   setTimeout(()=>URL.revokeObjectURL(url),1000)
  }
  return <Button onClick={download} disabled={!rows.length}>导出 CSV</Button>
-}
-function Grid({headers,rows,empty,mapRow}){
- const [index,setIndex]=useState(0)
- const max=Math.ceil(rows.length/20)
- const page=Math.max(0,Math.min(index,max-1))
- return !rows.length?<p className="ls-empty">{empty||'未找到匹配记录，请调整筛选条件。'}</p>:<>
-   <div className="table-wrap"><table><thead><tr>{headers.map((h,i)=><th key={i}>{h}</th>)}</tr></thead>
-    <tbody>{rows.slice(page*20,page*20+20).map((r,i)=><tr key={i}>{(mapRow?mapRow(r):r).map((v,j)=><td key={j}>{v}</td>)}</tr>)}</tbody>
-   </table></div>
-   {max>1&&<div className="ls-page"><Button disabled={!page} onClick={()=>setIndex(page-1)}>上一页</Button>
-    共 {rows.length} 组 · {page+1} / {max}<Button disabled={page+1>=max} onClick={()=>setIndex(page+1)}>下一页</Button></div>}
- </>
 }
 function Metrics({items}){
  return <div className="ls-tiles">{items.map(([name,value,tip])=><div key={name}>
@@ -106,7 +96,9 @@ function CashSalesReference({session,go,coverage}){
 function Cash({feature,session,openFeature,go}){
  const [dates,set]=useState({}), [kind,choose]=useState('')
  const req=useRead('/api/local-stats?'+new URLSearchParams({view:'cash',...compact(dates)}))
- const balance=useRead('/api/collection-desk?view=balances')
+ const [inspectSources,showSources]=useState(false)
+ const canCollect=session.desk_access?.includes('/api/collection-desk')
+ const balance=useRead(inspectSources&&canCollect?'/api/collection-desk?view=balances':'')
  const spend=req.data?.spend||[]
  const list=req.data?.rows||[], kinds=[...new Set(list.map(r=>r.label))]
  const rows=list.filter(r=>!kind||kind===r.label)
@@ -150,7 +142,7 @@ function Cash({feature,session,openFeature,go}){
        onPick={r=>{choose('');set({from:r.day,to:r.day})}}/>
      <div className="between"><h3>全域消耗明细</h3>
        <Download name="千川全域日耗" headers={['日期','账户数','消耗（元）','缺金额账户','待核归属']} rows={spend.map(r=>[r.day,r.accounts,r.spend==null?'':r.spend/100,r.missing,r.review])}/></div>
-       <Grid key={JSON.stringify(dates)} headers={['日期','账户数','全域消耗','缺金额账户','待核归属']} rows={[...spend].reverse().map(r=>[r.day,r.accounts,r.spend==null?amountStatus(null,'daily'):money(r.spend),r.missing,r.review])}/>
+       <Grid key={JSON.stringify(dates)} headers={['日期','账户数','全域消耗','缺金额账户','待核归属']} rows={[...spend].reverse()} values={r=>[r.day,r.accounts,r.spend,r.missing,r.review]} mapRow={r=>[r.day,r.accounts,r.spend==null?amountStatus(null,'daily'):money(r.spend),r.missing,r.review]}/>
     </>}
    </section>
    {rows.length>0&&<><h3>已登记收付流水</h3>
@@ -159,11 +151,11 @@ function Cash({feature,session,openFeature,go}){
     <p className="ls-note">按系统已登记收付款日汇总，排除预收抵扣和分账依据。未接银行余额，销售额、开票额和草稿不计入现金。</p>
    <Chart title="每日收付规模 · 流入加流出" rows={[...groups.values()].reverse()} metric="total" render={money}
     onPick={r=>set({from:r.day,to:r.day})}/>
-   <Grid key={JSON.stringify([dates,kind])} headers={headers} rows={rows.map(r=>[r.day,r.label,r.count,money(r.income),money(r.expense),money(r.income-r.expense)])}
+   <Grid key={JSON.stringify([dates,kind])} headers={headers} rows={rows} values={r=>[r.day,r.label,r.count,r.income,r.expense,r.income-r.expense]} mapRow={r=>[r.day,r.label,r.count,money(r.income),money(r.expense),money(r.income-r.expense)]}
    /></>}
-   <details className="ls-cash-sources"><summary>应收与财务来源</summary>
-    <div className="between"><h3>系统内应收池 · 不代表吉客云全量</h3><Button kind="link" onClick={()=>go({desk:'collection-desk',initial:'unpaid'})}>查看未回款</Button></div>
-    {balance.data?<Grid headers={['来源','未结笔数','待核笔数','待收','逾期']} rows={(balance.data.groups||[]).map(g=>[g.origin,g.open,g.pending,money(g.balance),money(g.late_amount)])} empty="暂无已确认应收。"/>:<Loading req={balance}/>}
+   <details className="ls-cash-sources" onToggle={e=>showSources(e.currentTarget.open)}><summary>应收与财务来源</summary>
+    {canCollect&&<> <div className="between"><h3>系统内应收池 · 不代表吉客云全量</h3><Button kind="link" onClick={()=>go({desk:'collection-desk',initial:'unpaid'})}>查看未回款</Button></div>
+    {balance.data?<Grid headers={['来源','未结笔数','待核笔数','待收','逾期']} rows={(balance.data.groups||[])} values={g=>[g.origin,g.open,g.pending,g.balance,g.late_amount]} mapRow={g=>[g.origin,g.open,g.pending,money(g.balance),money(g.late_amount)]} empty="暂无已确认应收。"/>:<Loading req={balance}/>}</>}
     <div className="between"><h3>吉客云财务资料 · 原始范围</h3><Button kind="link" onClick={()=>openFeature('订单对账')}>订单对账</Button></div>
     <Grid headers={['类别','覆盖范围','记录数','来源状态']} rows={Object.entries(sources).map(([key,label])=>{
       const s=req.data.sources[key]||{}
@@ -211,6 +203,9 @@ function Attribution({data,query,useRecent,go,onOwnerSaved}){
  const blank=range?.absent||false
  const zero=range?.complete===true
  const aggregate=(value,lines)=>blank?'未采集':lines===0&&zero?money(0):knownMoney(value)
+ const covered=data.coverage_window
+ const recent=covered?.recent_from&&covered?.recent_to
+ const coverageTip=Number.isSafeInteger(covered?.days)?' · 已采 '+number(covered.days)+' / '+number(covered.expected)+' 天':' · 采集覆盖未核'
  const fullSale=zero&&total.sale_missing===0&&!data.undated?.lines
  const pendingOwner=rows.find(r=>['未分配','销售待核','负责人待核'].includes(r.owner))
  const showProfit=total.profit_lines>0
@@ -223,20 +218,22 @@ function Attribution({data,query,useRecent,go,onOwnerSaved}){
  const top=[...brands].sort((a,b)=>b[1]-a[1])[0]
  const columns=['销售 / 品牌',fullSale?'已完成销售额':'已知完成销售额小计',fullSale?'公司销售占比':'已知公司销售占比',...(showProfit?['可核毛利','公司毛利占比','可核行 / 明细']:[])]
  const title=r=>r.profit_cents==null?'缺可比售价或成本；有售后等口径不可比的行不估利润':r.profit_missing?'仅有已核成本的可比明细小计，不代表全部毛利':'同口径售价减成本'
- const cells=r=><><td>{knownMoney(r.sale_cents)}{r.sale_missing>0&&<small>缺金额 {number(r.sale_missing)} 行</small>}</td>
-  <td>{share(r.sale_share)}</td>{showProfit&&<><td title={title(r)}>{knownMoney(r.profit_cents)}</td><td>{fullProfit?share(r.profit_share):'待核'}</td>
-  <td>{number(r.profit_lines)} / {number(r.lines)}</td></>}</>
+ const raw=r=>[r.owner||r.brand,r.sale_cents,r.sale_share,...(showProfit?[r.profit_cents,fullProfit?r.profit_share:null,r.profit_lines]:[])]
+ const cells=r=>[r.owner||r.brand,<>{knownMoney(r.sale_cents)}{r.sale_missing>0&&<small>缺金额 {number(r.sale_missing)} 行</small>}</>,
+  share(r.sale_share),...(showProfit?[<span title={title(r)}>{knownMoney(r.profit_cents)}</span>,fullProfit?share(r.profit_share):'待核',
+   number(r.profit_lines)+' / '+number(r.lines)]:[])]
+ const brandsText=r=>(r.brands||[]).slice(0,2).map(b=>b.brand).join('、')||'品牌待核'
  return <section className="ls-attribution" aria-label="销售贡献归因">
   <div className="ls-owner-intro">
    <div><h3>经营摘要</h3><p>看规模、品牌贡献和利润数据缺口；个人归因只在明细里展开。</p></div>
-   <small>下单日 {query.from||data.first||'未确认'} 至 {query.to||data.last||'未确认'}{data.coverage?' · 快照采集 '+data.coverage.days+'/'+data.coverage.expected+' 天':''}</small>
+   <small>下单日 {query.from||data.first||'未确认'} 至 {query.to||data.last||'未确认'}</small>
   </div>
-  {range&&<div className="ls-warn" role="status"><strong>{range.label}</strong> · {range.note}{(range.absent||data.coverage_window.state==='partial')&&data.coverage?.since<=data.coverage_window.source_end&&
-   <Button kind="link" onClick={()=>useRecent(data.coverage.since,data.coverage_window.source_end)}>查看最近连续已采日期</Button>}</div>}
+  {range&&<div className="ls-warn" role="status"><strong>{range.label}</strong> · {range.note}{(range.absent||data.coverage_window.state==='partial')&&recent&&
+   <Button kind="link" onClick={()=>useRecent(covered.recent_from,covered.recent_to)}>查看最近连续已采日期</Button>}</div>}
   {data.undated?.lines>0&&<div className="ls-warn" role="status">缺下单日 {number(data.undated.lines)} 行（{number(data.undated.orders)} 单），已知金额 {knownMoney(data.undated.sale_cents)}{data.undated.sale_missing>0?'，另有 '+number(data.undated.sale_missing)+' 行缺金额':''}；{data.whole_export?'已计入快照合计，不计入走势图。':'未计入按日期统计。'}</div>}
   {total.sale_missing>0&&<p className="ls-note">缺金额 {number(total.sale_missing)} 行。已知小计不代表完整销售额。</p>}
   <Metrics items={[
-   [fullSale?'公司已完成销售额':'公司已知销售额',aggregate(total.sale_cents,total.lines),blank?'未取得订单快照':total.orders||zero?number(total.orders)+' 单已完成':'无可核已完成订单'],
+   [fullSale?'公司已完成销售额':'公司已知销售额',aggregate(total.sale_cents,total.lines),(blank?'未取得订单快照':total.orders||zero?number(total.orders)+' 单已完成':'无可核已完成订单')+coverageTip],
    [query.owner?'所选销售贡献':'主要品牌',query.owner?aggregate(rows[0]?.sale_cents,rows[0]?.lines||0):top?.[0]||(blank?'未采集':'待核'),query.owner?(fullSale?'占公司 ':'占已知公司金额 ')+share(rows[0]?.sale_share):top?money(top[1])+(fullSale?' · 已完成销售':' · 已知销售小计'):null],
    ...(!query.owner?[['销售归属待补',!Number.isSafeInteger(total.sale_cents)?'待核':pendingOwner?share(pendingOwner.sale_share):fullSale?'无待补':'可核行中无待补',pendingOwner?knownMoney(pendingOwner.sale_cents)+' 未分配':'以当前可核口径为准']]:[]),
    ['公司可核毛利',knownMoney(total.profit_cents),number(total.profit_lines)+' / '+number(total.lines)+' 行可核'],
@@ -251,14 +248,11 @@ function Attribution({data,query,useRecent,go,onOwnerSaved}){
    <summary><span><b>销售与品牌明细</b><small>按需查看个人和品牌贡献</small></span><span className="ls-expand-icon" aria-hidden="true"/></summary>
    <div className="ls-owner-drill-content">
     {!rows.length?<p className="ls-empty">{blank?'所选日期无已采订单数据。':zero?'已采范围内没有符合筛选的已完成订单。':'当前快照没有可归因的已完成记录。'}</p>:<>
-     <div className="table-wrap"><table aria-label="销售贡献明细"><thead><tr>{[...columns,'主要品牌','操作'].map(c=><th key={c}>{c}</th>)}</tr></thead>
-      <tbody>{rows.map(r=><tr key={r.owner}><th scope="row">{r.owner}</th>{cells(r)}
-       <td>{(r.brands||[]).slice(0,2).map(b=>b.brand).join('、')||'品牌待核'}{r.brands?.length>2&&' 等 '+number(r.brands.length)+' 个'}</td>
-       <td><Button kind="link" aria-expanded={picked===r} onClick={()=>select(picked===r?'':r.owner)}>{picked===r?'收起':'查看品牌'}</Button></td></tr>)}</tbody>
-     </table></div>
+     <Grid label="销售贡献明细" key={JSON.stringify(query)} headers={[...columns,'主要品牌','操作']} rows={rows}
+      values={r=>[...raw(r),brandsText(r)]} mapRow={r=>[...cells(r),brandsText(r)+(r.brands?.length>2?' 等 '+number(r.brands.length)+' 个':''),
+       <Button kind="link" aria-expanded={picked===r} onClick={()=>select(picked===r?'':r.owner)}>{picked===r?'收起':'查看品牌'}</Button>]}/>
      {picked&&<section className="ls-owner-picked" aria-label={picked.owner+' · 品牌展开'}><h4>{picked.owner} · 品牌贡献</h4>
-      <div className="table-wrap"><table aria-label={picked.owner+'的品牌贡献'}><thead><tr>{columns.map(c=><th key={c}>{c}</th>)}</tr></thead>
-       <tbody>{(picked.brands||[]).map(b=><tr key={b.brand}><th scope="row">{b.brand}</th>{cells(b)}</tr>)}</tbody></table></div></section>}
+      <Grid label={picked.owner+'的品牌贡献'} key={picked.owner} headers={columns} rows={picked.brands||[]} values={raw} mapRow={cells}/></section>}
     </>}
     <p className="ls-note">公司分母同日期、客户、品牌、平台和商品筛选，含未分配；按销售筛选不改变分母。毛利＝售价减同单行成本，不扣其他费用。订单金额不是回款。</p>
    </div>
@@ -328,6 +322,9 @@ function Sales({feature,go,session}){
   const partial=metric==='sale'&&row.missing>0?'缺金额 '+number(row.missing)+' 行':metric==='net'&&row.priced<row.lines?'待核价 '+number(row.lines-row.priced)+' 行':!periodCoverage?.complete?'日期覆盖未全':''
   return fmt(value,metric,row)+(partial?' · '+(value==null?'':'已知小计，')+partial:'')
  }
+ const filters=useMemo(()=>Object.fromEntries(['client','brand','owner','platform'].map(k=>[k,[
+  {value:'',label:'全部'+dims[k]},...[...new Set([...(data?.options?.[k]||[]),form[k]].filter(Boolean))].map(value=>({value,label:value}))
+ ]])),[data?.options,form.client,form.brand,form.owner,form.platform])
  return <section className={'panel ls-root'+(holiday?' ls-event':'')+(screen?' ls-screen':'')}>
   <header className="between"><h2>{feature}</h2><div className="row">
    {session?.historyAccess&&<Button kind="soft" onClick={()=>{archive(!historic);set({});apply({});setOwnerReceipt('')}}>{historic?'返回近期统计':'查历史统计'}</Button>}
@@ -338,8 +335,8 @@ function Sales({feature,go,session}){
   </div></header>
   <form className="ls-bar ls-filter-panel" aria-label="销售仪盘表筛选" onSubmit={e=>{e.preventDefault();apply(form);tell('')}}>
    <Dates query={form} set={next=>{set(next);apply(next);tell('')}}/>
-   {['client','brand','owner','platform'].map(k=><label key={k}>{dims[k]}<select aria-label={dims[k]} value={form[k]||''} onChange={e=>set({...form,[k]:e.target.value})}>
-    <option value="">全部{dims[k]}</option>{[...new Set([...(data?.options?.[k]||[]),form[k]].filter(Boolean))].map(x=><option key={x}>{x}</option>)}</select></label>)}
+   {['client','brand','owner','platform'].map(k=><label key={k}>{dims[k]}<SmartSelect label={dims[k]} value={form[k]||''} onChange={v=>set({...form,[k]:v})}
+    options={filters[k]}/></label>)}
    <label>商品<input type="search" maxLength={120} placeholder="品名、规格、SKU" value={form.q||''} onChange={e=>set({...form,q:e.target.value})}/></label>
    <label>查看方式<select value={screen&&view==='attribution'?'overview':view} aria-label="查看方式" onChange={e=>changeView(e.target.value)}>
     <option value="attribution" disabled={screen}>销售归因</option><option value="overview">销售总览</option><option value="volume">销量趋势</option><option value="product">商品排行</option>
@@ -384,7 +381,8 @@ function Sales({feature,go,session}){
    </div>
    <div className="between"><h3>{dims[by]}明细 · {number(rows.length)} 组</h3>
     <small>销售金额按原单统计，核价净额已扣确认退款。不同分组的订单数可能重叠。</small></div>
-   <Grid key={JSON.stringify([query,by,metric])} headers={headers} rows={rows} mapRow={r=>[
+   <Grid key={JSON.stringify([query,by,metric,custom,formula])} headers={headers} rows={rows}
+    values={r=>[r.label,...(by==='sku'?[r.sku,r.spec]:[]),...keys.map(k=>r[k]),...(custom?[ratioStatus(r,formula)?undefined:r[formula.a]/r[formula.b]]:[])]} mapRow={r=>[
     <Button kind="link" onClick={()=>drill(r)}>{r.label}</Button>,...(by==='sku'?[r.sku||'未提供',r.spec||'未提供']:[]),
     ...keys.map(k=>k==='net'&&r.net!=null&&r.priced<r.lines?fmt(r.net,k,r)+' · 小计（'+number(r.priced)+'/'+number(r.lines)+' 行）':fmt(r[k],k,r)),...(custom?[calculate(r,formula)]:[])]}/>
   </>}

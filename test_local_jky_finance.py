@@ -19,6 +19,8 @@ def page(rows):
 
 
 class LocalFinanceTest(unittest.TestCase):
+    payable_scope = '2,7,11,12,13,17,21,22'
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -66,13 +68,83 @@ class LocalFinanceTest(unittest.TestCase):
                               billType=40, trValue='12.34', wfSign=1, sourceBillNum='XSJS0001',
                               tradeNo='DO-NOT-KEEP')])
         self.assertEqual(fin.METHODS['payable'], method)
-        self.assertEqual((START, END, '2,11,12,13,21,22'),
+        self.assertEqual((START, END, self.payable_scope),
                          (params['startBillDate'], params['endBillDate'], params['billSource']))
         return page([dict(company, unitName='模拟供应商', billDate=END, billNum='YF', id='7',
                           billSource='22', status=3, recInTrValue=10, payOutTrValue='0.20')])
 
     def collect(self):
         return local.collect(self.app, self.root, START, END)
+
+    def seed_old_history(self, *, payable='2,11,12,13,21,22', company='11', populated=None):
+        scope = dict(companyId=company, sales='18', payable=payable)
+        sources = {key: dict(start=START, end=END, rows=[], observed_at=END) for key in ('sales', 'payable')}
+        if populated:
+            sources[populated]['rows'].append(dict(dict.fromkeys(fin.FIELDS), company='模拟公司',
+                                                  unit='模拟单位', bill_no='B1', date=END))
+        doc = dict(format=fin.LIVE, scope=scope, sources=sources, failures=dict.fromkeys(fin.DIMENSIONS, 'pending'),
+                   attempted_at=END)
+        fin._write(self.history, lambda _: fin._validate(doc), mode=0o600)
+
+    def test_automatic_empty_scope_upgrade_reads_both_purchase_sources(self):
+        self.seed_old_history()
+
+        def purchase(method, *args, **kwargs):
+            payload = self.reply(method, *args, **kwargs)
+            if method == fin.METHODS['payable']:
+                raw = payload['result']['data'][0]
+                return page([dict(raw, billSource=code, id=str(code), billNum='P'+str(code)) for code in (7, 17)])
+            return payload
+
+        self.api.side_effect = purchase
+        self.assertEqual(2, self.collect()['payable'])
+        doc = fin._load(self.history)
+        self.assertEqual(self.payable_scope, doc['scope']['payable'])
+        self.assertEqual({'P7', 'P17'}, {row['bill_no'] for row in doc['sources']['payable']['rows']})
+        self.assertEqual(1, len(local.load_links(self.root)))
+
+    def test_failed_upgrade_keeps_history_and_can_retry(self):
+        self.seed_old_history()
+        before = self.history.read_bytes()
+        for target in ('payable', 'sales'):
+            def unavailable(method, *args, **kwargs):
+                if method == fin.METHODS[target]:
+                    raise OSError()
+                return self.reply(method, *args, **kwargs)
+
+            self.api.side_effect = unavailable
+            with self.assertRaisesRegex(ValueError, '已保留原财务快照'):
+                self.collect()
+            self.assertEqual(before, self.history.read_bytes())
+            self.assertFalse((self.root / local.LINKS).exists())
+            self.assertFalse((self.root / local.SETTLEMENTS).exists())
+        self.api.side_effect = self.reply
+        self.assertEqual(1, self.collect()['payable'])
+
+    def test_scope_upgrade_refuses_existing_rows_other_sources_or_company(self):
+        for params in (dict(populated='sales'), dict(populated='payable'), dict(company='12'), dict(payable='22')):
+            self.seed_old_history(**params)
+            before = self.history.read_bytes()
+            self.api.reset_mock()
+            with self.assertRaises(ValueError):
+                self.collect()
+            self.assertEqual([api.COMPANIES], [c.args[0] for c in self.api.call_args_list])
+            self.assertEqual(before, self.history.read_bytes())
+
+    def test_pinned_scope_is_never_automatically_migrated(self):
+        self.seed_old_history()
+        path = self.root / local.CONFIG
+        path.write_text(json.dumps(dict(companyId='11', **local.SOURCES)))
+        path.chmod(0o600)
+        before = self.history.read_bytes()
+        with self.assertRaises(ValueError):
+            self.collect()
+        self.api.assert_not_called()
+        self.assertEqual(before, self.history.read_bytes())
+        self.payable_scope = '2,11,12,13,21,22'
+        path.write_text(json.dumps(dict(companyId='11', sales='18', payable=self.payable_scope)))
+        self.assertEqual(1, self.collect()['payable'])
+        self.assertEqual(self.payable_scope, fin._load(self.history)['scope']['payable'])
 
     def test_private_live_history(self):
         self.assertEqual(dict(sales=1, payable=1, customer_balance=1, supplier_balance=1,

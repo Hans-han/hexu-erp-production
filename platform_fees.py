@@ -158,7 +158,8 @@ def _validate(db, e, row, today, refs):
     key = desk._json([prepayments.bank_ref(row['platform']), prepayments.bank_ref(ref)])
     if not all(not c.isspace() for c in ref) or not any(c.isalnum() for c in ref):
         raise ValueError('账单行流水号格式不符')
-    if key in refs or db.execute('SELECT 1 FROM sd_platform_fees WHERE ref_key=? AND line_id<>?',
+    if key in refs or db.execute("""SELECT 1 FROM sd_platform_fees f WHERE ref_key=? AND line_id<>?
+            AND NOT EXISTS (SELECT 1 FROM sd_platform_fees n WHERE n.line_id=f.line_id AND n.revision>f.revision)""",
                                  (key, row['line_id'])).fetchone():
         raise ValueError('同一平台账单行流水号重复，明细请使用独立流水号')
     refs.add(key)

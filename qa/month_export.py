@@ -25,18 +25,19 @@ ADDITIONAL=('下单时间','揽收时间','签收时间','发货单状态','审�
 STATUS={v.replace('-',''):k for k,v in snap.STATUS_NAMES.items()}
 
 
-def read(file):
+def read(file,*,optional=()):
+    fields=FIELDS+ADDITIONAL+tuple(optional)
     with ZipFile(file) as z, z.open('xl/worksheets/sheet1.xml') as stream:
         selected=None
         for _,row in E.iterparse(stream):
             if not row.tag.endswith('}row'): continue
             if selected is None:
                 selected={c.get('r','').rstrip('0123456789'):''.join(c.itertext()).strip() for c in row
-                          if ''.join(c.itertext()).strip() in FIELDS+ADDITIONAL}
+                          if ''.join(c.itertext()).strip() in fields}
                 if not set(FIELDS)<=set(selected.values()) or len(selected)!=len(set(selected.values())):
                     raise ValueError('请使用销售单合并货品导出')
             else:
-                values=dict.fromkeys(FIELDS+ADDITIONAL,'')
+                values=dict.fromkeys(fields,'')
                 for cell in row:
                     col=cell.get('r','').rstrip('0123456789')
                     if col in selected:
@@ -77,9 +78,14 @@ def known(folder):
     return index,shipping
 
 
-def parse(file,start,end,folder):
+def parse(file,start,end,folder,*,strict=False,quarantine=None):
     reference,shipping=known(folder)
     orders,rows,seen={},[],collections.Counter()
+    excluded=set()
+    if quarantine is not None:
+        for v in read(file):
+            qty=Decimal(v['数量'])
+            if qty<=0 or qty!=int(qty):excluded.add(snap._text(v['订单编号']))
     for v in read(file):
         no=snap._text(v['订单编号'])
         web=snap._single_number(v['网店订单号'])
@@ -87,8 +93,15 @@ def parse(file,start,end,folder):
         sku=snap._label(v['货品编号'])
         name=snap._label(v['货品名称'])
         qty=Decimal(v['数量'])
+        if no in excluded:
+            stamp=serial(v['下单时间'])
+            if not stamp or not start<=stamp<=end:raise ValueError('异常单时间无效')
+            quarantine.append(dict(order_no=no,web_order_no=web,ordered_at=stamp,status=v['订单状态'],
+                sku=sku,goods_name=name,qty=str(qty),amount=v['金额'],due=v['应收合计']))
+            continue
         if qty<=0 or qty!=int(qty): raise ValueError('件数异常')
         ordered=serial(v['下单时间'])
+        if strict and not ordered:raise ValueError('导出时请勾选下单时间')
         if v['下单时间'] and not (ordered and start<=ordered<=end):
             raise ValueError('下单时间超出所选范围')
         record=dict(order_no=no,status=status,status_name=v['订单状态'],sku=sku,goods_name=name,

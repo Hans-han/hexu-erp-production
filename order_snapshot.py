@@ -1,4 +1,7 @@
 """One complete, read-only Jackyun sales modification window. No CLI or ledger writes."""
+from collections import OrderedDict
+from threading import Lock
+from copy import deepcopy
 from contextlib import closing
 import datetime as dt
 import hashlib
@@ -150,6 +153,56 @@ def _window(start, end, observed_at):
     if not lower <= upper <= observed <= _now() or upper - lower > dt.timedelta(days=7):
         raise ValueError('销售单修改时间须在采集前，跨度不超过 7 天')
     return lower, upper
+
+
+def history_coverage(db, start, end, *, include_days=False):
+    """Validate the day manifest written by sales_period, including the continuous tail."""
+    if end < start or (end - start).days > 184:
+        raise ValueError('历史快照采集范围无效')
+    row, = db.execute('SELECT days,expected,since,missing,archive FROM main.coverage LIMIT 2').fetchall()
+    recorded, expected, since, raw, archive = row
+    all_days = {str(start.date() + dt.timedelta(days=i)) for i in range((end.date() - start.date()).days + 1)}
+    missing = json.loads(raw)
+    if (type(missing) is not list or any(type(day) is not str or day not in all_days for day in missing)
+            or len(missing) != len(set(missing)) or type(expected) is not int or type(recorded) is not int
+            or expected != len(all_days) or recorded != expected - len(missing) or archive not in (0, 1)):
+        raise ValueError('历史快照采集范围无效')
+    tail = dt.date.fromisoformat(max(missing)) + dt.timedelta(days=1) if missing else start.date()
+    if since != str(tail):
+        raise ValueError('连续订单日期无效')
+    result = dict(days=recorded, expected=expected, since=since, archive=bool(archive))
+    if include_days:
+        result['collected_dates'] = sorted(all_days - set(missing))
+    return result
+
+
+def coverage_info(db, meta, *, day=None):
+    """Report the actual end, independently of publication time or the last nonempty sale."""
+    try:
+        end = date_time(meta['end'])
+        if not db.execute("SELECT 1 FROM main.sqlite_master WHERE name='coverage' COLLATE NOCASE").fetchone():
+            return dict(coverage_state='window', coverage_end=meta['end'], coverage_missing_days=None)
+        manifest = history_coverage(db, date_time(meta['start']), end, include_days=True)
+        dates = manifest['collected_dates']
+        missing = manifest['expected'] - manifest['days']
+        last = dates[-1] if dates else None
+        state = 'complete' if not missing else 'partial'
+        actual_end = meta['end']
+        if last != str(end.date()):
+            state = 'missing_tail'
+            actual_end = last + ' 23:59:59' if last else None
+        info = dict(coverage_state=state, coverage_end=actual_end, coverage_missing_days=missing)
+        if day is not None:
+            info['coverage_day_reported'] = day in dates
+        return info
+    except (sqlite3.Error, TypeError, ValueError, OverflowError, RecursionError):
+        return dict(coverage_state='invalid', coverage_end=None, coverage_missing_days=None)
+
+
+def is_stale(info):
+    """Recheck age at read time even when the aggregate itself came from a cache."""
+    return (info['coverage_state'] in ('missing_tail', 'invalid')
+            or _now() - date_time(info['coverage_end']) > STALE_AFTER)
 
 
 def _text(value, size=120):
@@ -600,7 +653,18 @@ def _confirmed_clients(db, ledger, version, clause, args):
                 yield key, name, origin
 
 
-def _selection(db, q, cutoff, size, version, client, ledger, out, scope=None, pricing='', stale=False, review='', audit=None, profile_source=False):
+
+_counts=OrderedDict()
+_counts_lock=Lock()
+
+
+def _snapshot_key(target):
+    st=target.stat()
+    return (str(target.absolute()),st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+
+
+def _selection(db, q, cutoff, size, version, client, ledger, out, scope=None, pricing='', stale=False, review='', audit=None, profile_source=False, since='', snapshot_key=None):
+    cache_key=None
     needle = q if isinstance(q,tuple) else _fold(q)
     clauses = []
     params = []
@@ -614,6 +678,9 @@ def _selection(db, q, cutoff, size, version, client, ledger, out, scope=None, pr
     elif needle:
         clauses.append("instr(words, ?) > 0")
         params.append(needle)
+    if since:
+        clauses.append('ordered_at>=?')
+        params.append(since+' 00:00:00')
     if cutoff:
         if LOCAL_EXPORT_END and cutoff < LOCAL_EXPORT_END:
             clauses.append("ordered_at <> ''")
@@ -624,7 +691,26 @@ def _selection(db, q, cutoff, size, version, client, ledger, out, scope=None, pr
     if pricing or review or scope is not None or ledger is not None:
         # Changing temp_store after filtering would drop the prior temporary tables.
         db.execute('PRAGMA temp_store=MEMORY')
-    if pricing or review:
+    # When neither price source exists, supply is missing on every
+    # unbooked, eligible row. Use the same eligibility predicates directly
+    # instead of generating a signed editing form per line just to filter.
+    if (pricing=='review' and not stale and not review and version==FORMAT
+            and size>50000
+            and not ledger.execute('SELECT 1 FROM sd_rules LIMIT 1').fetchone()
+            and not ledger.execute('SELECT 1 FROM sd_contract_prices LIMIT 1').fetchone()):
+        import sales_desk
+        close=ledger.execute('SELECT closed_through FROM fin_control WHERE id=1').fetchone()
+        if not close:
+            clauses.append('0')
+        else:
+            excluded=(*sales_desk.VOID,'4121')
+            clauses.extend(['ordered_at>?','status NOT IN ('+','.join('?' for _ in excluded)+')','gift IS NOT 1'])
+            params.extend((close[0]+' 23:59:59',*excluded))
+            if ledger.execute('SELECT 1 FROM sd_lines LIMIT 1').fetchone():
+                db.execute('CREATE TEMP TABLE booked(id TEXT PRIMARY KEY)')
+                db.executemany('INSERT INTO booked VALUES(?)',ledger.execute('SELECT line_id FROM sd_lines'))
+                clauses.append('line_id NOT IN (SELECT id FROM temp.booked)')
+    elif pricing or review:
         import sales_batch
         db.execute('CREATE TEMP TABLE pending_price(id TEXT PRIMARY KEY)')
         db.executemany('INSERT INTO pending_price VALUES(?)',
@@ -648,13 +734,27 @@ def _selection(db, q, cutoff, size, version, client, ledger, out, scope=None, pr
             db.execute('CREATE TEMP TABLE customer_labels(link_key TEXT PRIMARY KEY, label TEXT, basis TEXT)')
             db.executemany('INSERT INTO customer_labels VALUES (?,?,?)',
                            _confirmed_clients(db,ledger,version,_where(clauses),params))
-            source += ' LEFT JOIN temp.customer_labels ON link_key=line_id'
-            label = f'coalesce(label,{raw})'
-            origin = f'coalesce(basis,{origin})'
+            if db.execute('SELECT 1 FROM temp.customer_labels LIMIT 1').fetchone():
+                source += ' LEFT JOIN temp.customer_labels ON link_key=line_id'
+                label = f'coalesce(label,{raw})'
+                origin = f'coalesce(basis,{origin})'
         group_clauses,group_args=list(clauses),list(params)
         if audit not in (None,'all'):
             group_clauses.append('status=?')
             group_args.append(audit)
+        # Reuse aggregates only when all predicates reduce to immutable
+        # source columns. Client overrides, booked lines, scopes and
+        # temporary ID filters always run on their own ledger snapshot.
+        if (snapshot_key and size>50000 and scope is None and source==' FROM lines'
+            and not client and not profile_source and not needle
+            and not any('temp.' in condition for condition in clauses)):
+            cache_key=(snapshot_key,version,tuple(clauses),tuple(params),audit,cutoff)
+            with _counts_lock:
+                hit=_counts.get(cache_key)
+            if hit:
+                summary,selection=deepcopy(hit)
+                out.update(summary)
+                return selection
         groups = db.execute('SELECT '+label+',count(*),count(DISTINCT order_no)'+source+
                             _where(group_clauses)+' GROUP BY 1 ORDER BY 1',group_args)
         for name,count,orders in groups:
@@ -685,7 +785,7 @@ def _selection(db, q, cutoff, size, version, client, ledger, out, scope=None, pr
             clauses.append('status=?')
             params.append(audit)
     clause, args = _where(clauses), tuple(params)
-    if audit in (None,'all') and not cutoff and not needle and not client and scope is None and not pricing and not review and not profile_source:
+    if audit in (None,'all') and not cutoff and not since and not needle and not client and scope is None and not pricing and not review and not profile_source:
         return source, fields, clause, args, size, None, None, None
     aggregate_args = args
     counts = ['count(*)']
@@ -709,12 +809,21 @@ def _selection(db, q, cutoff, size, version, client, ledger, out, scope=None, pr
     if version in AMOUNT_FORMATS:
         coverage = dict(zip(('zero_sales', 'unknown_sales', 'terminal_zero_with_sale',
                              'zero_gifts', 'unknown_allocated'), result[-5:]))
-    return source, fields, clause, args, result[0], result[1] if cutoff else None, result[2] if cutoff else None, coverage
+    selection=source, fields, clause, args, result[0], result[1] if cutoff else None, result[2] if cutoff else None, coverage
+    if ledger is not None and not client and cache_key and len(out['clients'])<=4096:
+        summary={k:out[k] for k in ('clients','client_groups','unassigned','unassigned_orders','audit_counts') if k in out}
+        with _counts_lock:
+            _counts[cache_key]=deepcopy((summary,selection))
+            while len(_counts)>12:_counts.popitem(last=False)
+    return selection
 
 
-def page(path, q='', offset=0, *, until=None, client='', ledger=None, limit=PAGE_SIZE, scope=None, pricing='', review='', audit=None, profile_source=False):
+def page(path, q='', offset=0, *, until=None, client='', ledger=None, limit=PAGE_SIZE, scope=None, pricing='', review='', audit=None, profile_source=False, since=None):
     """Page over a single immutable file, even while a publisher atomically replaces it."""
     cutoff = checked_until(until)
+    if since is not None:
+        if not since or not checked_until(since) or cutoff is None or since>until:
+            raise ValueError('订单日期范围无效')
     if audit not in (None,'all','1010','1020'):
         raise ValueError('请选择有效的审核状态')
     if pricing not in ('','pending','review'):
@@ -757,6 +866,7 @@ def page(path, q='', offset=0, *, until=None, client='', ledger=None, limit=PAGE
             return out
         if not target.is_file():
             raise ValueError
+        stamp=_snapshot_key(target)
         uri = target.absolute().as_uri() + '?mode=ro&immutable=1'
         with closing(sqlite3.connect(uri, uri=True)) as db:
             db.execute('PRAGMA trusted_schema=OFF')
@@ -764,14 +874,18 @@ def page(path, q='', offset=0, *, until=None, client='', ledger=None, limit=PAGE
             meta = db.execute('SELECT format,start,end,observed_at,size,excluded FROM snapshot').fetchone()
             if not meta or not 0 <= meta['excluded'] <= MAX_ORDERS:
                 raise ValueError
-            _, end = _window(meta['start'], meta['end'], meta['observed_at'])
+            _window(meta['start'], meta['end'], meta['observed_at'])
+            freshness = coverage_info(db, meta, day=until)
+            stale = is_stale(freshness)
             size = db.execute('SELECT count(*) FROM lines').fetchone()[0]
             if size != meta['size'] or size > MAX_LINES:
                 raise ValueError
-            db.create_function('business_customer_name',1,customer_display_name,deterministic=True)
+            from functools import lru_cache
+            db.create_function('business_customer_name',1,lru_cache(maxsize=2048)(customer_display_name),deterministic=True)
             source, fields, clause, args, total, distinct, day_count, coverage = _selection(
                 db, q, cutoff, size, meta['format'], client, ledger, out, scope, pricing,
-                _now()-end > STALE_AFTER, review, audit, profile_source)
+                stale, review, audit, profile_source, since or '',stamp)
+            if stamp!=_snapshot_key(target):raise ValueError
             records = db.execute('SELECT ' + fields + source + clause +
                                  ' ORDER BY ordered_at DESC,order_no,line_id LIMIT ? OFFSET ?', (*args, limit, offset))
             rows = []
@@ -784,14 +898,15 @@ def page(path, q='', offset=0, *, until=None, client='', ledger=None, limit=PAGE
                 rows.append(row)
             out['sales_coverage'] = coverage
             out['legacy_amounts'] = meta['format'] == LEGACY_FORMAT
-        out.update(state='stale' if _now()-end > STALE_AFTER else 'ready',
+        out.update(freshness, state='stale' if stale else 'ready',
                    start=meta['start'], end=meta['end'], observed_at=meta['observed_at'], total=total, rows=rows,
                    excluded_orders=meta['excluded'] if scope is None else None, next_offset=offset + limit if offset + limit < total else None)
         if cutoff:
             out['order_count'] = distinct
             # A backdated order can appear outside the modification window.
             # Its absence there cannot establish that the earlier day was empty.
-            if not LOCAL_EXPORT_END and (day_count or meta['start'][:10] <= until <= meta['end'][:10]):
+            known_day = freshness.get('coverage_day_reported', freshness['coverage_state'] == 'window')
+            if known_day and not LOCAL_EXPORT_END and (day_count or meta['start'][:10] <= until <= meta['end'][:10]):
                 out['day_order_count'] = day_count
         # Expose only the write time. The web process never opens a worker checkpoint.
         try:

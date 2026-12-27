@@ -8,7 +8,29 @@
   const amount = n => Number.isSafeInteger(n) ? money.format(n / 100) : '未上报'
   let token = '', rows = [], reportState = '', version = 0, leaving = false
 
+  const summary=el('ad-summary')
+  function renderSummary(matches){
+    summary.replaceChildren()
+    summary.hidden=!matches.length
+    if(summary.hidden)return
+    const daily=matches.filter(r=>Number.isSafeInteger(r.daily_cents))
+    const month=matches.filter(r=>Number.isSafeInteger(r.month_cents))
+    const sum=(list,key)=>list.length?amount(list.reduce((n,r)=>n+r[key],0)):'未上报'
+    for(const [label,value,note] of [
+      ['当日已报消耗',sum(daily,'daily_cents'),daily.length+' / '+matches.length+' 户已报'],
+      ['月内已报累计',sum(month,'month_cents'),month.length+' 户有记录'],
+      ['当日有消耗',daily.filter(r=>r.daily_cents>0).length+' 户',matches.length-daily.length+' 户未上报']
+    ]){
+      const card=document.createElement('div')
+      const total=document.createElement('strong'),caption=document.createElement('small')
+      total.textContent=value
+      caption.textContent=note
+      card.append(label,total,caption)
+      summary.append(card)
+    }
+  }
   function clear(){
+    renderSummary([])
     rows = []
     table.hidden = true
     tbody.replaceChildren()
@@ -35,6 +57,7 @@
     const term = search.value.trim().toLowerCase()
     const matches = rows.filter(r => [r.client,r.account_id].some(v => String(v).toLowerCase().includes(term)))
     tbody.replaceChildren()
+    renderSummary(matches)
     for(const row of matches){
       const tr = document.createElement('tr')
       const td = cell(tr,row.client)
@@ -47,13 +70,16 @@
       tbody.append(tr)
     }
     table.hidden = !matches.length
-    const empty = {
+    const emptyMessages = {
+      scope_changed:'账户归属或快照有变化，已隐藏待核数据，请联系管理员。',
       open_day:'当日尚未结束，请选择更早的日期。',
       source_error:'千川快照读取失败，未显示数据。请重试或联系管理员。',
       no_source:'本机尚无千川日报快照，请联系管理员检查采集。',
-    }[reportState]
+    }
+    const empty=emptyMessages[reportState]
     status.textContent = !rows.length ? empty || '当日暂无已分配的账户，请向管理员核对授权范围与账户起始日期。' :
       !matches.length ? '没有匹配的账户，请调整搜索条件。' :
+      (reportState==='scope_changed'?empty+' ':'')+
       (reportState==='unreported'?'所选日期暂未上报当日消耗 · ':'')+
       '显示 '+matches.length+' / '+rows.length+' 个账户 · 未上报的日期不记作零消耗'
   }

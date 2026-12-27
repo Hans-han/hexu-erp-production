@@ -81,6 +81,14 @@ class ServerSuite(unittest.TestCase):
         d = today()
         body = dict(client="山野研究所", quality_bps=1000, first_bps=1000, customer_bps=100,
                     ref_start=str(d-14*DAY), ref_end=str(d-8*DAY), start=str(d-7*DAY), end=str(d-DAY))
+        # Create a confirmed growth case, independent of the demo generator's rates.
+        # All of this client's reference days and accounts remain complete.
+        with contextlib.closing(server.connect()) as db, db:
+            db.execute("""UPDATE ad_spend
+                          SET spend=CASE WHEN date<=? THEN 10000 ELSE 11500 END, eligible=0
+                          WHERE date BETWEEN ? AND ? AND account_id IN
+                            (SELECT account_id FROM ad_accounts WHERE client=?)""",
+                       (body["ref_end"], body["ref_start"], body["end"], body["client"]))
         path = "/api/ads/profit-preview"
         self.assertEqual(Browser().call(path, body)[0], 401)
         self.assertEqual(self.b.call(path, body, csrf=False)[0], 403)
@@ -88,6 +96,8 @@ class ServerSuite(unittest.TestCase):
         self.assertEqual(status, 200, result)
         self.assertTrue(result["complete"])
         self.assertEqual(result["material_pct"], 0.5)
+        self.assertTrue(result["met"])
+        self.assertEqual(result["growth_pct"], 15.0)
         body.update(version=result["version"], _actor="伪造")
         barrier = Barrier(2)
 

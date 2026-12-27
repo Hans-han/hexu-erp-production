@@ -20,6 +20,8 @@ def publish(partial=False,period=None):
     first,last=period or window(snap._now().date())
     days=[first+dt.timedelta(days=i) for i in range((last-first).days+1)]
     paths=[CACHE/(str(d)+'-1.json') for d in days]
+    api_paths=paths
+    paths=[p if p.is_file() else CACHE/(str(d)+'-web.json') for d,p in zip(days,api_paths)]
     missing=[str(d) for d,p in zip(days,paths) if not p.is_file()]
     if len(missing)==len(paths) or (missing and not partial):raise ValueError('仍缺 %s 天'%len(missing))
     # A gap invalidates interval estimates across it. Restrict predictions to the latest uninterrupted run.
@@ -35,12 +37,35 @@ def publish(partial=False,period=None):
         with closing(sqlite3.connect(work)) as db,db:
             db.execute('CREATE TABLE crm(line_id TEXT PRIMARY KEY,code TEXT,channel TEXT)')
             db.execute('CREATE TABLE coverage(days INTEGER,expected INTEGER,since TEXT,missing TEXT,archive INTEGER,quotes TEXT)')
+            db.execute('CREATE TABLE imported_days(day TEXT PRIMARY KEY, observed TEXT, digest TEXT)')
+            db.execute('CREATE TABLE delivery(order_no TEXT PRIMARY KEY, carrier TEXT, tracking_no TEXT, stockout_no TEXT, shipped_at TEXT, picked_at TEXT, signed_at TEXT, audited_at TEXT, company TEXT, due_cents INTEGER, source_audit TEXT, source_logistics TEXT, source_dispatch TEXT, evidence_at TEXT)')
+            db.execute('CREATE TABLE import_issues(order_no TEXT,web_order_no TEXT,ordered_at TEXT,status TEXT,sku TEXT,goods_name TEXT,qty TEXT,amount TEXT,due TEXT)')
+            seen_orders=set()
             for d,p in zip(days,paths):
                 if not p.is_file():continue
                 if p.is_symlink() or p.stat().st_mode&0o077:raise ValueError('快照权限错误')
                 part=json.loads(p.read_text())
                 rows=part['rows']
                 if part['start']!=str(d)+' 00:00:00' or part['end']!=str(d)+' 23:59:59' or part['mode']!=1 or any(r['ordered_at'][:10]!=str(d) for r in rows):raise ValueError('日期不符')
+                ids={r['order_no'] for r in rows}
+                if ids & seen_orders:raise ValueError('跨日期重复订单，停止替换快照')
+                seen_orders.update(ids)
+                web=p.name.endswith('-web.json')
+                if web:
+                    db.execute('INSERT INTO imported_days VALUES(?,?,?)',(str(d),part['observed'],part['digest']))
+                    issues=part.get('issues',[])
+                    bad={r['order_no'] for r in issues}
+                    if bad & seen_orders or any(r['ordered_at'][:10]!=str(d) for r in issues):
+                        raise ValueError('异常单跨期或重复')
+                    seen_orders.update(bad)
+                    db.executemany('INSERT INTO import_issues VALUES(:order_no,:web_order_no,:ordered_at,:status,:sku,:goods_name,:qty,:amount,:due)',issues)
+                    for r in rows:r.update(customer_code='',channel_id='')
+                if 'deliveries' in part:
+                    if {i['order_no'] for i in part['deliveries']}!=ids:raise ValueError('订单与表头不符')
+                    for i in part['deliveries']:
+                        header=dict(source_audit='',source_logistics='',source_dispatch='',evidence_at=part.get('observed',''))
+                        header.update(i)
+                        db.execute('INSERT INTO delivery VALUES(:order_no,:carrier,:tracking_no,:stockout_no,:shipped_at,:picked_at,:signed_at,:audited_at,:company,:due_cents,:source_audit,:source_logistics,:source_dispatch,:evidence_at)',header)
                 db.executemany('INSERT INTO crm VALUES(?,?,?)',[(r['line_id'],r.pop('customer_code'),r.pop('channel_id')) for r in rows])
                 db.executemany('INSERT INTO lines VALUES ('+','.join('?' for k in (*snap.COLUMNS,'words'))+')',snap._values(rows))
                 count+=len(rows)

@@ -22,8 +22,7 @@ function InventoryPicker({groups,fields,trial,selection,setSelection,choose}){
   const view=useMemo(()=>{
     const v=stockView(data,query,warehouse)
     const rank=r=>testRow(r)?2:parseUseQty(r.useQuantity)>0?0:1
-    v.rows.sort((a,b)=>rank(a)-rank(b))
-    return v
+    return {...v,rows:[...v.rows].sort((a,b)=>rank(a)-rank(b))}
   },[data,query,warehouse])
   if(loading)return <p role="status">正在读取吉客云库存…</p>
   if(error||view.state!=='ready'||view.partial||data.jackyun.report_error)return <p role="alert">

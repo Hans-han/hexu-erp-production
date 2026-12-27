@@ -747,7 +747,7 @@ def rebates(db, cutoff):
         rows.append(r)
         if r["combination"]=="highest":
             # Identically scoped rivals may coexist with nonoverlapping sets of accounts carrying the same group name.
-            scope=(r["client"],r["layer"],r["component"],key,r["product"],tuple(r["account_ids"]),r["start_date"],r["end_date"])
+            scope=(r["client"],r["layer"],r["component"],key,r["product"],tuple(r["account_ids"]),tuple(r["pooled_clients"]),r["cycle"],r["period_start"],r["period_end"])
             highest[scope].append(r)
     for candidates in highest.values():
         if any(r["candidate"] is None for r in candidates):

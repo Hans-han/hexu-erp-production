@@ -26,6 +26,24 @@ class EvidenceTests(unittest.TestCase):
     def query(self, **params):
         return read(self.path, dict(dict(source='jackyun',view='evidence'),**params))
 
+    def test_status_rollup_tracks_snapshot_revision_and_freshness(self):
+        import sales_evidence
+        self.write([sample(1)])
+        with patch.object(sales_evidence,'_scan_snapshot',wraps=sales_evidence._scan_snapshot) as scan:
+            first=self.query()
+            self.assertEqual(first['summary']['orders'],1)
+            first['summary']['orders']=999
+            self.assertEqual(self.query()['summary']['orders'],1)
+            self.assertEqual(scan.call_count,1)
+            with patch.object(snap,'_now',return_value=dt.datetime(2026,12,17,16)):
+                self.assertEqual(self.query()['state'],'stale')
+            self.assertEqual(scan.call_count,1)
+            self.write([sample(1),sample(2)])
+            self.assertEqual(self.query()['summary']['orders'],2)
+            self.assertEqual(scan.call_count,2)
+            self.query(q='SKU')
+            self.assertEqual(scan.call_count,3)
+
     def test_separate_sales_line_and_terminal_amounts(self):
         first=sample(1, totalFee=120, payment=145, receivedTotal=23, realFee=147)
         regular=first['goodsDetail'][0]

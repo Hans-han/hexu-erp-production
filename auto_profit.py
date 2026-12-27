@@ -326,7 +326,7 @@ def preview(db, data, *, demo, role, observation_only=False, contract_db=None, c
     if two_part:
         result["rebate_basis"] = "growth_increment"
         result["inputs"].update(quality_bps=None, first_bps=None)
-        result.update(material=None, material_pct=None)
+        result.update(material=None, material_pct=None, profit=None)
     elif not material_ok:
         result["inputs"]["quality_bps"] = None
         result["inputs"]["first_bps"] = None
@@ -335,28 +335,15 @@ def preview(db, data, *, demo, role, observation_only=False, contract_db=None, c
         result["total"] = None
         result["profit"] = None
         result.pop("material_summary", None)
-        # Only show discounted comparisons of the available components, never a
-        # full reward or profit based on the calculator's internal zero placeholders.
-        scenarios = result.pop("scenarios", None)
-        if scenarios and not result["unresolved"]:
-            result["known_scenarios"] = [
-                {"growth": s["growth"], "known_platform_cents": s["total"]} for s in scenarios
-            ]
-
     if not customer_ok:
         result["inputs"]["customer_bps"] = None
         result["customer"] = None
         result["profit"] = None
-        for item in result.get("scenarios") or ():
-            item["profit"] = None
 
     unresolved = result["unresolved"]
     if unresolved > 0:
         result["total"] = None
         result["profit"] = None
-        for item in result.get("scenarios") or ():
-            item["total"] = None
-            item["profit"] = None
         issues.append(f"存在 {unresolved} 项待复核数据，暂不显示总激励与利润")
 
     result["known_platform_cents"] = None
@@ -368,6 +355,6 @@ def preview(db, data, *, demo, role, observation_only=False, contract_db=None, c
     result["demo"] = demo
     result["material_source"] = material_source
     result["customer_source"] = customer_source
-    result["issues"] = issues
+    result["issues"] = list(dict.fromkeys(issues + result.get("policy_issues", [])))
     result["version"] = None
     return result

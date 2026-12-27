@@ -8,7 +8,7 @@ class PeriodTest(unittest.TestCase):
     def setUp(self):
         self.a=dict(advertiser_id="100",advertiser_name="店",company_id="10",customer="甲",mismatch=False,cost_cents=100000)
         self.b=dict(self.a,customer="乙",company_id="11")
-        self.feed=dict(version=1,days={"2026-12-01":[self.a],"2026-12-02":[dict(self.a,cost_cents=110000)]})
+        self.feed=dict(version=1,days={"2026-12-01":[self.a],"2026-12-02":[dict(self.a,cost_cents=115000)]})
         self.scope=dict(client="甲",algorithm="auto_2026",ref_start="2026-12-01",ref_end="2026-12-01",
                         start="2026-12-02",end="2026-12-02",rebate_basis="growth_increment")
 
@@ -22,12 +22,15 @@ class PeriodTest(unittest.TestCase):
         self.assertEqual(out["scope_ids"],["100"])
         self.assertTrue(out["complete"])
         self.assertEqual(out["total"],original["total"])
-        self.assertEqual((out["growth"],out["increment"],out["total"]),(733,150,883))
+        self.assertEqual((out["growth"],out["increment"],out["total"]),(1150,225,1375))
         self.assertIsNone(out["material"])
         self.assertIsNone(out["profit"])
         self.assertIn("1 户",out["scope_notice"])
-        self.assertEqual(self.run_case(supplement_customer_bps=100)["profit"],-217)
-        self.assertEqual(self.run_case(supplement_customer_bps=0)["profit"],883)
+        for rate, expected in ((100,1150),(0,0)):
+            with self.subTest(rate=rate):
+                supplement = self.run_case(supplement_customer_bps=rate)
+                self.assertEqual((supplement["customer"],supplement["total"]), (expected,1375))
+                self.assertIsNone(supplement["profit"])
         self.assertEqual(len(agent_read.profit_directory(self.feed)),3)
         self.assertEqual(len(agent_feed.historical_directory(self.feed,end_day=self.scope["end"])),1)
         for params in (dict(account_id="121"),dict(client="乙"),dict(rebate_basis="other"),dict(supplement_customer_bps=10001)):
@@ -42,7 +45,7 @@ class PeriodTest(unittest.TestCase):
         d["2026-12-10"]=d.pop("2026-12-02")
         d["2026-12-05"]=[dict(self.a,advertiser_id="101")]
         d["2026-12-06"]=[dict(self.b,advertiser_id="101")]
-        self.assertEqual(self.run_case(start="2026-12-10",end="2026-12-10")["total"],883)
+        self.assertEqual(self.run_case(start="2026-12-10",end="2026-12-10")["total"],1375)
         d["2026-12-10"]*=2
         with self.assertRaises(ValueError):
             self.run_case(start="2026-12-10",end="2026-12-11")
@@ -56,7 +59,9 @@ class PeriodTest(unittest.TestCase):
         self.assertIsNone(self.run_case()["total"])
         self.feed["days"]["2026-12-01"]=[dict(self.a,cost_cents=0)]
         result=self.run_case()
-        self.assertEqual([s["total"] for s in result["scenarios"]],[1155,1925])
+        self.assertTrue(result["policy_pending"])
+        self.assertEqual((result["growth"],result["increment"]), (None,1725))
+        self.assertNotIn("scenarios",result)
         self.assertIsNone(result["total"])
         self.assertIsNone(result["version"])
         with patch.dict(os.environ,ERP_REBATE_AGENT_ID="111"):

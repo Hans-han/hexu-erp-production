@@ -1,9 +1,13 @@
+import SmartSelect from './SmartSelect.jsx'
 import {hasModule} from './moduleAccess.js'
-import React,{useEffect,useState} from 'react'
+import React,{useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {useRead,post} from './liveApi.js'
 import {Button,Drawer} from './ui.jsx'
 import './salesCatalog.css'
 const endpoint='/api/sales-desk'
+const primaryFilters=['待处理','可确认','已处理']
+const detailFilters=['全部','原单与ERP价差','原单与报价价差','缺报价','客户无报价','报价待核','同价','待确认开票','档案待核','已记录']
+const focusedWidth='(max-width: 1100px)'
 const invoiceOptions=['普票','专票','无需开票']
 const price=n=>n==null?'未取到':'¥'+Number(n).toFixed(2)
 const yuan=n=>n==null?'':(n/100).toFixed(2)
@@ -66,12 +70,51 @@ function PriceOverview({item,writable,editing,toggleEdit,saveDraft,onDirty}){
 }
 export default function SalesCatalog({initialQuery="",initialLine="",page,session,openDesk,back,go,canArchive}){
  const product=page==='my_products',admin=session.role==='admin'
- const [filter,setFilter]=useState('全部'),[brand,changeBrand]=useState('')
+ const [filter,setFilter]=useState(()=>product||initialQuery||initialLine?'全部':'待处理'),[brand,changeBrand]=useState('')
  const [selected,setSelected]=useState([]),[invoice,setInvoice]=useState([]),[choices,setChoices]=useState({}),[batchBusy,workingBatch]=useState(false)
  const [offset,skip]=useState(0),[term,input]=useState(initialQuery),[q,query]=useState(initialQuery)
  const [focus,choose]=useState(null),[value,change]=useState(''),[busy,setBusy]=useState(false),[msg,say]=useState('')
  const {data,error,retry}=useRead(endpoint+'?'+new URLSearchParams({view:page,filter,offset,q,brand,line:q===initialQuery&&offset===0?initialLine:''}),{auto:true,paused:!!focus})
  const [draft,setDraft]=useState(null),[draftDirty,setDraftDirty]=useState(false),[confirmBusy,setConfirmBusy]=useState('')
+ const jumpBack=useRef(null), detailHeading=useRef(null)
+ const focusId=focus?.line_id
+ const position=focusId&&data?data.rows.findIndex(x=>x.line_id===focusId):-1
+ const listRef=useRef(null)
+ function step(delta){
+  const row=data?.rows[position+delta]
+  if(position<0||!row||!leave())return
+  choose(row);change(row.memo);setDraft(null);setDraftDirty(false);say('')
+ }
+ useLayoutEffect(()=>{
+  if(!focusId||product)return
+  const panel=detailHeading.current?.closest('aside')
+  if(panel)panel.scrollTop=0
+  if(!window.matchMedia?.(focusedWidth).matches){
+   listRef.current?.querySelector('.sc-item[aria-pressed=true]')?.scrollIntoView?.({block:'nearest'})
+  }
+ },[focusId,product])
+ useLayoutEffect(()=>{
+  if(product||!window.matchMedia?.(focusedWidth).matches)return
+  if(focusId){
+   const h=detailHeading.current
+   if(h){h.focus({preventScroll:true});h.scrollIntoView({block:'nearest'})}
+  }else if(jumpBack.current){
+   const {anchor,scroll,top,left}=jumpBack.current
+   jumpBack.current=null
+   if(anchor?.isConnected){
+    anchor.focus({preventScroll:true})
+    for(const [el,y,x] of scroll){el.scrollTop=y;el.scrollLeft=x}
+    if(window.scrollX!==left||window.scrollY!==top)window.scrollTo(left,top)
+   }
+  }
+ },[focusId,product])
+ function rememberAnchor(anchor){
+   if(product||!window.matchMedia?.(focusedWidth).matches)return
+   const scroll=[]
+   for(let node=anchor.parentElement;node;node=node.parentElement)
+    if(node.scrollHeight>node.clientHeight||node.scrollWidth>node.clientWidth)scroll.push([node,node.scrollTop,node.scrollLeft])
+   jumpBack.current={anchor,scroll,top:window.scrollY,left:window.scrollX}
+ }
  const writable=session.desk_writes?.includes(endpoint)
  const available=(data?.rows||[]).filter(row=>row.batch_eligible)
  const isPicked=row=>selected.some(entry=>entry.line_id===row.line_id&&entry.signature===row.signature)
@@ -100,15 +143,14 @@ export default function SalesCatalog({initialQuery="",initialLine="",page,sessio
   if(batchBusy||invoice.some(row=>!invoiceOptions.includes(choices[row.line_id])))return
   workingBatch(true);say('')
   const complete=[];let problem=''
-  for(const invoice_kind of invoiceOptions){
+  try{
+   const decisions=Object.fromEntries(invoice.map(row=>[row.line_id,choices[row.line_id]]))
+   const invoice_kind=choices[invoice[0].line_id]
    const need_invoice=invoice_kind!=='无需开票'
-   const rows=invoice.filter(row=>choices[row.line_id]===invoice_kind)
-   if(!rows.length)continue
-   try{
-    await post(endpoint,{action:'crosscheck',operation:'invoice_decision',entries:entries(rows),need_invoice,...(need_invoice?{invoice_kind}:{}),request_id:crypto.randomUUID()})
-    complete.push(...rows.map(row=>row.line_id))
-   }catch(e){problem=e.message}
-  }
+   const selection=new Set(Object.values(decisions)).size>1?{decisions}:{need_invoice,...(need_invoice?{invoice_kind}:{})}
+   await post(endpoint,{action:'crosscheck',operation:'invoice_decision',entries:entries(invoice),...selection,request_id:crypto.randomUUID()})
+   complete.push(...invoice.map(row=>row.line_id))
+  }catch(e){problem=e.message}
   const done=new Set(complete)
   setInvoice(current=>current.filter(row=>!done.has(row.line_id)))
   choose(current=>current&&done.has(current.line_id)?{...current,invoice_decision:choices[current.line_id],invoice_eligible:false}:current)
@@ -132,7 +174,9 @@ export default function SalesCatalog({initialQuery="",initialLine="",page,sessio
  useEffect(()=>{if(initialPending&&data){setInitialPending(false);const row=data.rows.find(x=>x.line_id===initialLine);if(row){choose(row);change(row.memo)}}},[initialPending,initialLine,data])
  function leave(){return !busy&&!batchBusy&&!confirmBusy&&((!draftDirty&&(!focus||value===focus.memo))||confirm('放弃还没保存的价格建议或校对意见？'))}
  function abandon(){return leave()&&(!invoice.length||confirm('先离开？已确认的价格会保留，尚未保存的开票选择不会登记。'))}
- function reset(){choose(null);setDraft(null);setDraftDirty(false);change('');say('');setSelected([])}
+ function reset(keepSelection=false){choose(null);setDraft(null);setDraftDirty(false);change('');say('');if(!keepSelection){setSelected([]);jumpBack.current=null}}
+ function filterBy(key){if(key!==filter&&leave()){reset();setFilter(key);skip(0)}}
+ const countLabel=key=>data?.counts?.[key]??'—'
  async function save(){
   if(!value.trim()||busy)return
   setBusy(true)
@@ -141,22 +185,29 @@ export default function SalesCatalog({initialQuery="",initialLine="",page,sessio
    reset();say(product?'已保存个人产品备注':'已写入订单备注，原单和价格未变');retry()
   }catch(e){say(e.message)}finally{setBusy(false)}
  }
- return <Drawer title={product?'产品管理':'订单校对'} onClose={()=>{if(abandon())back()}} className="sc-page" canLeave={abandon}
+ return <Drawer title={product?'产品管理':'订单校对'} onClose={()=>{if(abandon())back()}} className={'sc-page'+(!product&&focus?' sc-check-focused':'')} canLeave={abandon}
   subtitle={product?'按本人订单归集商品与规格 · 可维护个人产品备注':admin?'报价与订单按客户编号、渠道、货号及规格核对':'仅本人订单 · 校对意见记录在订单备注中'}>
+  <div className="sc-controls">
   {data?.stats&&<div className="sc-report"><strong>历史报价核对 · 11 月 25 日至 12 月 24 日</strong>
    <div>已找到报价 {data.stats['一致']+data.stats['价差']} 行　原单与报价同价 {data.stats['一致']} 行　原单与报价价差 {data.stats['价差']} 行</div>
    <small>已排除取消和赠品。下方只展示系统内订单快照，按双单号、货号与规格关联。</small></div>}
   <form className="row sc-search" onSubmit={e=>{e.preventDefault();if(leave()){reset();query(term.trim());skip(0)}}}>
    <input type="search" aria-label="查找商品或订单" placeholder={product?'品名、货号、品牌或条码':'订单号、网店单号、商品或品牌'} value={term} onChange={e=>input(e.target.value)} maxLength={80}/>
-   {!product&&<label className="sc-brand-filter">品牌 <select aria-label="品牌筛选" value={brand} onChange={e=>{if(leave()){reset();changeBrand(e.target.value);skip(0)}}}>
-    <option value="">全部品牌</option>
-    {brand&&!(data?.brands||[]).some(b=>b.name===brand)&&<option value={brand}>{brand}</option>}
-    {(data?.brands||[]).map(b=><option key={b.name} value={b.name}>{b.name}（{b.orders} 单 / {b.lines} 行）</option>)}
-   </select></label>}
+   {!product&&<label className="sc-brand-filter">品牌 <SmartSelect label="品牌筛选" value={brand} onChange={v=>{if(leave()){reset();changeBrand(v);skip(0)}}}
+    options={[{value:'',label:'全部品牌'},...(brand&&!data?.brands?.some(b=>b.name===brand)?[{value:brand,label:brand}]:[]),
+     ...(data?.brands||[]).map(b=>({value:b.name,label:b.name+'（'+b.orders+' 单 / '+b.lines+' 行）'}))]}/></label>}
    <Button type="submit" kind="primary">查找</Button>
   </form>
-  {data?.counts&&<div className="sc-tabs">{(product?['全部','档案待核','已记录']:['全部','原单与ERP价差','原单与报价价差','缺报价','客户无报价','报价待核','同价','待确认开票','档案待核','已记录']).map(k=>
-   <button key={k} aria-pressed={filter===k} onClick={()=>{if(leave()){reset();setFilter(k);skip(0)}}}>{k} <b>{data.counts[k]??0}</b></button>)}</div>}
+  {product?<div className="sc-tabs" role="group" aria-label="产品过滤">{['全部','档案待核','已记录'].map(k=>
+    <button key={k} type="button" aria-pressed={filter===k} onClick={()=>filterBy(k)}>{k} <b>{countLabel(k)}</b></button>)}</div>:
+   <div className="sc-filters" aria-label="订单校对筛选">
+    <div className="sc-segments" role="group" aria-label="处理进度">{primaryFilters.map(k=>
+     <button key={k} type="button" aria-pressed={filter===k} onClick={()=>filterBy(k)}>{k} <b>{countLabel(k)}</b></button>)}</div>
+    <label className="sc-detailed">详细筛选 <select aria-label="详细筛选" value={detailFilters.includes(filter)?filter:''} onChange={e=>e.target.value&&filterBy(e.target.value)}>
+     <option value="">选择细项</option>{detailFilters.map(k=><option key={k} value={k}>{k}（{countLabel(k)}）</option>)}
+    </select></label>
+   </div>}
+  </div>
   {msg&&<div className="row"><p role="status">{msg}</p>{msg.startsWith('已登记 ')&&<Button onClick={()=>go({page:'trade',view:'orders'})}>查看分销订单</Button>}</div>}
   {invoice.length>0&&<section className="sc-invoice-prompt" aria-label="是否开票">
     <div className="between"><h3>是否开票</h3><Button disabled={batchBusy} onClick={()=>{setInvoice([]);setChoices({})}}>稍后决定</Button></div>
@@ -170,25 +221,26 @@ export default function SalesCatalog({initialQuery="",initialLine="",page,sessio
      </select></label>)}</div>
     <Button kind="primary" disabled={batchBusy||invoice.some(row=>!invoiceOptions.includes(choices[row.line_id]))} onClick={recordInvoice}>保存开票选择</Button>
   </section>}
-  {!product&&writable&&data&&<section className="sc-batch" aria-label="批量订单校对">
-    <label><input type="checkbox" aria-label="全选本页可确认明细" checked={available.length>0&&picked.length===available.length}
-      disabled={batchBusy||!available.length||!!invoice.length} onChange={e=>setSelected(e.target.checked?entries(available):[])}/> 全选本页可确认明细</label>
-    <span>{brand?brand+' · ':''}筛选结果 {data.total} 行；本页可确认 {available.length} 行，已选 {picked.length} 行</span>
-    <Button kind="primary" disabled={!picked.length||batchBusy||!!invoice.length||draftDirty} title={draftDirty?'请先保存或取消当前价格建议':undefined} onClick={confirmBatch}>批量确认同价</Button>
+  {!product&&writable&&data&&picked.length>0&&<section className="sc-batch" aria-label="批量订单校对">
+    <strong role="status">本页已选 {picked.length} 行</strong>
+    <Button disabled={batchBusy} onClick={()=>setSelected([])}>取消选择</Button>
+    <Button kind="primary" disabled={batchBusy||!!invoice.length||draftDirty} title={draftDirty?'请先保存或取消当前价格建议':undefined} onClick={confirmBatch}>批量确认同价</Button>
   </section>}
   {error?<p role="alert">{error} <Button onClick={retry}>重试</Button></p>:!data?<p role="status">正在读取授权订单…</p>:
-   <div className={'sc-grid'+(focus?' sc-open':'')}><div>
+   <div className={'sc-grid'+(focus?' sc-open':'')}><div className="sc-list" ref={listRef}>
+    {!product&&<div className="sc-list-summary"><span>{brand?brand+' · ':''}筛选结果 {data.total} 行{writable?'；本页可确认 '+available.length+' 行':''}</span>
+     {writable&&available.length>0&&<label><input type="checkbox" aria-label="全选本页可确认明细" checked={picked.length===available.length} disabled={batchBusy||!!invoice.length} onChange={e=>setSelected(e.target.checked?entries(available):[])}/> 全选本页</label>}</div>}
     {!data.total&&<p className="sub">当前范围内没有符合条件的{product?'商品':'订单行'}。</p>}
     {data.rows.map(x=><section className={product?'':'sc-price-card'} key={x.line_id}>
      {!product&&writable&&x.batch_eligible&&<label className="sc-row-pick"><input type="checkbox"
       aria-label={'选中订单明细 '+x.order_no+' '+(x.goods_name||x.sku)} checked={isPicked(x)} disabled={batchBusy||!!invoice.length}
       onChange={e=>{const on=e.target.checked;setSelected(current=>on?[...current.filter(line=>line.line_id!==x.line_id),...entries([x])]:current.filter(line=>line.line_id!==x.line_id))}}/> 加入本页批量校对</label>}
-     <button className="sc-item" aria-pressed={focus?.line_id===x.line_id} onClick={()=>{if(leave()){if(focus?.line_id!==x.line_id){setDraft(null);setDraftDirty(false)}choose(x);change(x.memo);say('')}}}>
+     <button className="sc-item" aria-pressed={focus?.line_id===x.line_id} onClick={e=>{if(leave()){if(focus?.line_id!==x.line_id){rememberAnchor(e.currentTarget);setDraft(null);setDraftDirty(false)}choose(x);change(x.memo);say('')}}}>
      <span><strong>{x.goods_name||x.sku}</strong><small>{[x.brand,x.sku,x.spec].filter(Boolean).join(' · ')}</small>
-      {!product&&<small>{x.order_no} · {x.ordered_at.slice(0,10)}</small>}{x.memo&&<small>已记录 · {x.memo}</small>}</span>
+      {!product&&<small>吉客云 {x.order_no} · {x.ordered_at.slice(0,10)}</small>}{!product&&x.web_order_no&&<small>网店 {x.web_order_no}</small>}{x.memo&&<small>已记录 · {x.memo}</small>}</span>
      <span className={x.state==='价差'&&!product?'sc-diff':''}>{product?x.count+' 行订单':x.state==='价差'?'原单与报价价差':x.state}
-     <small>{product?(x.issue?'档案待核':'查看详情'):('原单 '+price(x.source_sale_unit_cents==null?null:x.source_sale_unit_cents/100))}</small>
-     {!product&&x.quote&&<small>客户专属报价 {price(x.quote)}（另列）</small>}</span></button>
+     <small>{product?(x.issue?'档案待核':'查看详情'):focusId===x.line_id?'正在核对':'查看详情 ›'}</small>
+     {!product&&x.quote!=null&&<small>客户专属报价 {price(x.quote)}（另列）</small>}</span></button>
      {!product&&<div className="sc-line-price">
        <span>吉客云原单价 <strong>{price(x.source_sale_unit_cents==null?null:x.source_sale_unit_cents/100)}</strong></span>
        <span>ERP 销售单价 <strong>{price(x.local_sale_unit_cents==null?null:x.local_sale_unit_cents/100)}</strong></span>
@@ -202,7 +254,12 @@ export default function SalesCatalog({initialQuery="",initialLine="",page,sessio
      <Button disabled={offset+30>=data.total} onClick={()=>{if(leave()){reset();skip(offset+30)}}}>下一页</Button></div>
    </div>
    {focus&&<aside className={product?'':'sc-check-detail'} aria-label={product?'产品档案':'校对明细'}>
-    <div className="between sc-detail-head"><h3>{product?'产品档案':'校对明细'}</h3><Button onClick={()=>{if(leave())reset()}}>收起</Button></div>
+    <div className="between sc-detail-head"><h3 ref={detailHeading} tabIndex={-1}>{product?'产品档案':'校对明细'}</h3><Button onClick={()=>{if(leave())reset(true)}}>{product?'收起':'返回列表'}</Button></div>
+    {!product&&position>=0&&<div className="hx-step" aria-label="本页连续核对">
+     <Button disabled={position===0||busy||batchBusy||!!confirmBusy} onClick={()=>step(-1)}>上一条</Button>
+     <small role="status">本页 {position+1} / {data.rows.length}</small>
+     <Button disabled={position+1>=data.rows.length||busy||batchBusy||!!confirmBusy} onClick={()=>step(1)}>下一条</Button>
+    </div>}
     {product?<><strong>{focus.goods_name}</strong><p>规格　{focus.spec||'未提供'}<br/>条码　{focus.barcode||'未提供'}<br/>品牌　{focus.brand||'待核对'}</p>
       <p>最近订单　{focus.order_no}<br/>网店订单　{focus.web_order_no||'未提供'}</p></>:<>
      <PriceOverview key={focus.line_id+':'+focus.signature} item={focus} writable={writable} editing={draft===focus.line_id}

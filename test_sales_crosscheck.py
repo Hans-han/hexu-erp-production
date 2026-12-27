@@ -150,6 +150,28 @@ class CardPrice(TestCase):
                 project.reset_mock()
                 self.assertEqual(query(filter='同价')['rows'][0]['price_review']['operation'],'confirm')
                 self.assertEqual(project.call_count,2)
+                # Production-size representation: same count, exact price/
+                # audit signatures, brand and pinned-order behavior.
+                expected=[query(**params) for params in ({},{'filter':'同价'},{'brand':'品牌','line':'B'},{'filter':'已处理'},{'offset':1},{'line':'B','offset':1})]
+                with patch.object(sales_catalog,'_MAX_WARM_ROWS',1),patch.object(sales_catalog,'_ADMIN_WARM',None):
+                    cases=({}, {'filter':'同价'}, {'brand':'品牌','line':'B'}, {'filter':'已处理'}, {'offset':1}, {'line':'B','offset':1})
+                    self.assertEqual([query(**params) for params in cases],expected)
+                    project.reset_mock()
+                    query(filter='同价')
+                    self.assertEqual(project.call_count,1)
+                    self.assertEqual(query(q='样品')['counts']['全部'],2)
+                    self.assertEqual(query(q='样品',offset=1)['rows'][0]['line_id'],'B')
+                    # Earlier edit to A's source invalidated its prior note.
+                    self.assertEqual(query(q='复核记录')['total'],0)
+                    self.db.execute('UPDATE local_sales_checks SET signature=? WHERE line=?',
+                                    (query(q='web-123')['rows'][0]['signature'],'A'))
+                    self.db.commit()
+                    self.assertEqual(query(q='复核记录')['total'],1)
+                    self.assertEqual(query(q='web-124')['rows'][0]['line_id'],'B')
+                    self.assertEqual(query(q='不存在')['total'],0)
+                    self.db.execute("DELETE FROM local_price_review_events")
+                    self.db.commit()
+                    self.assertFalse(query(filter='同价')['rows'][0]['price_confirmed'])
 
 
 class BatchFlow(TestCase):
@@ -189,18 +211,52 @@ class BatchFlow(TestCase):
         return self.f.admin.call(self.url,dict(action='crosscheck',operation=op,
             request_id='case-'+op+'-0123456789',entries=entries,**extra),expected=expected)
 
+    def test_indexed_search_keeps_cross_brand_hits_and_order(self):
+        import sqlite3
+        from qa.sales_catalog import _search_index
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.execute('CREATE TABLE lines(line_id,order_no,web_order_no,sku,goods_name,spec,barcode)')
+        db.executemany('INSERT INTO lines VALUES(?,?,?,? ,?,?,?)',[
+            ('1','A','','SKU','普通','',''),('2','B','','','甲牌 联名','',''),('3','B','','','普通','','')])
+        index=dict(total={'全部':['2','3','1']},by_brand={'甲牌':{'全部':['1']},'乙牌':{'全部':['2','3']}},
+                   brands=[dict(name='甲牌',orders=1,lines=1),dict(name='乙牌',orders=1,lines=2)])
+        result=_search_index(db,'*',index,'甲牌')
+        self.assertEqual(result['total']['全部'],['2','1'])
+        self.assertEqual(result['by_brand']['乙牌']['全部'],['2'])
+        self.assertEqual(_search_index(db,'*',index,'sku')['total']['全部'],['1'])
+        self.assertEqual(len(index['total']['全部']),3)
+
+    def test_mixed_decisions_are_one_batch(self):
+        entries=self.entries()
+        self.post('batch_confirm',entries)
+        a,b=[r['line_id'] for r in entries]
+        for bad in ({a:'专票'},{a:'专票',b:'未知'}):
+            self.post('invoice_decision',entries,expected=400,decisions=bad)
+            self.assertEqual(self.get(filter='待确认开票')['total'],2)
+        self.post('invoice_decision',entries,decisions={a:'普票',b:'无需开票'})
+        self.assertEqual([r['invoice_decision'] for r in self.get()['rows']],['普票','无需开票'])
+
     def test_brand_batch_and_actual_invoice_choices(self):
         self.assertEqual(self.get()['brands'],[dict(name='样例品牌',orders=2,lines=2)])
         self.assertEqual(self.get(brand='样例品牌')['total'],2)
         self.assertEqual(self.get(brand='样例')['total'],0)
+        self.assertEqual({k:self.get()['counts'][k] for k in ('待处理','可确认','已处理')},
+                         {'待处理':0,'可确认':2,'已处理':0})
+        self.assertEqual(self.get(filter='可确认',brand='样例品牌')['total'],2)
+        self.assertEqual(self.get(filter='可确认',offset=30)['rows'],[])
         entries=self.entries()
         self.post('invoice_decision',entries,expected=400,need_invoice=True,invoice_kind='专票')
         self.assertEqual(self.post('batch_confirm',entries)['count'],2)
         self.assertEqual(self.get(filter='待确认开票')['total'],2)
+        self.assertEqual(self.get(filter='待处理')['total'],2)
+        self.assertEqual(self.get(filter='可确认')['total'],0)
         self.post('invoice_decision',entries[:1],need_invoice=True,invoice_kind='专票')
         self.post('invoice_decision',entries[1:],need_invoice=False)
         self.assertEqual([r['invoice_decision'] for r in self.get()['rows']],['专票','无需开票'])
         self.assertEqual(self.get(filter='待确认开票')['total'],0)
+        self.assertEqual(self.get(filter='已处理')['total'],2)
+        self.assertEqual(self.get(filter='待处理')['total'],0)
         self.assertEqual(self.f.line(1)['line']['invoice_kind'],'专票')
         self.assertEqual(self.f.line(0)['line']['invoice_need'],'none')
         self.assertIsNone(self.f.line(1)['line']['invoice'])

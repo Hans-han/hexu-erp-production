@@ -349,6 +349,14 @@ def pending_keys(ledger,src,version,clauses,args,stale,*,pricing='pending'):
                        (*args,cutoff[0]+' 23:59:59',*excluded))
     evidence = sales_review.Evidence() if pricing=='review' else None
     scan = ReferenceScan(src,fields) if pricing=='review' else None
+    # A known SKU absent from both sources cannot receive a supply price.
+    # Still inspect missing SKUs (inventory can resolve them) and every SKU
+    # with a possible price through the normal customer/date/contract logic.
+    priced_skus=None
+    if pricing=='review':
+        known=ledger.execute('SELECT sku FROM sd_rules UNION SELECT sku FROM sd_contract_prices LIMIT 50001').fetchall()
+        if len(known)<=50000:
+            priced_skus={r[0] for r in known}
     # Already priced IDs stay excluded even after the live source has changed.
     while True:
         batch=cursor.fetchmany(280)
@@ -363,10 +371,14 @@ def pending_keys(ledger,src,version,clauses,args,stale,*,pricing='pending'):
                                            [r['line_id'] for r in batch])}
         rows = [row for row in batch if row['line_id'] not in booked]
         if pricing == 'review':
-            hints = suggestions(ledger,[order_snapshot._checked_row(dict(row)) for row in rows],
-                                evidence=evidence,scan=scan)
-            for key,hint in hints.items():
-                if hint['review_issues']:
+            checked=[order_snapshot._checked_row(dict(row)) for row in rows]
+            needs_supply={r['line_id'] for r in checked
+                          if priced_skus is not None and r['sku'] and r['sku'] not in priced_skus}
+            hints=suggestions(ledger,[r for r in checked if r['line_id'] not in needs_supply],
+                              evidence=evidence,scan=scan)
+            for row in checked:
+                key=row['line_id']
+                if key in needs_supply or (key in hints and hints[key]['review_issues']):
                     yield (key,)
         else:
             for row in rows:

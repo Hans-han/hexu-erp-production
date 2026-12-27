@@ -29,14 +29,14 @@ class AgencyWorkflow(unittest.TestCase):
         self.call('/api/login', credentials, user=self.finance)
         self.start, self.day = '2025-11-29', '2025-11-30'
         self.call('/api/ads/accounts',dict(client='甲',account_id='101',wallet_id='W',start_date=self.start))
-        for day, amount in [(self.start,10000000),(self.day,11000000)]:
+        for day, amount in [(self.start,9500000),(self.day,11000000)]:
             self.call('/api/ads/spend',dict(account_id='101',date=day,spend=amount,eligible=amount))
         with closing(server.connect()) as db, db:
             qianchuan_import.apply_daily(db,[dict(advertiser_id='101',day=self.day,cost_cents=11000000)])
         self.policy = dict(client='甲',name='测试合同',start_date=self.start,end_date=self.day,
                            product='巨量千川',mode='flat',tiers=[dict(min=0,bps=100)])
         self.call('/api/ads/policies',dict(self.policy, policy_id='P',account_ids=['101']))
-        self.receipt = dict(policy_id='P',date=self.start,amount=220000,expected_version=0)
+        self.receipt = dict(policy_id='P',date=self.start,amount=215000,expected_version=0)
         self.edit = dict(advertiser_id='101',day=self.day,cost_cents=12000000,
                          expected_version=0,reason='模拟平台修订')
 
@@ -57,8 +57,8 @@ class AgencyWorkflow(unittest.TestCase):
             self.assertEqual(result['profit'],profit)
             self.call('/api/ads/profits',dict(quote,version=result['version']))
             return result['version']
-        old = save(33333)
-        self.assertEqual(self.call(overview)['profit'],33333)
+        old = save(77500)
+        self.assertEqual(self.call(overview)['profit'],77500)
         self.call('/api/reconcile', self.edit)
         pending = self.call(overview)
         self.assertIsNone(pending['profit'])
@@ -79,11 +79,11 @@ class AgencyWorkflow(unittest.TestCase):
         self.assertEqual((stale['known'],stale['profit'],stale['snapshots'][0]['status']),
                          (12000000,None,'待重算'))
         self.call('/api/ads/profits',dict(quote,version=old),409)
-        save(90000)
+        save(97500)
         result = self.call(overview)
-        self.assertEqual((result['profit'],result['covered'],result['included']),(90000,12000000,1))
+        self.assertEqual((result['profit'],result['covered'],result['included']),(97500,12000000,1))
         self.assertEqual([r['status'] for r in result['snapshots']],['计入','待重算'])
-        self.assertEqual(result['snapshots'][1]['profit'],33333)
+        self.assertEqual(result['snapshots'][1]['profit'],77500)
         self.call('/api/ads/confirmations',self.receipt)
         self.assertEqual(self.call('/api/ads/rebates?date='+self.day)['rows'][0]['difference'],0)
         self.assertEqual(self.call(control+'?through='+self.day)['preflight']['missing_days'],0)
@@ -135,7 +135,7 @@ class AgencyWorkflow(unittest.TestCase):
                      json.dumps(legacy, ensure_ascii=False)))
         self.call('/api/ads/profits', dict(quote, version=current['version']))
         view = self.call('/api/agency-overview?day=' + self.day)
-        self.assertEqual((view['included'], view['profit'], view['covered']), (1, 33333, 11000000))
+        self.assertEqual((view['included'], view['profit'], view['covered']), (1, 77500, 11000000))
         self.assertEqual([s['status'] for s in view['snapshots']], ['计入', '待重算', '待重算', '待重算'])
 
 
@@ -160,8 +160,9 @@ class AgencyScale(unittest.TestCase):
                     ads.account(db, dict(account_id=key,client=client,wallet_id=client,start_date='2025-11-01'))
                     for i in range(1,31):
                         day=f'2025-11-{i:02d}'
-                        ads.spend_row(db,dict(account_id=key,date=day,spend=100000,eligible=80000))
-                        staged.append(dict(advertiser_id=key,day=day,cost_cents=100000))
+                        amount=100000 if i<=15 else 115000
+                        ads.spend_row(db,dict(account_id=key,date=day,spend=amount,eligible=80000))
+                        staged.append(dict(advertiser_id=key,day=day,cost_cents=amount))
                 quote=dict(client=client,ref_start='2025-11-01',ref_end='2025-11-15',
                            start='2025-11-16',end='2025-11-30',quality_bps=1000,
                            first_bps=1000,customer_bps=25)
@@ -172,15 +173,15 @@ class AgencyScale(unittest.TestCase):
             view=agency_overview.overview(db,'2025-11-30')
             self.assertEqual(db.total_changes,before)
             json.dumps(view,allow_nan=False)
-            self.assertEqual((len(view['customers']),view['posted'],view['spend']),(40,200,20000000))
-            self.assertEqual((view['month']['posted'],view['month']['spend']),(6000,600000000))
-            self.assertEqual((view['included'],view['covered'],view['profit']),(40,300000000,750000))
+            self.assertEqual((len(view['customers']),view['posted'],view['spend']),(40,200,23000000))
+            self.assertEqual((view['month']['posted'],view['month']['spend']),(6000,645000000))
+            self.assertEqual((view['included'],view['covered'],view['profit']),(40,345000000,4987480))
             self.assertFalse(view['pending'])
-            reconciliation.correct(db,dict(staged[-1],expected_version=0,cost_cents=100001,
+            reconciliation.correct(db,dict(staged[-1],expected_version=0,cost_cents=115001,
                                            reason='复核一分钱',_actor='模拟运营'))
             view=agency_overview.overview(db,'2025-11-30')
-            self.assertEqual((len(view['pending']),view['included'],view['profit']),(1,39,731250))
-            self.assertEqual((view['known'],view['month']['known']),(20000000,600000000))
+            self.assertEqual((len(view['pending']),view['included'],view['profit']),(1,39,4862793))
+            self.assertEqual((view['known'],view['month']['known']),(23000000,645000000))
 
     def test_legacy_db_upgrade_and_idempotency(self):
         import sqlite3

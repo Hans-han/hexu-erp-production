@@ -1,0 +1,1 @@
+export const salesNames={sales:'销售单与开票申请（必选）',collection:'应收跟进',performance:'销售业绩',after:'售后工单办理',orders_excel:'订单导出',order_assistant:'业务助手 · 授权订单',my_products:'产品管理',crosscheck:'订单校对',materials:'个人资料空间',sales_follow:'客户跟进与订单进度',my_clients:'客户档案',my_quotes:'销售报价单',repurchase:'复购提醒'}

@@ -5,7 +5,7 @@ import './invoiceRequest.css'
 
 const stages={
   none:['未申请','gray'], pending:['待财务审核','amber'], returned:['已退回','red'],
-  ready:['待开票','green'], handoff:['待回录','blue'], issued:['已开票','green'], blocked:['暂不可申请','amber']
+  ready:['待开票','green'], handoff:['待回录','info'], issued:['已开票','green'], blocked:['暂不可申请','amber']
 }
 const chosenKind=row=>row.invoice_kind||({normal:'普票',special:'专票'})[row.invoice_need]
 const kinds=['普票','专票']
@@ -77,6 +77,7 @@ function Item({row,readOnly}){
     {row.timeline?.length>0?<ol className="ir-timeline" aria-label="本次开票进度">
       {row.timeline.map(step=><li key={step.label}><b>{step.label}</b><span>{step.actor}</span><time>{step.day}</time></li>)}
     </ol>:req&&<p className="sub">{[req.actor,req.day,'提交申请'].filter(Boolean).join(' · ')}</p>}
+    {req?.batch&&<small>申请批次 · {req.batch}</small>}
     {readOnly&&req&&<p>{[req.kind,req.title,req.note].filter(Boolean).join(' · ')}</p>}
     {req?.reason&&<p className="ir-warning">退回原因　{req.reason}</p>}
     {row.hold&&<p className="ir-warning">{row.hold}</p>}
@@ -107,15 +108,16 @@ export default function InvoiceRequest({items,version,close,onSaved}){
     lock.current=true
     setBusy(true)
     const entries=groups.flatMap(g=>g.rows.map(row=>({line_id:row.line_id,...draftFor(g),note:draftFor(g).note.trim()})))
+    let result
     try{
-      const result=await post('/api/sales-desk',{action:'invoice_request',version,entries})
+      result=await post('/api/sales-desk',{action:'invoice_request',version,entries})
       if(result.count!==entries.length)throw Error('未能确认全部申请，请刷新销售订单核对。')
     }catch(e){
       setBusy(false)
       setProblem(e.message)
       return
     }
-    onSaved()
+    onSaved(result)
     close()
   }
   const title=!apply?'开票进度':items.length>1?'批量申请开票':items[0].status==='returned'?'重新申请开票':'申请开票'
@@ -134,6 +136,10 @@ export default function InvoiceRequest({items,version,close,onSaved}){
       <span>{apply?'本次申请金额':'销售净额'}</span><strong>{money(total)}</strong>
       <p>{apply?'按退款后净额申请，提交后由财务审核。':'按销售明细显示当前退款后净额。'}</p>
     </div>
+    {apply&&<div className="ir-check" role="status"><strong>送审前校对</strong>
+      <p>{items.length} 行已通过订单、核价记录与售后净额检查。{incomplete?'还有 '+incomplete+' 组抬头或票种待确认。':'票种和抬头已齐。'}</p>
+      <small>提交后进入财务待审核。进项、销项品名及整票金额由财务复核。</small>
+    </div>}
     {groups.map((g,index)=><fieldset className="ir-group" key={g.key} disabled={busy||!!problem}>
       <legend>{g.client||'待核对客户'}</legend>
       {g.rows.map(row=><Item key={row.line_id} row={row} readOnly={!apply}/>)}

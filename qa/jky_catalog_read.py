@@ -14,15 +14,17 @@ TYPES='erp.pricetype.get'
 class Direct(urllib.request.HTTPRedirectHandler):
  def redirect_request(self,*args): return None
 
-def connect():
+def connect(*,history=False):
  raw=subprocess.run(['/usr/bin/security','find-generic-password','-s','com.hexu.erp.jackyun.readonly','-a','Test erp','-w'],capture_output=True,timeout=900)
  if raw.returncode:raise RuntimeError('钥匙串未授权')
  app=json.loads(raw.stdout)
  def read(method,params):
   if method not in (SKU,PRICE,QUOTE,DETAIL,ORDER,BRAND,TYPES,api.SALES): raise ValueError()
   req=urllib.request.Request('https://'+api.HOST+api.PATH,api._body(method,params,app),headers={'Accept':'application/json'})
+  from qa import jky_budget as meter
+  day=meter.budget(ROOT,action="reserve",history=history)["day"]
   with urllib.request.build_opener(Direct).open(req,timeout=25) as res:
-   return json.loads(res.read(16000001),object_pairs_hook=api._unique,parse_float=str)
+   return meter.check(ROOT,json.loads(res.read(16000001),object_pairs_hook=api._unique,parse_float=str),day)
  return read
 
 import datetime as dt

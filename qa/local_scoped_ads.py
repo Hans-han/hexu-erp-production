@@ -66,10 +66,12 @@ def read(db, uid, day):
     matches=db.execute(f"""SELECT a.client,a.account_id,a.product,a.start_date FROM ad_accounts a
                            WHERE a.start_date<=:day AND {staff_scope.VISIBLE} ORDER BY a.client,a.account_id""",params)
     rows=[]
+    withheld=False
     first=date.replace(day=1).isoformat()
     for client,key,product,start in matches:
         current=roster.get(key)
         if not current or current[0]!=client:
+            withheld=True
             # Ownership changed, is contested or not present in this import.
             continue
         lower=max(start,first)
@@ -80,4 +82,4 @@ def read(db, uid, day):
                          daily_cents=known.get(params['day']),month_cents=sum(known.values()) if known else None,
                          reported_days=len(known),missing_days=span-len(known)))
     return dict(day=params['day'],rows=rows,source=source,report_state=(
-        'no_rows' if not rows else 'reported' if any(r['daily_cents'] is not None for r in rows) else 'unreported'))
+        'scope_changed' if withheld else 'no_rows' if not rows else 'reported' if any(r['daily_cents'] is not None for r in rows) else 'unreported'))

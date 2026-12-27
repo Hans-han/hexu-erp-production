@@ -12,7 +12,7 @@ const result=await build({
    export {default as Request} from './InvoiceRequest.jsx'
    export {default as Sales} from './SalesDesk.jsx'
    export {default as Check} from './InvoiceCheck.jsx'
-   export {pasteHandoff,handoffEntries} from './InvoicePool.jsx'
+   export {pasteHandoff,handoffEntries,ReviewBatch} from './InvoicePool.jsx'
  `,resolveDir:fileURLToPath(new URL('../src/',import.meta.url))},
  platform:'node',format:'cjs',bundle:true,write:false,external:['react','react-dom'],loader:{'.css':'empty'},
  plugins:[{name:'offline',setup(b){
@@ -43,6 +43,43 @@ const render=(component,props)=>renderToStaticMarkup(React.createElement(compone
 const title={id:1,title:'甲方',has_tax:true}
 const item={client:'甲',line_id:'a',order_no:'SIM1',sku:'SKU1',name:'洗面奶',sale:2600,net:7500,qty:3,gross:7800,refund:300,status:'none',titles:[title]}
 const pending={kind:'普票',title_id:1,title:title.title,note:'请核验',actor:'销售甲',day:'2026-12-10',status:'pending'}
+test('批量审核沿用已登记进项，双确认后仍须主动提交，未选中不能提交',async()=>{
+ const {JSDOM}=await import('jsdom')
+ const dom=new JSDOM('<main></main>',{pretendToBeVisual:true})
+ const old={window:globalThis.window,document:globalThis.document,IS_REACT_ACT_ENVIRONMENT:globalThis.IS_REACT_ACT_ENVIRONMENT}
+ Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true})
+ dom.window.HTMLElement.prototype.scrollIntoView=()=>{}
+ const root=(await import('react-dom/client')).createRoot(document.querySelector('main'))
+ const row={source:{line_id:'a',goods_name:'洁面',qty:3,status:'9090',order_no:'001'},client:item.client,
+   invoice_request:{...pending,amount:7500,qty:3},invoice_kind:'普票',status:'pending',net:7500,supply_total:4800,invoice_qty:3,
+   incoming_invoice:{in_no:'00123',in_amount:4800,in_qty:3,incoming:'洁面',supplier:'甲厂',confirmed:true,actor:'财务',day:'2026-12-12'}}
+ const requests=[]
+ const click=el=>React.act(async()=>el.click())
+ try{
+   await React.act(async()=>root.render(React.createElement(mod.exports.ReviewBatch,{
+    rows:[row],titles:[{...title,client:item.client}],commit:(...args)=>requests.push(args)})))
+   assert.match(document.body.textContent,/已带入 1 行登记进项/)
+   assert.match(document.body.textContent,/00123/)
+   assert.equal(document.querySelectorAll('textarea,input:not([type=checkbox])').length,0)
+   const [reuse,approve]=document.querySelectorAll('input[type=checkbox]')
+   const submit=[...document.querySelectorAll('button')].find(b=>b.textContent.includes('审核通过'))
+   assert.ok(approve.disabled&&submit.disabled)
+   await click(reuse)
+   assert.ok(!approve.disabled&&submit.disabled)
+   await click(approve)
+   assert.equal(requests.length,0)
+   await click(reuse)
+   assert.ok(!approve.checked&&approve.disabled&&submit.disabled)
+   await click(reuse)
+   await click(approve)
+   await click(submit)
+   assert.deepEqual(requests,[['invoice_batch',[{line_id:'a',reuse_incoming:true,review_confirmed:true}]]])
+ }finally{
+   await React.act(async()=>root.unmount())
+   dom.window.close()
+   Object.assign(globalThis,old)
+ }
+})
 test('销售只提交票种和已有抬头，批量同一客户共用一次选择',()=>{
  const html=render(Request,{items:[item,{...item,line_id:'b'}],version:1})
  assert.match(html,/提交财务审核/)
@@ -84,4 +121,17 @@ test('从销售单直达开票池五项汇总及当月票号明细',()=>{
  assert.match(cards,/156\.00/)
  assert.match(html,/OUT-001/)
  assert.match(html,/本月开票明细/)
+})
+
+test('送审检查与财务签收时间线分开，签收不等于通过',()=>{
+ const fresh=render(Request,{items:[item],version:1})
+ assert.match(fresh,/送审前校对/)
+ assert.match(fresh,/提交财务审核/)
+ const received=render(Request,{items:[{...item,status:'pending',invoice_request:{...pending,batch:'KP-123ABC'},
+    timeline:[{label:'销售提交',actor:'销售甲',day:'2026-12-10'},{label:'财务签收',actor:'财务甲',day:'2026-12-11'}]}],version:2})
+ assert.match(received,/KP-123ABC/)
+ assert.match(received,/财务甲/)
+ assert.match(received,/财务签收/)
+ assert.match(received,/待财务审核/)
+ assert.doesNotMatch(received,/提交财务审核|待开票|进项票号/)
 })

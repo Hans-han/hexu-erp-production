@@ -1,3 +1,4 @@
+import {salesNames} from './salesModuleLabels.js'
 import React,{useState} from 'react'
 import {unifiedAdmin} from './moduleAccess.js'
 import {Button,Drawer,Tag} from './ui.jsx'
@@ -18,7 +19,7 @@ const sampleHint='默认开放全部业务模块。员工不能新建、停用�
 const hints={
   ad_scoped:'创建后不显示任何客户。再点「广告范围」分配客户或单个账户，仅开放受限广告查询。',
   viewer:'查看岗位开放的数据，不能认领应收或录入核销。',
-  sales:'仅查看本人订单和业绩，供货价、进项票、成本和毛利不可见。默认按登录名匹配负责人。保存后可在「销售范围」设置负责人和平台。',
+  sales:'默认按登录名匹配负责人。个人范围按负责人和平台查看，共享池按授权范围查看。供货价、进项票、成本和毛利不可见。',
   operations:'可维护开团排期、登记售后、认领应收并记录跟进。需要隐藏成本时请选择销售岗位。',
   finance:'负责价格、开票、应收核定和凭证核销。可查看所有负责人的跟进提醒。',
   editor:'兼有订单、库存台账及部分收付款操作权限。需要隐藏成本时请选择销售岗位。'
@@ -72,7 +73,6 @@ const moduleNames={
   ads:'客户与广告',trade:'分销与库存',finance:'财务',sales:'销售与开票',
   collection:'应收跟进',feishu:'飞书日报',assistant:'业务助手'
 }
-const salesNames={sales:'我的订单与开票申请（必选）',collection:'应收跟进',performance:'我的业绩',after:'售后工单办理',orders_excel:'订单导出',order_assistant:'业务助手 · 本人订单',my_products:'产品管理',crosscheck:'订单校对',materials:'个人资料空间',sales_follow:'客户跟进与订单进度',my_clients:'客户档案',my_quotes:'销售报价单',repurchase:'复购提醒'}
 const canSetModules=r=>!locked(r)&&!r.ad_scoped&&r.available_modules?.length>0&&
   (r.modules===null||Array.isArray(r.modules))
 const sameModules=(a,b)=>a===b||(Array.isArray(a)&&Array.isArray(b)&&

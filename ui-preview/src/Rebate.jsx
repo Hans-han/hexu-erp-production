@@ -3,8 +3,9 @@ import {IconCalendarEvent, IconChevronDown, IconInfoCircle} from '@tabler/icons-
 import {Button, Close, Modal, Tag, money, shortDate} from './ui.jsx'
 import {defaults,period as report} from './reporting.js'
 import {manualTrial, FIRST_DAY, LAST_DAY, shift} from './model.js'
-import {useRead} from './liveApi.js'
+import {post,useRead} from './liveApi.js'
 import {product} from './contractTerms.js'
+import {materialAward} from './rebateMath.js'
 import './rebate.css'
 
 const period = (a,b) => shortDate(a)+' – '+shortDate(b)
@@ -62,6 +63,8 @@ export function Rebate({ids,day,setDay,pct:override,setPct,range,setRange,contra
       prior: toYuan(auto.refTotal),
       pct,
     })
+  // Manual evidence belongs to the exact account/date/amount scope, never another trial.
+  const [shares,setShares]=useState(null)
   const activePct = custom ? manual.pct : pct
   const r = custom
     ? manualTrial(manual.now, manual.prior, auto.days, auto.refDays, activePct)
@@ -70,7 +73,35 @@ export function Rebate({ids,day,setDay,pct:override,setPct,range,setRange,contra
     if (custom) choose((m) => (m && m.scope === scope ? { ...m, pct: next } : m))
     else setPct(next)
   }
+  const materialScope=JSON.stringify([scope,custom,r.total])
+  const [official,setOfficial]=useState(null)
+  const activeShares=shares?.scope===materialScope?shares:{quality:'',first:''}
+  const officialResult=official?.scope===materialScope?official:null
+  const manualMaterial=activeShares.quality!==''||activeShares.first!==''
+  const material=manualMaterial?materialAward(r.total,activeShares.quality,activeShares.first):officialResult?.value??null
+  const completeTotal=r.bonus!=null&&material!=null?r.bonus+material:null
+  const profit=completeTotal!=null&&r.deduction!=null?completeTotal-r.deduction:null
+  async function readOfficialMaterial(){
+    const requestScope=materialScope
+    setOfficial({scope:requestScope,pending:true})
+    try{
+      const result=await post('/api/ads/profit-preview',{
+        algorithm:'auto_2026',client:contractClient.name,product,account_id:ids.length===1&&!ids.companyId?ids[0]:'',
+        ref_start:refStart,ref_end:refEnd,start,end,
+      })
+      const data=result.material_summary
+      const reported=Array.isArray(result.scope_ids)?new Set(result.scope_ids.map(String)):null
+      const expected=new Set(ids.map(String))
+      const sameScope=reported?.size===expected.size&&[...expected].every(id=>reported.has(id))
+      const sameAmount=result.period?.spend===r.total
+      const canRead=result.complete===true&&!result.unresolved&&sameScope&&sameAmount&&data&&data.total_cents===r.total&&Number.isSafeInteger(result.material)
+      const message=canRead?'已核对本期官方逐素材消耗':
+        !sameScope||!sameAmount?'官方明细与本次账户或消耗口径不一致，未采用':result.material_source||'该范围没有可核素材明细'
+      setOfficial(old=>old?.scope===requestScope?{scope:requestScope,value:canRead?result.material:null,message}:old)
+    }catch(e){setOfficial(old=>old?.scope===requestScope?{scope:requestScope,message:e.message||'未能读取素材明细'}:old)}
+  }
   const delta=r.growth==null?null:r.growth.toFixed(2)+'%'
+  const growthNote=r.zeroBase?'参照期为零，增速返点无法计算':r.met?'日均增速 '+delta+'，达标按 1%':'日均增速 '+delta+'，未达门槛的返点规则未确认'
   const warn=r.invalidPct
   const lines=[
     ['参照期',period(refStart,refEnd),r.refDays,r.refTotal,r.refAvg],
@@ -88,7 +119,7 @@ export function Rebate({ids,day,setDay,pct:override,setPct,range,setRange,contra
       {custom&&<div className="manual-block"><div className="between"><b>手动试算 · 仅本次有效</b><Button kind="link" onClick={()=>choose(null)}>恢复自动核算</Button></div>
        <div className="rb-inputs">{[['prior','参照期'],['now','激励期']].map(([k,l])=><label key={k}>{l}总消耗（元）<input type="text" inputMode="decimal" placeholder="输入金额" maxLength={16} value={manual[k]} onChange={e=>choose({...manual,[k]:e.target.value})}/></label>)}</div>
        <small>本次修改的消耗和扣点只用于试算。调整周期、切换账户或离开本页会恢复原值。</small></div>}
-      {r.dailyOwnership&&!r.missing&&<p className="sub">按每日实际归属的账户计算，仅含增速和增量。素材返点与对客扣点未自动计入。</p>}
+      {r.dailyOwnership&&!r.missing&&<p className="sub">按每日实际归属的账户计算。素材占比和对客扣点必须与本次范围一致。</p>}
       {path&&!custom&&<div className="row">
         <small role="status" className={matched?'':'rb-warn'}>
           {override!=null?(override===''?'已清除扣点 · ':'手填试算 · '):''}{source}
@@ -100,8 +131,8 @@ export function Rebate({ids,day,setDay,pct:override,setPct,range,setRange,contra
       <div className="rb-result">
         <div className="rb-total">
           <span>平台返点合计</span>
-          <strong>{r.missing?(custom?'请检查金额':'未取得'):r.zeroBase?'两种试算':money(r.bonus)}</strong>
-          <small>{r.missing?'缺报不补零':r.zeroBase?'参照期消耗为零':'增速返点与增量返点之和'}</small>
+          <strong>{r.missing?(custom?'请检查金额':'未取得'):money(completeTotal)}</strong>
+          <small>{r.missing?'缺报不补零':r.policyPending?'返点规则待确认':material==null?'缺同范围素材占比':'素材、增速和增量三项相加'}</small>
         </div>
         <div className="rb-field">
           <label htmlFor="rb-pct">对客扣点<span>（选填）</span></label>
@@ -114,27 +145,28 @@ export function Rebate({ids,day,setDay,pct:override,setPct,range,setRange,contra
         </div>
         <div className="rb-profit" aria-live="polite">
           <span>扣点后试算利润</span>
-          <strong>{money(r.profit)}</strong>
-          <small>{r.missing?(custom?'请补全金额':'请调整核算周期'):r.zeroBase?'见下方并列试算':r.deduction==null?'未扣对客返点':'平台返点扣除对客返点'}</small>
+          <strong>{money(profit)}</strong>
+          <small>{r.missing?(custom?'请补全金额':'请调整核算周期'):completeTotal==null?'平台返点尚未算全':r.deduction==null?'缺对客返点':'平台返点扣除对客返点'}</small>
         </div>
       </div>
       {r.missing&&custom&&<p className="rb-alert">请填写两期非负金额，最多 10 位整数和 2 位小数。</p>}
       {r.missing && !custom && <div className="rb-alert" role="status">{r.missingReason||'当前周期缺少日报，未按零消耗处理。'}
         <Button kind="link" onClick={()=>{setDay(LAST_DAY);setRange(null)}}>使用最近 14 天</Button>
       </div>}
-      {r.zeroBase && <div className="rb-scenarios">
-        <p className="rb-warn">参照期为零，增速没有计算基数。两种方案均按七折试算，扣点照常扣除。</p>
-        <div className="rb-compare">{r.scenarios.map((s,i)=><div key={i}>
-          <h3>{i?'计满增速奖励':'不计增速奖励'}</h3>
-          <p>平台返点 <strong>{money(s.bonus)}</strong></p>
-          <small>增速 {money(s.growthBonus)} · 增量 {money(s.incrementBonus)}</small>
-          <p>试算利润 <strong>{money(s.profit)}</strong></p>
-        </div>)}</div>
-      </div>}
-      {!r.missing && !r.zeroBase && <div>
-        <div className="rb-line"><div>增速返点<small>日均增速 {delta}，实际奖励率 {Math.max(0,Math.min(1,r.growth/15)).toFixed(4)}%</small></div><strong>{money(r.growthBonus)}</strong></div>
-        <div className="rb-line"><div>增量返点<small>日均消耗差额 × {r.days} 天 × 1.5%，负增量按零计</small></div><strong>{money(r.incrementBonus)}</strong></div>
-      </div>}
+      {!r.missing&&<>
+        <div className="rb-line"><div>增速返点<small>{growthNote}</small></div><strong>{money(r.growthBonus)}</strong></div>
+        <div className="rb-line"><div>增量返点<small>{r.incrementBonus==null?'负增量处理规则未确认':`日均消耗差额 × ${r.days} 天 × 1.5%`}</small></div><strong>{money(r.incrementBonus)}</strong></div>
+        <div className="rb-line"><div>素材返点<small>首发、千川优质分别按消耗占比 × 2.5% 计奖</small></div><strong>{money(material)}</strong></div>
+        {contractClient&&!custom&&!r.dailyOwnership&&<div className="row">
+          <Button kind="link" disabled={officialResult?.pending} onClick={readOfficialMaterial}>{officialResult?.pending?'正在核对素材…':'核对官方素材明细'}</Button>
+          {officialResult?.message&&<small role="status">{officialResult.message}{manualMaterial&&' · 本次优先采用手填占比'}</small>}
+        </div>}
+        <div className="rb-inputs">{[['quality','千川优质素材'],['first','首发素材']].map(([k,label])=><label key={k}>{label}消耗占比（%）
+          <input type="text" inputMode="decimal" maxLength={6} placeholder="未确认留空"
+            value={activeShares[k]} onChange={e=>setShares({...activeShares,scope:materialScope,[k]:e.target.value})}/>
+        </label>)}</div>
+        <small>仅填与本次激励期及消耗口径一致、已经核对的占比。只有确认无该类消耗才填 0。</small>
+      </>}
       <div className="rb-compare">{lines.map(([label,date,n,amount,avg])=>
         <div key={label}><div className="between"><b>{label} · {n} 天</b><small>{date}</small></div>
           <div className="between"><span>消耗 <b>{money(amount)}</b></span><small>日均 {money(avg)}</small></div>
@@ -142,9 +174,9 @@ export function Rebate({ids,day,setDay,pct:override,setPct,range,setRange,contra
       <details className="rb-rules">
         <summary><IconInfoCircle size={16}/>查看计算规则<IconChevronDown size={15}/></summary>
         <p>按所选账户合并消耗后，分别计算两个周期的日均消耗。各项奖励独立四舍五入到分。</p>
-        <p>增速返点 = 激励期总消耗 × 1% × 达成比例。达成比例按日均增速 ÷ 15% 计算，最低为零，最高为 100%。</p>
-        <p>增量返点 = 两期日均消耗的正差额 × 激励期天数 × 1.5%。不含素材返点。</p>
-        <p>对客返点 = 激励期总消耗 × 对客扣点。未填扣点时只显示平台奖励，明确填写 0 时不扣减。</p>
+        <p>日均增速达到 15% 时，增速返点 = 激励期总消耗 × 1%。其他未经确认的情形不估算。</p>
+        <p>增量返点 = 两期日均消耗差额 × 激励期天数 × 1.5%。负增量未确认，不当作零。</p>
+        <p>对客返点 = 激励期总消耗 × 对客扣点。未填扣点不显示利润，明确填写 0 时不扣减。</p>
       </details>
     </div>
     {editing && <RangeDialog initial={selected} day={day} onClose={()=>setEditing(false)} apply={value=>{

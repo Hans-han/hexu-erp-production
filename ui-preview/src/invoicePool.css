@@ -149,3 +149,4 @@
 
 /* The separate product-name import is not the tax portal template upload. */
 .sales-desk .nr-panel:not([open]):has(+ .ip-pool[data-pool-status=ready]){display:none}
+.ip-actor button{overflow-wrap:anywhere;white-space:normal;max-width:100%;height:auto;font-size:12px;text-align:left}

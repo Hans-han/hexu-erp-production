@@ -19,6 +19,9 @@ ROUTES={'/api/agent/chat','/api/agent/file','/api/agent/key'}
 WORDS=re.compile('订单|销售单|明细|网店|状态|待审核|审核中|审核|核价|物流|快递|运单|在途|发货|签收|仓库|库存|可用量|成本|售价|价格|商品|货号|数量|汇总|最近|最新|合计|查询|列表|销售额|广告|客户|财务|统计|表格|图表|趋势|日耗|消耗|柱状图|柱形图|折线图|分布图|分布|千川|异常|复核|改价|修改|删除|取消|写入|退款|开票|付款')
 CHART=re.compile(r'图表|柱状图|柱形图|折线图|分布图|趋势|画.*图')
 
+def local_rules():
+    return os.getenv('ERP_LOCAL_CONTEXT')=='acceptance' and os.getenv('ERP_LOCAL_RULES')=='1'
+
 def allowed(db,user):
     if full_runtime.enabled():
         return bool(user and server.internal_workspace(user) and not server.ai_reader(user)
@@ -27,7 +30,7 @@ def allowed(db,user):
     return bool(os.getenv('ERP_LOCAL_CONTEXT')=='acceptance' and not server.demo_mode()
                 and user and not user['ad_scoped'] and not server.ai_reader(user)
                 and ((user['name']=='localadmin' and user['role']=='admin' and staff_modules.selection(db,user) is None)
-                     or (user['role']=='sales' and 'order_assistant' in (staff_modules.selection(db,user) or [])
+                     or (user['role']=='sales' and {'order_assistant','sales'}<=set(staff_modules.selection(db,user) or [])
                          and server.business_desks.allowed(user,'/api/sales-desk')))
                 and db.execute("SELECT 1 FROM erp_settings WHERE key='local_jky_ledger' AND value='acceptance-v1'").fetchone())
 
@@ -41,7 +44,11 @@ def access(env,method,expected=None):
             raise server.ResponseError(403,'当前账号无权查询或会话已变更，请重新登录')
         scope=None
         if user['role']=='sales':
-            if env.get('PATH_INFO')!='/api/agent/chat':
+            if env.get('PATH_INFO')!='/api/agent/chat' and not (
+                    env.get('PATH_INFO')=='/api/agent/file' and os.getenv('ERP_LOCAL_CONTEXT')=='acceptance'
+                    and 'materials' in (staff_modules.selection(db,user) or [])
+                    and db.execute('SELECT 1 FROM staff_sales_scopes WHERE user_id=? UNION ALL SELECT 1 FROM staff_order_pool WHERE user_id=?',
+                                   (user['id'],user['id'])).fetchone()):
                 raise server.ResponseError(403,'销售账号仅支持查询授权范围内的订单')
             scope=sales_scope.for_user(db,user,orders=True)
             if scope is None:
@@ -51,7 +58,7 @@ def access(env,method,expected=None):
             raise server.ResponseError(403,'登录已变更，请重新查询')
         return auth
 
-def classify(words,proxy):
+def classify(words,proxy,uid=None):
     if not words or not all(WORDS.fullmatch(w) for w in words):
         raise server.ResponseError(400,'请说明要查订单、物流、库存或成本')
     flags=set(words)
@@ -67,11 +74,15 @@ def classify(words,proxy):
         view='summary' if flags & {'分布图','分布','汇总','统计'} and not flags & {'待审核','审核中'} else 'orders'
     else:
         view='unsupported'
-    if full_runtime.enabled() or view not in ERP_VIEWS:
+    return verify_view(view,proxy,uid)
+
+def verify_view(view,proxy,uid=None):
+    if full_runtime.enabled() or local_rules() or view not in ERP_VIEWS:
         return view
     # DSH sees a single enumerated operation and a generic receipt, never the
     # user's text, local identifiers, chart data, permissions or result rows.
     import agent_pilot_runtime
+    token=agent_pilot_runtime.account.set(uid)
     try:
         result=agent_pilot_runtime.run({ERP_VIEW_TOOL:[view]},(ERP_VIEW_TOOL,view),
               lambda:{'view':view},lambda:None,live=True,proxy=proxy)
@@ -79,6 +90,8 @@ def classify(words,proxy):
             raise RuntimeError('invalid view receipt')
     except (RuntimeError,OSError):
         raise server.ResponseError(503,'DeepSeek Harness 未完成只读查询，请核对模型密钥或网络') from None
+    finally:
+        agent_pilot_runtime.account.reset(token)
     return view
 
 def money(cents):
@@ -176,18 +189,80 @@ def read(path,view,text,q,limit,*,scope):
     if view=='orders':answer+='，金额为原单商品销售金额，未扣除取消或售后'
     if view=='orders' and chart:answer+='；图按表内订单号去重，不代表全量'
     if scope is not None:
-        title='我的销售单明细'
-        answer=('本人负责的订单中未找到匹配记录' if not total else '仅本人负责的订单 · '+answer)
+        title='共享订单池明细' if scope.pooled else '我的销售单明细'
+        visible='共享订单池' if scope.pooled else '本人负责的订单'
+        answer=visible+'中未找到匹配记录' if not total else '仅'+visible+' · '+answer
     if data.get('state')=='stale':answer+=' · 快照已过期'
     card=dict(kind='jky',title=title,columns=cols,
         source='吉客云订单快照 '+str(data['observed_at']),rows=rows if view=='summary' else rows[:limit],
         filter=('关键词 '+q) if q else None)
     if chart:card['chart']=chart
-    return dict(answer=answer,card=card,runtime='harness-real',model=MODEL_ID,model_version=MODEL_VERSION)
+    result=dict(answer=answer,card=card,runtime='harness-real',model=MODEL_ID,model_version=MODEL_VERSION)
+    if view=='orders' and scope is None and rows:
+        result['pricing_lines']=[r['line_id'] for r in data['rows'][:limit]]
+    return result
+
+def preview_intent(text):
+    match=re.fullmatch(r'(?:请|帮我|请帮我)?(?:打开|跳转到?|进入|去|查看)?(批量核价|核价|批量开票)(?:页面|模块|预览|工作台)?[。！]?',text.strip())
+    return ('invoice_preview' if match[1]=='批量开票' else 'pricing_preview') if match else None
+
 
 def request(env,method):
     auth=access(env,method)
     payload=server.parse_json(env,max_size=4096)
+    if 'focus' in payload and (os.getenv('ERP_LOCAL_CONTEXT')=='acceptance' or full_runtime.automation()):
+        if full_runtime.automation() and payload.get('focus') not in ('pin','unpin','tick','schedule','seen','stop','list'):
+            raise server.ResponseError(403,'正式报表仅允许配置本人订阅')
+        from qa import focus
+        result=focus.handle(auth,payload,env['hexu.real_agent'][0],lambda:access(env,method,auth))
+        access(env,method,auth)
+        return 200,server.json_bytes(result),'application/json',[('Cache-Control','private, no-store')]
+    if 'usage' in payload and os.getenv('ERP_LOCAL_CONTEXT')=='acceptance':
+        import ai_usage
+        with closing(server.connect()) as db,db:
+            if payload.get('usage')=='prices':
+                db.execute('BEGIN IMMEDIATE')
+                access(env,method,auth)
+                ai_usage.agent_prices(db,auth[0],MODEL_ID,payload)
+            elif payload!={'usage':'report'}:
+                raise ValueError('请选择用量或费率')
+            result=ai_usage.agent_report(db,auth[0],MODEL_ID)
+            access(env,method,auth)
+        return 200,server.json_bytes(result),'application/json',[('Cache-Control','private, no-store')]
+    if ('message' in payload and os.getenv('ERP_LOCAL_CONTEXT')=='acceptance' and not full_runtime.enabled()
+            and ('brief' not in payload or payload['brief']=='ask')):
+        from qa import agent_finance
+        view=agent_finance.intent(payload['message'])
+        if view:
+            agent_finance.authorize(auth)
+            if set(payload)-{'message','brief','ref'} or payload.get('ref','')!='':
+                raise server.ResponseError(400,'财务预检按本机账套统计，请单独提问')
+            path,proxy=env['hexu.real_agent']
+            live=not local_rules() and os.getenv('ERP_LOCAL_DEEPSEEK')=='1'
+            fallback=False
+            if live:
+                try:
+                    verify_view(view,proxy,auth[0]['id'])
+                except server.ResponseError as exc:
+                    if exc.status!=503:raise
+                    live=False
+                    fallback=True
+            access(env,method,auth)
+            result=agent_finance.report(path,auth,view)
+            access(env,method,auth)
+            if live:
+                result.update(runtime='harness-real',model=MODEL_ID,model_version=MODEL_VERSION)
+            else:
+                result.update(runtime='erp-query',model='ERP',model_version='1')
+                result['answer']+=(' DeepSeek 暂不可用，已用本地规则核对。' if fallback else ' 由本地规则核对。')
+            from qa.assistant_history import history
+            history(auth,'save',entry=dict(text=payload['message'],finance=view))
+            return 200,server.json_bytes(result),'application/json',[('Cache-Control','private, no-store')]
+    if 'brief' in payload and (os.getenv('ERP_LOCAL_CONTEXT')=='acceptance' or full_runtime.automation()):
+        from qa import agent_brief
+        result=agent_brief.respond(auth,payload,*env['hexu.real_agent'])
+        access(env,method,auth)
+        return 200,server.json_bytes(result),'application/json',[('Cache-Control','private, no-store')]
     if 'batch' in payload:
         from qa import agent_brand
         if payload['batch'] in ('handoff','resolve'):
@@ -201,6 +276,22 @@ def request(env,method):
     if set(payload)!={'message'} or not isinstance(text,str) or not 1<=len(text)<=160:
         raise server.ResponseError(400,'请输入查询内容')
     scope=auth[1]
+    preview=preview_intent(text)
+    if preview:
+        if scope is not None or auth[0]['role']!='admin':
+            raise server.ResponseError(403,'销售账号不能进入核价或财务批量开票。可在品牌工作台转交核价或填写开票申请。')
+        verify_view(preview,env['hexu.real_agent'][1],auth[0].get('id'))
+        access(env,method,auth)
+        answer='仅查看已审核的开票申请，未勾选、导出或开票。' if preview=='invoice_preview' else '打开核价工作台，不会保存价格。'
+        result=dict(answer=answer,preview=preview)
+        if full_runtime.enabled() or local_rules():
+            result.update(runtime='erp-query',model='ERP',model_version='1')
+        else:
+            result.update(runtime='harness-real',model=MODEL_ID,model_version=MODEL_VERSION)
+        if os.getenv('ERP_LOCAL_CONTEXT')=='acceptance':
+            from qa.assistant_history import history
+            history(auth,'save',entry=dict(text=text,result=dict(answer=answer)))
+        return 200,server.json_bytes(result),'application/json',[('Cache-Control','private, no-store')]
     if scope is not None:
         normalized=re.sub(r'[\W_]+','',unicodedata.normalize('NFKC',text).casefold())
         if re.search('成本|毛利|利润|底价|进货|进价|采购价|供货价|拿货价|供方价|出库价|cost|margin|profit',normalized):
@@ -224,13 +315,14 @@ def request(env,method):
     # Reject unsupported filters rather than silently drop them.
     remainder=WORDS.sub('',terms)
     if ids:remainder=remainder.replace(ids[0],'')
-    remainder=re.sub('请|帮|本人|负责|我|查|一下|看看|看|列出|显示|给|找|的|有|多少|几|单号|编号|全部|所有|表|按|把|做|画|成|前|行|条|笔|吉客云|信息|目前|现有|什么|是|吗|了|哪|些|这|个|商品名|名|快照|sku|erp|wms|[，。：、？:,.? ]','',remainder,flags=re.I)
+    remainder=re.sub('筛选|筛出|只看|只要|请|帮|本人|负责|我|查|一下|看看|看|列出|显示|给|找|的|有|多少|几|单号|编号|全部|所有|表|按|把|做|画|成|前|行|条|笔|吉客云|信息|目前|现有|什么|是|吗|了|哪|些|这|个|商品名|名|快照|sku|erp|wms|[，。：、？:,.? ]','',remainder,flags=re.I)
     if remainder or ('待审核' in terms and '审核中' in terms):
         raise server.ResponseError(400,'请一次查询一种状态，商品关键词请用「」括起，例如 查库存「洁面」')
     words=WORDS.findall(terms)
     if not words and q:words=['订单']
+    if set(words)&{'待审核','审核中'} and not set(words)&{'物流','库存','订单','销售单','成本','广告'}:words.append('订单')
     path,proxy=env['hexu.real_agent']
-    view=classify(words,proxy)
+    view=classify(words,proxy,auth[0]["id"])
     if scope is not None and view!='orders':
         raise server.ResponseError(403,'销售账号仅支持查询授权范围内的订单')
     if '成本' in terms and view!='cost' or ('库存' in terms and view!='stock') or (
@@ -241,8 +333,9 @@ def request(env,method):
     access(env,method,auth)
     result=read(path,view,terms,q,limit,scope=scope)
     access(env,method,auth)
-    if full_runtime.enabled():
+    if full_runtime.enabled() or local_rules():
         result.update(runtime='erp-query',model='ERP',model_version='1')
-        if scope and scope.pooled:
-            result['answer']=result['answer'].replace('本人负责的订单','共享订单池')
+    if os.getenv('ERP_LOCAL_CONTEXT')=='acceptance':
+        from qa.assistant_history import history
+        history(auth,'save',entry=dict(text=text,query=[view,terms,q,limit]))
     return 200,server.json_bytes(result),'application/json',[('Cache-Control','private, no-store')]

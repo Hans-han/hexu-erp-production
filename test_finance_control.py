@@ -29,6 +29,24 @@ class FinanceControlTests(unittest.TestCase):
     def submit(self):
         return fc.submit(self.db,self.path,self.cash,self.maker)['pending_approval']
 
+    def test_case_variant_cannot_approve_own_entry(self):
+        self.act('enable')
+        self.db.execute("UPDATE erp_users SET name='Maker' WHERE id=2")
+        self.maker['name']='Maker'
+        rid=self.submit()
+        self.db.execute("UPDATE erp_users SET name='maker' WHERE id=1")
+        with self.assertRaisesRegex(ValueError,'自审'):
+            self.act('approve',dict(self.admin,name='maker'),id=rid)
+
+    def test_same_document_different_amount_cannot_queue_twice(self):
+        self.act('enable')
+        rid=self.submit()
+        self.assertEqual(self.submit(),rid)
+        with self.assertRaisesRegex(ValueError,'待审批'):
+            fc.submit(self.db,self.path,dict(self.cash,amount=12345),self.maker)
+        self.act('reject',id=rid)
+        self.assertNotEqual(self.submit(),rid)
+
     def test_dual(self):
         self.assertFalse(fc.requires_review(self.db,self.path,self.cash))
         self.act('enable')

@@ -129,9 +129,9 @@ def write_source(db, who, data):
     record = dict(identity=_source_identity(row), values=updated, reason=reason)
     db.execute('INSERT INTO sd_display_history(subject,label,value,actor) VALUES(?,?,?,?)',
                (key,'来源补录 · '+row['order_no'],desk._json(record),who['name']))
-    db.execute('INSERT INTO sd_changes(actor,action,payload) VALUES(?,?,?)',
+    change=db.execute('INSERT INTO sd_changes(actor,action,payload) VALUES(?,?,?)',
                (who['name'],data['action'],desk._json(dict(subject=key,before=prior,after=updated,reason=reason))))
-    return dict(ok=True,version=data['version']+1)
+    return dict(ok=True,version=change.lastrowid)
 
 
 def read(db, data, *, who=None):
@@ -223,9 +223,9 @@ def write(db,who,data):
         raise ValueError('资料没有变化')
     db.execute('INSERT INTO sd_display_history(subject,label,value,actor) VALUES(?,?,?,?)',
                (key,desc,desk._json(values),who['name']))
-    db.execute('INSERT INTO sd_changes(actor,action,payload) VALUES(?,?,?)',
+    change=db.execute('INSERT INTO sd_changes(actor,action,payload) VALUES(?,?,?)',
                (who['name'],data['action'],desk._json(dict(subject=key,values=values))))
-    return dict(ok=True,version=data['version']+1)
+    return dict(ok=True,version=change.lastrowid)
 
 
 def orders_excel(db, data, version, *, scope=None):
@@ -238,6 +238,12 @@ def orders_excel(db, data, version, *, scope=None):
         raise ValueError('订单或资料已更新，请刷新列表后再下载')
     if len(rows['rows'])!=rows['total']:
         raise ValueError('一次最多导出 20000 行，请先按客户或关键词筛选')
+    return dict(count=rows['total'],content=base64.b64encode(order_rows_workbook(db, rows['rows'])).decode('ascii'),
+                filename=filenames(db)['orders']+'_'+rows['until']+'.xlsx')
+
+
+def order_rows_workbook(db, rows):
+    """One source-verified row projection for interactive and scheduled export."""
     details = (('web_sub_order_no','网店子订单号'), ('status_name','订单状态'), ('goods_type','货品类型'),
                ('category','货品分类'), ('combo_name','组合装名称'), ('combo_sku','组合装货号'),
                ('trade_goods_name','交易商品名'), ('trade_sku','交易货号'), ('trade_spec','交易规格'),
@@ -251,15 +257,14 @@ def orders_excel(db, data, version, *, scope=None):
             '商品销售金额（元）','状态码','吉客云原品名','商品行 ID','来源客户',
             *(label for _,label in (*details,*amounts)))
     def records():
-        for row,display in zip(rows['rows'],labels(db,rows['rows'])):
+        for row,display in zip(rows,labels(db,rows)):
             amount=row.get('sale_cents')
             yield (row.get('client',''),row['order_no'],row.get('web_order_no',''),row['ordered_at'],
                    display['name'],display['spec'],display['barcode'],row['sku'],row['qty'],
                    amount/100 if amount is not None else None,row['status'],row['goods_name'],row['line_id'],
                    row.get('source_client',''), *(row[k] for k,_ in details),
                    *(row[k]/100 if row[k] is not None else None for k,_ in amounts))
-    return dict(count=rows['total'],content=base64.b64encode(jobs.xlsx(header,records())).decode('ascii'),
-                filename=filenames(db)['orders']+'_'+rows['until']+'.xlsx')
+    return jobs.xlsx(header,records())
 
 
 def sales_line(db, data, rights, scope):

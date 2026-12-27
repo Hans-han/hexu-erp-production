@@ -55,7 +55,7 @@ def ledger_folder(source, keep, full=False, separate=False):
             yield Path(folder)
         return
     prefix = 'window' if source.name == 'orders-window.sqlite3' else 'local'
-    if source.name in ('orders-month.sqlite3','orders-recent.sqlite3','orders-export.sqlite3'):
+    if source.name in ('orders-month.sqlite3','orders-recent.sqlite3','orders-export.sqlite3','orders-partial.sqlite3'):
         prefix = source.stem
     folder = source.parent / (prefix + ('-assistant-acceptance' if separate else '-acceptance' if full else '-review'))
     marker = 'acceptance-v1' if full else 'v1'
@@ -83,7 +83,7 @@ def ledger_folder(source, keep, full=False, separate=False):
 
 
 @contextlib.contextmanager
-def workspace(*, keep=False, full=False, separate=False):
+def workspace(*, keep=False, full=False, separate=False, local_rules=False):
     source = private_orders()
     with ledger_folder(source, keep, full, separate) as folder:
         # Inherit neither ERP sources nor API keys, provider settings or proxy credentials.
@@ -92,6 +92,8 @@ def workspace(*, keep=False, full=False, separate=False):
                    ERP_LOCAL_CONTEXT='acceptance' if full else 'reports', ERP_DEMO='0', ERP_SECURE_COOKIE='0',
                    ERP_EMPLOYEE_PROVIDERS='', ERP_JKY_ORDERS_FILE=str(source),
                    ERP_ADMIN_USER=FULL_USER if full else 'bootstrap', ERP_ADMIN_PASSWORD=secrets.token_urlsafe(32))
+        if full and local_rules:
+            env['ERP_LOCAL_RULES']='1'
         with patch.dict(os.environ, env, clear=True), contextlib.ExitStack() as stack:
             if full:
                 from qa import jky_full_stock
@@ -128,11 +130,15 @@ def workspace(*, keep=False, full=False, separate=False):
             del os.environ['ERP_ADMIN_PASSWORD']
             password = secrets.token_urlsafe(18)
             with contextlib.closing(server.connect()) as db, db:
-                if keep:
+                if keep or (full and (local_rules or separate)):
                     db.execute("INSERT OR IGNORE INTO erp_settings(key,value) VALUES('local_jky_ledger',?)",
                                ('acceptance-v1' if full else 'v1',))
                     db.commit()
                 if full:
+                    from qa import assistant_history
+                    assistant_history.initialize(db)
+                    from qa import focus
+                    focus.init(db)
                     local_books.initialize(db)
                     from qa import local_scoped_ads
                     server.maintain_user(db, FULL_USER, password, 'admin')
@@ -144,6 +150,12 @@ def workspace(*, keep=False, full=False, separate=False):
                     staff_modules.save(db, dict(username=USER, version=staff[USER]['version'],
                                                 modules=['sales', 'finance']),
                                        dict(id=staff['bootstrap']['user_id']), members)
+            if full:
+                from qa.prepare_reports import prepare
+                prepare(source,FULL_USER)
+                if keep:
+                    from qa import focus_worker
+                    stack.enter_context(focus_worker.background(source))
             yield password
 
 
@@ -172,12 +184,12 @@ def local_app(port, *, full=False):
             return deny()
         path = env['PATH_INFO']
         method = env['REQUEST_METHOD']
-        if full and os.getenv('ERP_LOCAL_DEEPSEEK')=='1':
-            from qa import jky_assistant
+        from qa import jky_assistant
+        if full and (os.getenv('ERP_LOCAL_DEEPSEEK')=='1' or jky_assistant.local_rules()):
             if path in jky_assistant.ROUTES or path=='/api/session':
                 env['hexu.real_agent']=(private_orders(),os.getenv('ERP_LOCAL_MODEL_PROXY',''))
         if method == 'POST':
-            if path not in ('/api/login', '/api/logout', SALES) and not (env.get('hexu.real_agent') and path in jky_assistant.ROUTES) and not (full and path in jky_acceptance.WRITE | {local_books.PATH,local_owner_review.PATH}):
+            if path not in ('/api/login', '/api/logout', SALES) and not (env.get('hexu.real_agent') and path in jky_assistant.ROUTES) and not (full and path in jky_acceptance.WRITE | {local_books.PATH,local_owner_review.PATH,acceptance_reports.customer_price_book.PATH}):
                 return deny()
             if path in (SALES, '/api/assistant'):
                 try:
@@ -322,7 +334,7 @@ def main(argv=None):
             if args.sales_history:
                 file='orders-partial.sqlite3'
             stack.enter_context(patch.object(sys.modules[__name__],'ORDER_FILE',file))
-            password = stack.enter_context(workspace(keep=not args.check and not args.sales_history, full=args.full, separate=args.deepseek))
+            password = stack.enter_context(workspace(keep=not args.check, full=args.full, separate=args.deepseek))
             if args.deepseek:
                 os.environ.update(ERP_LOCAL_DEEPSEEK='1',ERP_LOCAL_MODEL_PROXY=proxy)
                 import wechat_intake

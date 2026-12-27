@@ -60,7 +60,10 @@ def read(path,auth,payload):
     brand=payload.get('brand','')
     if set(payload)-{'batch','brand'} or payload.get('batch')!='brand' or not isinstance(brand,str) or len(brand)>180:
         raise server.ResponseError(400,'请选择品牌')
-    stamp=local_wms._identity(path)
+    from qa.sales_catalog import fingerprints
+    stamp=local_wms._identity(path),fingerprints(path)
+    if not stamp[1]:
+        raise server.ResponseError(409,'无法校验订单和报价，请重新筛选')
     with closing(server.connect()) as db:
         db.execute('BEGIN')
         admin=user['role']=='admin' and scope is None
@@ -100,6 +103,6 @@ def read(path,auth,payload):
                         source['prices']=evidence['reference']
                         source['priceUnit']=evidence.get('unit')
                 out['lines'].append(dict(source=source,item=safe if item else None))
-    if stamp!=local_wms._identity(path):
+    if stamp!=(local_wms._identity(path),fingerprints(path)):
         raise server.ResponseError(409,'原单刚刚更新，请重新筛选')
     return out

@@ -2,6 +2,7 @@
 from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import date, timedelta
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,12 +16,83 @@ from qa import jky_full_stock as stock, local_wms as wms, local_platform_after a
 PRODUCTS={'产品管理','绑定产品辅料管理','补货建议','全平台补货建议'}
 ORDERS={'平台订单','订单管理','自发货管理','订单规则','订单标发','运营计划','运营待办'}
 
+def _binding_ref(parts):
+    # Identity is shared across warehouses. Stock counts and collection time may change.
+    fields=('ownerId','skuId','goodsNo','goodsName','skuName','displaySpec','skuBarcode','unitName')
+    facts={tuple(r.get(k,'') for k in fields) for r in parts}
+    first=parts[0]
+    if len(facts)!=1 or not first['goodsNo'] or not first['unitName'] or len(first['unitName'])>80:
+        return ''
+    return hashlib.sha256(json.dumps(next(iter(facts)),separators=(',',':')).encode()).hexdigest()
+
+
+def _verify_materials(changed):
+    path=wms._identity(Path(os.environ['ERP_JKY_ORDERS_FILE']))[0]
+    products,_=_stock(path.parent,path,'绑定产品辅料管理',7,0)
+    current={r['key']:r for r in products if r['binding_ref'] and r['status']!='资料冲突'}
+    for row in changed:
+        main=current.get(row['code'])
+        material=current.get(row['material'])
+        if (not main or not material or row.get('action')!='辅料'
+                or row.get('unit')!=main['unit'] or row.get('material_unit')!=material['unit']
+                or row.get('source_ref')!=main['binding_ref'] or row.get('material_ref')!=material['binding_ref']
+                or row.get('sku')!=main['sku'] or row.get('goods_name','')!=main['goods_name']
+                or row.get('material_name')!=' · '.join(filter(None,(material['goods_name'],material['sku'],material['spec'])))):
+            raise ValueError('商品、辅料或单位已变化，请重新核对用量')
+
+
+def validate_materials(rows,previous=None):
+    """A component may serve many products; direct and indirect self-use are invalid."""
+    if previous is not None:
+        old={r['id']:r for r in previous}
+        changed=[r for r in rows if r['feature']=='绑定产品辅料管理' and old.get(r['id'])!=r]
+        if not changed:
+            return  # Legacy drafts may be kept or deleted without blocking other work.
+        _verify_materials(changed)
+    edges=defaultdict(set)
+    incoming=Counter()
+    for row in rows:
+        if row['feature']!='绑定产品辅料管理':
+            continue
+        code=row['code'].strip()
+        material=row.get('material','').strip()
+        if (not material or not code or row.get('qty') is None or material==code
+                or material in edges[code] or code!=row['code'] or material!=row['material']):
+            raise ValueError('请核对主商品、辅料和用量，重复绑定请修改原记录')
+        edges[code].add(material)
+        incoming[material]+=1
+        incoming.setdefault(code,0)
+    free=[code for code,count in incoming.items() if not count]
+    while free:
+        for material in edges.get(free.pop(),()):
+            incoming[material]-=1
+            if not incoming[material]:
+                free.append(material)
+    if any(incoming.values()):
+        raise ValueError('辅料不能循环绑定，请先解除反向关联')
+
 
 def _params(query):
-    if (type(query) is not dict or set(query)-{'feature','query','warehouse','status','offset','limit','days','floor','created_from','created_to','created_missing'}
+    if (type(query) is not dict or set(query)-{'feature','query','warehouse','status','offset','limit','days','floor','created_from','created_to','created_missing',
+            'order_from','order_to','candidate','source','platform','material_refs'}
         or any(type(v) is not str or not v.isprintable() or len(v)>120 for v in query.values())
         or query.get('feature') not in PRODUCTS|ORDERS|{'售后订单'}):
         raise ValueError('运营查询范围无效')
+    feature=query['feature']
+    if 'material_refs' in query and query!={'feature':'绑定产品辅料管理','material_refs':'1'}:
+        raise ValueError('辅料校验参数无效')
+    first,last=query.get('order_from',''),query.get('order_to','')
+    if ((first or last) and feature not in ORDERS or first and last and first>last
+            or query.get('candidate','') not in ('','1')
+            or query.get('candidate') and feature!='订单标发'):
+        raise ValueError('请核对订单日期及标发筛选范围')
+    for day in (first,last):
+        if day:
+            snap.checked_until(day)
+    if (query.get('source','') not in ('','erp','jackyun_platform','web')
+            or query.get('source') and feature!='售后订单'
+            or query.get('platform') and feature!='补货建议'):
+        raise ValueError('请核对售后来源和补货平台')
     low,high=query.get('created_from',''),query.get('created_to','')
     missing=query.get('created_missing','')
     if (missing not in ('','0','1') or low and high and low>high or
@@ -106,7 +178,7 @@ def _times(root,catalog):
     return result
 
 
-def _stock(root,orders,feature,days,floor):
+def _stock(root,orders,feature,days,floor,platform=''):
     out=dict(state='unconfigured',observed_at=None,summary={})
     path=root/'stock.json'
     import full_runtime
@@ -125,11 +197,15 @@ def _stock(root,orders,feature,days,floor):
     per_warehouse='补货' in feature
     grouped=defaultdict(list)
     identities=defaultdict(set)
+    by_sku=defaultdict(list)
     for r,original in zip(catalog['rows'],doc['rows']):
         r['created_at']=_created(original)
         grouped[(r['skuId'],r['warehouseId'] if per_warehouse else '')].append(r)
         identities[r['goodsNo']].add(r['skuId'])
-    demand={}
+        by_sku[r['skuId']].append(r)
+    refs={k:_binding_ref(parts) for k,parts in by_sku.items()}
+    demand=defaultdict(dict)
+    platforms=set()
     interval=None
     if '补货' in feature:
         inbound, supply_gap=restock.read(root,stamp,restock.fingerprint(catalog))
@@ -149,15 +225,19 @@ def _stock(root,orders,feature,days,floor):
                 interval=(stop-begin).days
                 if interval>0:
                     dimension="coalesce(nullif(inventory_warehouse_name,''),warehouse_name)" if per_warehouse else "''"
-                    sql=f"""SELECT sku,{dimension},barcode,spec,unit,sum(qty),count(distinct nullif(source_platform,'')),
+                    sql=f"""SELECT sku,{dimension},barcode,spec,unit,coalesce(trim(source_platform),''),sum(qty),
                         sum(CASE WHEN combo_role<>'' OR combo_sku<>'' THEN 1 ELSE 0 END)
                         FROM (SELECT {idx.columns} FROM main.lines)
                         WHERE status='9090' AND ordered_at>=? AND ordered_at<? AND sku<>''
-                        GROUP BY 1,2,3,4,5"""
-                    demand=defaultdict(list)
-                    for code,warehouse,barcode,spec,unit,qty,count,combo in idx.db.execute(sql,(str(begin),str(stop))):
-                        demand[code,warehouse].append((barcode,spec,unit,qty,count,combo))
+                        GROUP BY 1,2,3,4,5,6"""
+                    for code,warehouse,barcode,spec,unit,channel,qty,combo in idx.db.execute(sql,(str(begin),str(stop))):
+                        entry=demand[code,warehouse].setdefault((barcode,spec,unit),{})
+                        entry[channel]=(qty,combo)
+                        if channel:
+                            platforms.add(channel)
                     out['summary'].update(days=interval,first=str(begin),last=str(stop-timedelta(days=1)))
+            out.update(platforms=sorted(platforms))
+            out['summary'].update(platform=platform,stock_scope='warehouse',cover_days=days,minimum=floor)
             if out['state']=='stale':
                 out['summary']['blocked']='库存快照超过 4 小时'
             elif not interval or interval<1:
@@ -166,6 +246,8 @@ def _stock(root,orders,feature,days,floor):
                 out['summary']['blocked']='归档订单尚未核齐'
             elif snap.date_time(stamp).date()<stop:
                 out['summary']['blocked']='库存快照早于销量统计截止'
+            elif snap.date_time(stamp).date()>stop+timedelta(days=1):
+                out['summary']['blocked']='销量统计与库存快照相隔超过一天'
 
     if '补货' in feature and not out['summary'].get('blocked') and supply_gap:
         out['summary']['blocked']=supply_gap
@@ -178,33 +260,45 @@ def _stock(root,orders,feature,days,floor):
         head=parts[0]
         sku=head['goodsNo']
         whs=sorted({r['warehouseName'] for r in parts})
-        same=len({(r['goodsNo'],r['goodsName'],r['skuName'],r['unitName']) for r in parts})==1
+        same=len({(r['ownerId'],r['goodsNo'],r['goodsName'],r['skuName'],r['skuBarcode'],r['unitName']) for r in parts})==1
         created={r['created_at'] for r in parts if r['created_at']}
         if key in times:
             created.add(times[key])
-        available=sum(r['useQuantity'] for r in parts) if same else None
-        item=dict(key=key+('/'+wh if wh else ''),sku=sku,sku_id=key,goods_name=head['goodsName'],
+        available=sum(r['useQuantity'] for r in parts) if same and all(type(r['useQuantity']) is int for r in parts) else None
+        if available is not None and abs(available)>=2**53:
+            available=None
+        item=dict(key=key+('/'+wh if wh else ''),sku=sku,sku_id=key,binding_ref=refs[key],goods_name=head['goodsName'],
             barcode=head['skuBarcode'],spec=head['skuName'] or head.get('displaySpec',''),unit=head['unitName'],
             created_at=next(iter(created)) if len(created)==1 else '',warehouses=whs,available=available,
             parts=[dict(warehouse=r['warehouseName'],available=r['useQuantity']) for r in parts])
         if '补货' in feature:
-            unique=same and len(identities[sku])==1 and sku and len(warehouses[whs[0]])==1
-            variants=demand.get((sku,whs[0]),[]) if unique else []
-            matched=(len(variants)==1 and not variants[0][-1]
-                     and all((head['skuBarcode'],head['skuName'],head['unitName']))
-                     and variants[0][:3]==(head['skuBarcode'],head['skuName'],head['unitName']))
-            sold,platforms=variants[0][3:5] if matched else (None,None)
+            unique=same and len(parts)==1 and len(identities[sku])==1 and sku and whs[0] and len(warehouses[whs[0]])==1
+            variants=demand.get((sku,whs[0]),{}) if unique else {}
+            ident=(head['skuBarcode'],head['skuName'],head['unitName'])
+            channels=variants.get(ident,{}) if len(variants)==1 and all(ident) else {}
+            if any(combo for _,combo in channels.values()):
+                channels={}
+            if platform and platform not in channels:
+                continue
+            sold=sum(q for q,_ in channels.values()) if channels else None
+            # Platforms share one warehouse stock balance. Allocate it only once.
+            breakdown=[dict(name=c,qty=v[0]) for c,v in sorted(channels.items(),key=lambda pair:(-pair[1][0],pair[0]))]
             evidence=inbound.get((head['ownerId'],head['warehouseId'],key,head['unitName']))
-            status=('仓库或规格待核' if not unique or (variants and not matched) else out['summary'].get('blocked')
+            status=('仓库或规格待核' if not unique or (variants and not channels) else '可用库存待核' if available is None
+                    else '销售仓库待核' if (sku,'') in demand else out['summary'].get('blocked')
                     or ('无匹配销量依据' if sold is None else '该仓 SKU 未核待发、在途或交期' if evidence is None else ''))
             lead,pending,on_time,later=evidence if evidence is not None else (None,None,None,None)
             target=max(floor,(sold*(days+lead)+interval-1)//interval) if not status else None
             qty=max(0,target+pending-available-on_time) if target is not None and available is not None else None
-            item.update(sold=sold,platforms=platforms,target=target,suggested=qty,
+            if qty is not None and max(target,qty)>=2**53:
+                qty=target=None
+                status='数量超出范围，需人工复核'
+            item.update(sold=sold,platforms=sum(bool(c) for c in channels) if channels else None,channels=breakdown,
+                        platform_sold=channels[platform][0] if platform else None,target=target,suggested=qty,
                         lead_days=lead,pending=pending,on_time=on_time,later=later,
                         status=status or ('建议补货' if qty else '无需补货'))
         else:
-            item['status']='资料冲突' if not same or len(created)>1 else '可用不足' if available<=0 else '有可用量'
+            item['status']='资料冲突' if available is None or len(created)>1 else '可用不足' if available<=0 else '有可用量'
         rows.append(item)
     if '补货' in feature:
         out['summary']['matched']=sum(r['sold'] is not None for r in rows)
@@ -230,13 +324,17 @@ def _after():
         db.execute('PRAGMA query_only=ON')
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sd_lines'").fetchone():
             return rows,out
-        for key,payload in db.execute('SELECT line_id,payload FROM sd_lines'):
+        sql='SELECT line_id,payload FROM sd_lines'
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sd_adjustment_events'").fetchone():
+            import sales_adjustments
+            sql=f'SELECT line_id,payload FROM ({sales_adjustments.effective_sql()})'
+        for key,payload in db.execute(sql):
             obj=json.loads(payload)
             source=obj['source']
             if key!=source['line_id']:
                 raise ValueError('售后来源不一致')
             for i,t in enumerate(obj['tickets'],1):
-                rows.append(dict(key=key+'/'+str(i),order_no=source['order_no'],web_order_no=source.get('web_order_no',''),
+                rows.append(dict(source='erp',key=key+'/'+str(i),order_no=source['order_no'],web_order_no=source.get('web_order_no',''),
                     sku=source['sku'],goods_name=source['goods_name'],status=t['state'],kind=t['kind'],day=t['day'],
                     qty=t['qty'],refund=t['refund'],warehouses=[]))
     rows.sort(key=lambda r:(r['day'],r['key']),reverse=True)
@@ -245,25 +343,79 @@ def _after():
     return rows,out
 
 
+def _web_after(path,index):
+    """One lead per web case. Never allocate the same header refund across candidate lines."""
+    from qa import invoice_web_screen as web
+    document=path.with_name(web.FILE)
+    try:
+        stamp=wms._private_file(document)
+    except FileNotFoundError:
+        return [],{}
+    if stamp[3]>16_000_000:
+        raise ValueError('网页初筛文件过大')
+    with open(document,'rb',opener=lambda p,f:os.open(p,f|os.O_NOFOLLOW)) as handle:
+        content=handle.read(stamp[3]+1)
+    if len(content)!=stamp[3] or stamp!=wms._private_file(document):
+        raise ValueError('网页初筛已变更')
+    doc=json.loads(content,object_pairs_hook=platform_after._uniq)
+    revision=hashlib.sha256(content).hexdigest()[:20]
+    if (doc['version']!=1 or doc['bound']!=web._bound(path) or type(doc['matches']) is not list
+            or len(doc['matches'])>50000 or snap.date_time(doc['loaded_at'])>snap._now()):
+        raise ValueError('网页初筛与账套不一致')
+    wanted=set()
+    for case in doc['matches']:
+        ids=case['lines']
+        if (type(ids) is not list or not ids or len(set(ids))!=len(ids)
+                or any(type(k) is not str or not re.fullmatch(r'JKY-[0-9a-f]{64}',k) for k in ids)
+                or case['exact'] is not None and case['exact'] not in ids
+                or type(case['pending']) is not bool):
+            raise ValueError('网页初筛行无效')
+        wanted.update(ids)
+    sales={r['line_id']:r for r in index.db.execute("""SELECT line_id,order_no,web_order_no,goods_name,
+          ordered_at,sku,qty FROM main.lines WHERE line_id IN (SELECT value FROM json_each(?))""",
+          (json.dumps(sorted(wanted)),))}
+    if wanted!=sales.keys():
+        raise ValueError('网页初筛关联原单缺失')
+    totals=web._project(doc,sales.values())
+    statuses={'success':'网页退款成功','closed':'网页退款关闭','other':'网页退款状态待核'}
+    rows=[]
+    for n,case in enumerate(doc['matches']):
+        hits=[sales[k] for k in case['lines']]
+        exact=sales.get(case['exact'])
+        original={r['order_no'] for r in hits}
+        if len({r['web_order_no'] for r in hits})!=1 or not hits[0]['web_order_no']:
+            raise ValueError('网页记录跨网店订单')
+        order=exact['order_no'] if exact else hits[0]['order_no'] if len(original)==1 else ''
+        rows.append(dict(source='web',key=f'web/{revision}/{n}',warehouses=[],order_no=order,
+            web_order_no=hits[0]['web_order_no'],sku=exact['sku'] if exact else '',
+            goods_name=exact['goods_name'] if exact else '',qty=None,kind='网页初筛',
+            status=statuses[case['state']],day='',pending=case['pending'],
+            refund=case['cents'] if case['state']=='success' else None,
+            match='规格数量金额唯一候选' if exact else f'主单候选 · {len(hits)} 行'))
+    return rows,dict(web_source='screen',web_loaded_at=doc['loaded_at'],web_ticket_count=len(rows),
+                     web_order_through=snap.checked_until(doc['order_through'])[:10] if 'order_through' in doc else None,
+                     web_success=totals['success'],web_unique=totals['unique_paid'])
+
+
 def _orders(orders,feature,query,offset,limit):
+    from qa import order_actions as work
     with wms._open(orders) as index:
         db=index.db
         meta=index.summary
-        # Logistics status never implies a merchant's shipping method.
-        stage="CASE WHEN audit_status IN ('待审核','审核中','待复核') THEN audit_status ELSE logistics_status END"
+        stage=work.SHIP_STAGE if feature in work.SHIPPING or feature=='运营待办' else work.ORDER_STAGE
         terms,args=[],[]
-        if feature in ('订单管理','平台订单','订单规则','运营计划'):
-            stage="CASE WHEN status IN ('1010','1020') THEN audit_status ELSE coalesce(nullif(status_label,''),status) END"
         if feature=='运营待办':
             terms.append(f"{stage} IN ('待审核','审核中','待复核','待发货','部分发货','取消失败','递交失败')")
-        if feature in ('订单标发','自发货管理'):
-            terms.append("status NOT IN ('5010','5020','5030','4122','9090','6000','3010') AND signed_at=''")
-        statuses=dict(db.execute(f'SELECT {stage},count(*) FROM tasks'+snap._where(terms)+' GROUP BY 1'))
-        if feature in ('平台订单','订单管理','运营计划','运营待办','订单标发','自发货管理'):
-            statuses = {'待审核':0,'审核中':0, **statuses}
-        if query.get('status'):
-            terms.append(f'{stage}=?')
-            args.append(query['status'])
+        if feature in work.SHIPPING:
+            terms.append(work.OPEN)
+        if query.get('candidate')=='1':
+            terms.append('0' if snap.is_stale(meta['freshness']) else work.ELIGIBLE)
+        if query.get('order_from'):
+            terms.append('ordered_at>=?')
+            args.append(query['order_from']+' 00:00:00')
+        if query.get('order_to'):
+            terms.append('ordered_at<=?')
+            args.append(query['order_to']+' 23:59:59')
         if query.get('warehouse'):
             terms.append('warehouse=?')
             args.append(query['warehouse'])
@@ -273,23 +425,15 @@ def _orders(orders,feature,query,offset,limit):
                 (SELECT order_no FROM (SELECT {index.columns} FROM main.lines)
                   WHERE instr(lower(sku||char(10)||goods_name||char(10)||source_platform),lower(?))>0))""")
             args.extend([search,search])
-        clause=snap._where(terms)
-        total=db.execute('SELECT count(*) FROM tasks'+clause,args).fetchone()[0]
-        sql=f"""SELECT order_no,web_order_no,ordered_at,client,warehouse,carrier,tracking_no,
-             status code,{stage} status,audit_status,logistics_status FROM tasks{clause}
-             ORDER BY ordered_at DESC,order_no LIMIT ? OFFSET ?"""
-        result={r['order_no']:dict(r,items=[]) for r in db.execute(sql,(*args,limit,offset))}
-        if result:
-            marks=','.join('?' for _ in result)
-            for row in db.execute(f'SELECT {index.columns} FROM main.lines WHERE order_no IN ({marks}) ORDER BY order_no,line_id',tuple(result)):
-                line=snap._checked_row(dict(row))
-                item={k:line[k] for k in ('line_id','goods_name','sku','spec','qty','source_platform','web_order_no','sale_cents')}
-                result[row['order_no']]['items'].append(item)
-        for r in result.values():
-            items=r['items']
-            r.update(key=items[0]['line_id'],platform='、'.join(sorted({i['source_platform'] for i in items if i['source_platform']})),
-                     qty=sum(i['qty'] for i in items),sale=sum(i['sale_cents'] for i in items) if all(i['sale_cents'] is not None for i in items) else None,
-                     candidate=r['logistics_status']=='待发货' and r['audit_status']=='已审核' and bool(r['carrier'] and r['tracking_no']))
+        # Counts describe the selected dates, warehouse and keyword, before status filtering.
+        statuses={'待审核':0,'审核中':0}
+        statuses.update(db.execute(f'SELECT {stage},count(*) FROM tasks'+snap._where(terms)+' GROUP BY 1',args))
+        total=sum(statuses.values())
+        if query.get('status'):
+            terms.append(f'{stage}=?')
+            args.append(query['status'])
+            total=statuses.get(query['status'],0)
+        result=work.project(index,snap._where(terms),args,stage=stage,limit=limit,offset=offset)
         if feature in ('平台订单','订单管理') and result:
             stamp,tickets,_,_=platform_after.projects(Path(orders).absolute().parent,index)
             by_order=defaultdict(list)
@@ -300,7 +444,7 @@ def _orders(orders,feature,query,offset,limit):
                 cases=by_order.get(order_no,[])
                 row['platform_after']=dict(state='identified' if cases else 'not_verified' if stamp else 'not_connected',
                     case_count=len(cases),cases=cases[:10])
-        return dict(state='stale' if snap._now()-snap.date_time(meta['end'])>snap.STALE_AFTER else 'ready',
+        return dict(meta['freshness'],state='stale' if snap.is_stale(meta['freshness']) else 'ready',
                     observed_at=meta['observed_at'],summary=dict(start=meta['start'],end=meta['end'],coverage=meta.get('coverage')),
                     statuses=statuses,warehouses=meta['warehouses'],total=total,rows=list(result.values()))
 
@@ -313,16 +457,30 @@ def report(root,orders,query):
     feature=query['feature']
     if feature in ORDERS:
         return _orders(orders,feature,query,offset,limit)
-    rows,out=_after() if feature=='售后订单' else _stock(root,orders,feature,days,floor)
+    rows,out=_after() if feature=='售后订单' else _stock(root,orders,feature,days,floor,query.get('platform',''))
+    if query.get('material_refs'):
+        return dict(refs={row['key']:row['binding_ref'] for row in rows
+                          if row['binding_ref'] and row['status']!='资料冲突'})
     if feature=='售后订单':
         with wms._open(orders) as index:
-            stamp,tickets,_,_=platform_after.projects(root,index)
+            stamp,tickets,_,verified=platform_after.projects(root,index)
+            try:
+                leads,summary=_web_after(Path(orders).absolute(),index)
+            except (KeyError,TypeError,ValueError,RecursionError,OverflowError,OSError):
+                leads,summary=[],dict(web_source='invalid')
+            out['summary'].update(summary)
         if stamp:
             out['state']='ready'
             out['observed_at']=stamp
             out['summary'].update(platform_source='snapshot',platform_ticket_count=len(tickets),
+                platform_verified_orders=len(verified),
+                platform_stale=snap._now()-snap.date_time(stamp)>timedelta(hours=6),
                 platform_unmatched=sum(t['match']!='已关联' for t in tickets))
-            rows=sorted(rows+tickets,key=lambda r:(r['day'],r['key']),reverse=True)
+        if summary.get('web_source')=='screen':
+            out['state']='ready'
+        rows=sorted(rows+tickets+leads,key=lambda r:(r['day'],r['key']),reverse=True)
+        if query.get('source'):
+            rows=[r for r in rows if r['source']==query['source']]
     if feature=='产品管理':
         out['summary']['dated']=sum(bool(r['created_at']) for r in rows)
         out['summary']['undated']=len(rows)-out['summary']['dated']
@@ -339,4 +497,8 @@ def report(root,orders,query):
               and (not query.get('status') or query['status']==r['status'])
               and (not term or any(term in str(r.get(k,'')).casefold() for k in (
                   'order_no','web_order_no','sku','sku_id','goods_name','spec','barcode','kind','case_id','web_sub_order_no')))]
+    if feature.endswith('补货建议'):
+        out['summary'].update(suggested=sum((r['suggested'] or 0)>0 for r in selected),
+                              no_need=sum(r['suggested']==0 for r in selected),
+                              pending=sum(r['suggested'] is None for r in selected))
     return dict(out,statuses=dict(statuses),warehouses=warehouses,total=len(selected),rows=selected[offset:offset+limit])

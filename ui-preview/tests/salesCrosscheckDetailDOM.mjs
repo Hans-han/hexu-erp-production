@@ -36,7 +36,8 @@ const calls=[]
 const confirmed=new Set(['line-6'])
 const recorded=new Map()
 globalThis.fetch=async(url,opts)=>{
- const brand=new URL(url,'https://example.invalid').searchParams.get('brand')
+ const params=new URL(url,'https://example.invalid').searchParams
+ const brand=params.get('brand'),filter=params.get('filter')
  if(opts.method==='POST'){
   const req=JSON.parse(opts.body)
   calls.push(req)
@@ -49,7 +50,10 @@ globalThis.fetch=async(url,opts)=>{
   invoice_eligible:confirmed.has(row.line_id)&&!recorded.has(row.line_id)&&!row.invoice_block_reason,
   invoice_decision:recorded.get(row.line_id)||null,
   price_review:confirmed.has(row.line_id)?{operation:'confirm'}:null}))
- return Response.json({rows:filtered,total:filtered.length,counts:{全部:filtered.length},
+ const group=row=>row.batch_eligible?'可确认':confirmed.has(row.line_id)&&!row.invoice_eligible?'已处理':'待处理'
+ const counts=Object.fromEntries(['待处理','可确认','已处理'].map(key=>[key,filtered.filter(r=>group(r)===key).length]))
+ const chosen=filter in counts?filtered.filter(r=>group(r)===filter):filtered
+ return Response.json({rows:chosen,total:chosen.length,counts:{...counts,全部:filtered.length},
   brands:[{name:'样例品牌',orders:2,lines:4},{name:'其他品牌',orders:1,lines:2}]})
 }
 const select=(el,value)=>{el.value=value;el.dispatchEvent(new Event('change',{bubbles:true}))}
@@ -64,6 +68,12 @@ try{
  bindSession('fixture')
  const app=React.createElement(SalesCatalog,{session:{role:'admin',desk_writes:['/api/sales-desk']},page:'sales_check'})
  root.render(React.createElement(WorkspaceContext.Provider,{value:{guard:{current:null}}},app))
+ await until(()=>cards().length===3)
+ const stateTabs=document.querySelector('[aria-label="处理进度"]')
+ assert.equal(stateTabs.querySelector('[aria-pressed=true]').textContent,'待处理 3')
+ assert.equal(stateTabs.textContent.replace(/\s+/g,' '),'待处理 3可确认 2已处理 1')
+ assert.equal(document.querySelector('.sc-batch'),null)
+ select(document.querySelector('[aria-label="详细筛选"]'),'全部')
  await until(()=>cards().length===6)
  assert.equal(button('编辑价格'),undefined)
  cards()[0].click()
@@ -97,8 +107,15 @@ try{
  select(brand,'样例品牌')
  await until(()=>cards().length===4)
  document.querySelector('[aria-label="全选本页可确认明细"]').click()
- await until(()=>!button('批量确认同价').disabled)
- assert.match(document.querySelector('.sc-batch').textContent,/4 行；本页可确认 2 行，已选 2 行/)
+ await until(()=>button('批量确认同价')&&!button('批量确认同价').disabled)
+ assert.match(document.querySelector('.sc-batch').textContent,/已选 2 行/)
+ assert.match(document.querySelector('.sc-list-summary').textContent,/筛选结果 4 行；本页可确认 2 行/)
+ cards()[2].click()
+ await until(()=>aside())
+ button('返回列表',aside()).click()
+ await until(()=>!aside())
+ assert.equal(document.querySelector('[aria-label="品牌筛选"]').value,'样例品牌')
+ assert.match(document.querySelector('.sc-batch').textContent,/已选 2 行/)
  button('批量确认同价').click()
  await until(()=>document.querySelector('.sc-invoice-prompt'))
  assert.deepEqual(calls[0].entries,[{line_id:'line-3',signature:'sig-3'},{line_id:'line-5',signature:'sig-5'}])
@@ -117,6 +134,12 @@ try{
  assert.equal(calls[2].invoice_kind,undefined)
  assert.deepEqual(calls[2].entries,[{line_id:'line-5',signature:'sig-5'}])
  assert.match(document.querySelector('[role=status]').textContent,/已登记 2 条开票选择，未开票/)
+ const linked=React.createElement(SalesCatalog,{key:'deep-link',session:{role:'admin',desk_writes:['/api/sales-desk']},
+  page:'sales_check',initialQuery:'JCK-DEMO',initialLine:'line-6'})
+ root.render(React.createElement(WorkspaceContext.Provider,{value:{guard:{current:null}}},linked))
+ await until(()=>aside()?.textContent.includes('已关账样例'))
+ assert.equal(document.querySelector('[aria-label="详细筛选"]').value,'全部')
+ console.log('默认进度分组、详细筛选、返回保留筛选和选择、深链接通过')
  console.log('精确品牌、只选可确认明细、同价批量确认和分别登记开票需求通过')
  console.log('三种价格、两类价差、缺价/同价/原单已变、换单草稿状态均通过')
 }finally{root.unmount();w.close()}

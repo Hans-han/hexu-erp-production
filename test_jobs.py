@@ -54,6 +54,22 @@ class JobsTests(unittest.TestCase):
         jobs.import_rows(self.db,"spend",data.replace("9900","10000"))
         self.assertEqual(tuple(self.db.execute("SELECT COUNT(*),SUM(spend) FROM ad_spend").fetchone()),(1,10000))
 
+    def test_concurrent_change_refreshes_report_before_save(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'jobs.db'
+            with sqlite3.connect(path) as db:
+                db.row_factory=sqlite3.Row
+                self.db.backup(db)
+                def start_write():
+                    db.commit()
+                    with sqlite3.connect(path) as other:
+                        other.execute('CREATE TABLE change_marker(value INTEGER)')
+                    db.execute('BEGIN IMMEDIATE')
+                with mock.patch.object(jobs,'report_data',side_effect=[(b'old',1),(b'new',2)]):
+                    rid=jobs.generate(db,'orders','2026-01-01','2026-01-01',start_write=start_write)
+                    self.assertEqual(tuple(db.execute('SELECT payload,count FROM job_reports WHERE id=?',(rid,)).fetchone()),(b'new',2))
+            db.close()
+
     def test_order_report_real_workbook_and_untrusted_strings(self):
         trade.seed(self.db)
         data=jobs.template("orders")["text"].replace("EXAMPLE-ORDER,","=HYPERLINK(),")

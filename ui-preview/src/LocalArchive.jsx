@@ -60,7 +60,7 @@ function Editor({item,initial,files:incoming=[],guard,cancel,complete,changed}){
  const [over,setOver]=useState(false)
  const [form,setForm]=useState(()=>({
   title:item?.title||(!item&&incoming.length===1?stem(incoming[0]):''),
-  kind:item?.kind||initial.kind||'其他',
+  kind:item?.kind||initial.kind||'自动识别',brand:item?.brand||initial.brand||'',month:item?.month||'',
   party:item?item.party:initial.party||'',batch:item?item.batch:initial.batch||'',
   orders:item?item.orders.join('，'):initial.order||'',invoices:item?item.invoices.join('，'):initial.invoice||'',
   note:item?.note||''
@@ -134,10 +134,13 @@ function Editor({item,initial,files:incoming=[],guard,cancel,complete,changed}){
       <button type="button" className="icon-btn" aria-label={'移除 '+f.name} onClick={()=>replace(files.filter((_,j)=>j!==i))}><IconX size={16}/></button>
      </li>)}</ul>}
     </div>
-    {multiple?<p className="la-span la-info">将按文件名分别保存 {files.length} 份资料，共用以下分类与关联信息。</p>:
+    {multiple?<p className="la-span la-info">将按文件名分别保存 {files.length} 份资料，留空时逐份识别，手填信息优先。</p>:
      <label className="la-span">资料名称<input required data-focus maxLength={180} placeholder="例如 12 月进项发票" {...bind('title')}/></label>}
-    <label>分类<select {...bind('kind')}>{[...new Set([...kinds,form.kind])].map(k=><option key={k}>{k}</option>)}</select></label>
+    <label>分类<select {...bind('kind')}>{[...new Set([...(item?[]:['自动识别']),...kinds,form.kind])].map(k=><option key={k}>{k}</option>)}</select></label>
     <label>客户 / 供应商<input {...bind('party')} maxLength={180} placeholder="企业或客户名称"/></label>
+    <label>品牌<input {...bind('brand')} maxLength={180} placeholder="自动识别或手填"/></label>
+    <label>资料月份<input type="month" {...bind('month')}/></label>
+    <small className="la-span">支持文件名「客户：甲公司_品牌：禾序_2026-12_合同」。月份未识别时按入库月归类。</small>
     <label>订单号<input {...bind('orders')} placeholder="多个用逗号或空格分隔"/></label>
     <label>发票号<input {...bind('invoices')} placeholder="可关联多张发票"/></label>
     <label className="la-span">批次号<input maxLength={120} {...bind('batch')} placeholder="可选"/></label>
@@ -308,8 +311,15 @@ const emptyInitial={}
 export default function LocalArchive({initial=emptyInitial,back,guard,generateEnabled=false}){
  const anchor=initial.order||initial.invoice||initial.batch||initial.party||''
  const [term,search]=useState(anchor),[exact,setExact]=useState(!!anchor),[kind,pick]=useState(initial.kind||'')
- const [view,select]=useState('active'),[limit,more]=useState(50)
  const [rows,update]=useState(null),[error,fail]=useState(''),[status,say]=useState('')
+ const [facets,setFacets]=useState({})
+ const dimensions=React.useMemo(()=>[['party','客户 / 供应商'],['brand','品牌'],['month','月份'],['format','文件类型']].map(([key,label])=>{
+   const values=[...new Set((rows||[]).map(r=>key==='format'?(r.filename?suffix(r.filename).toUpperCase():'待补附件'):r[key]||'待确认'))].sort()
+   return [key,label,key==='month'?values.reverse():values]
+ }),[rows])
+ const grouped=React.useMemo(()=>(rows||[]).map(r=>({...r,format:r.filename?suffix(r.filename).toUpperCase():'待补附件'})),[rows])
+ const hasFilters=Object.keys(facets).length>0
+ const [view,select]=useState('active'),[limit,more]=useState(50)
  const [dialog,open]=useState(initial.id?{id:initial.id}:null),[over,highlight]=useState(false)
  const picker=useRef(null),seq=useRef(0)
  async function refresh(){
@@ -329,17 +339,18 @@ export default function LocalArchive({initial=emptyInitial,back,guard,generateEn
  const tokens=q?q.split(/\s+/):[]
  const choices=[...new Set([...kinds,...(rows||[]).map(r=>r.kind),kind].filter(Boolean))]
  const linked=r=>(initial.order?r.orders:initial.invoice?r.invoices:[initial.batch?r.batch:r.party]).some(v=>normalize(v)===normalize(anchor))
- const filtered=(rows||[]).filter(r=>{
+ const filtered=grouped.filter(r=>{
+   if(Object.entries(facets).some(([key,value])=>(r[key]||'待确认')!==value))return false
    if(kind&&r.kind!==kind)return false
    if(!q)return true
    if(exact)return linked(r)
-   const index=[r.title,r.filename,r.kind,r.party,...r.orders,...r.invoices,r.batch,r.note].map(normalize).join('\n')
+   const index=[r.title,r.filename,r.kind,r.party,r.brand,r.month,r.format,...r.orders,...r.invoices,r.batch,r.note].map(normalize).join('\n')
    return tokens.every(t=>index.includes(t))
  })
  const active=filtered.filter(r=>!r.archived)
  const lists={active,pending:active.filter(r=>!r.version),archive:filtered.filter(r=>r.archived)}
  const visible=lists[view]
- function clear(){search('');setExact(false);pick('');select('active');more(50)}
+ function clear(){setFacets({});search('');setExact(false);pick('');select('active');more(50)}
  function changed(item){
    update(prev=>[item,...(prev||[]).filter(r=>r.id!==item.id)])
  }
@@ -394,8 +405,18 @@ export default function LocalArchive({initial=emptyInitial,back,guard,generateEn
     <select aria-label="按分类筛选" value={kind} onChange={e=>{pick(e.target.value);more(50)}}>
      <option value="">全部分类</option>{choices.map(k=><option key={k}>{k}</option>)}
     </select>
-    {(term||kind)&&<Button kind="link" onClick={reset}>清除筛选</Button>}
+    {(term||kind||hasFilters)&&<Button kind="link" onClick={reset}>清除筛选</Button>}
    </div>
+   {!!grouped.length&&<div className="la-facets">
+    {dimensions.map(([key,label,choices])=>{
+     return <select key={key} aria-label={'按'+label+'筛选'} value={facets[key]||''} onChange={e=>{
+       const next={...facets}
+       if(e.target.value)next[key]=e.target.value
+       else delete next[key]
+       setFacets(next);more(50)
+     }}><option value="">全部{label}</option>{choices.map(v=><option key={v}>{v}</option>)}</select>
+    })}
+   </div>}
    {rows===null?<div className="empty">{error?'暂时无法读取资料。':'正在读取资料…'}</div>:
     empty?<button className="la-drop la-empty" onClick={()=>picker.current.click()}>
       <span><IconFolderOpen size={35}/></span>
@@ -403,7 +424,7 @@ export default function LocalArchive({initial=emptyInitial,back,guard,generateEn
       <small>支持 PDF、图片、Office、CSV、TXT，每份 ≤ 12 MB</small>
       <small>可多选文件，并关联多笔订单或发票。</small>
      </button>:visible.length===0?<div className="empty">
-      {term||kind?'没有符合条件的资料':view==='archive'?'还没有已归档的资料':'没有待补附件'}
+      {term||kind||hasFilters?'没有符合条件的资料':view==='archive'?'还没有已归档的资料':'没有待补附件'}
       {exact&&<p className="sub">新增资料时会自动带入关联信息。</p>}
      </div>:<>
       <div className="la-line la-cols" aria-hidden="true"><span>资料名称</span><span>关联业务</span><span>更新时间</span><span/></div>
@@ -413,9 +434,9 @@ export default function LocalArchive({initial=emptyInitial,back,guard,generateEn
           refs.find(v=>tokens.some(t=>normalize(v).includes(t)))||refs[0]):refs[0]
        return <button key={r.id} className="la-line la-item" onClick={()=>{say('');open({id:r.id})}}>
         <div className="la-summary">{fileIcon(r.filename)}<div>
-         <strong>{r.title}</strong><small>{r.kind}{r.version?' · V'+r.version+' · '+size(r.size):<Tag tone="amber">待补附件</Tag>}</small>
+         <strong>{r.title}</strong><small>{[r.month,r.kind,r.brand||(r.note?.includes('多品牌')?'多品牌或信息不全':'')].filter(Boolean).join(' · ')}{r.version?' · V'+r.version+' · '+size(r.size):<Tag tone="amber">待补附件</Tag>}</small>
         </div></div>
-        <div className="la-refs"><span>{r.party||(!refs.length?'—':'')}</span>
+        <div className="la-refs"><span>{r.party||(r.note?.includes('多客户')?'多客户或信息不全':!refs.length?'—':'')}</span>
          {refs.length>0&&<small>{shown}{refs.length>1?' 等 '+refs.length+' 项':''}</small>}</div>
         <time>{stamp(r.updated)}</time>
         <IconChevronRight size={16}/>

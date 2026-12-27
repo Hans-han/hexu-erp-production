@@ -100,6 +100,9 @@ class LocalStats(unittest.TestCase):
             self.assertEqual(absent['coverage_window']['expected'],30)
             self.assertEqual(absent['days'],[])
             self.assertIsNone(absent['total']['sale_cents'])
+            gap=local_stats.report(self.folder,history,{'view':'invoice_review','from':'2026-09-01','to':'2026-09-30'})
+            self.assertIsNone(gap['delivery'])
+            self.assertIsNone(gap['checked'])
             partial=local_stats.report(self.folder,history,{'view':'attribution','from':'2026-12-01','to':NEXT})
             self.assertEqual(partial['coverage_window']['state'],'partial')
             self.assertEqual(partial['coverage_window']['collected_dates'],[DAY,NEXT])
@@ -248,6 +251,11 @@ class LocalStats(unittest.TestCase):
             self.assertEqual(self.report(view='attribution',brand='品牌二',owner='甲')['total']['sale_cents'],3000)
             day=self.report(view='attribution',**{'from':DAY,'to':DAY})
             self.assertEqual((day['total']['sale_cents'],day['total']['sale_missing']),(6000,0))
+            brief=self.report(view='attribution',summary='profit',**{'from':DAY,'to':DAY})
+            self.assertEqual(brief,{k:day[k] for k in ('total','undated','coverage_window')})
+            self.assertEqual(brief['total']['profit_cents'],2375)
+            with self.assertRaises(ValueError):
+                self.report(view='attribution',summary='profit',brand='品牌二',**{'from':DAY,'to':DAY})
 
     def test_attribution_counts_undated_at_both_scopes_without_creating_day(self):
         rows=[line(71,'GOOD',1000),line(72,'GAP',None),line(73,'UNDATED',700,day='')]
@@ -290,11 +298,14 @@ class LocalStats(unittest.TestCase):
         with patch.object(server,'application',local.local_app(10180,full=True)):
             client=LocalClient()
             api='/api/local-stats?view=attribution'
+            summary=api+'&summary=profit&from='+DAY+'&to='+DAY
             self.assertEqual(client.request(api)['status'],403)
+            self.assertEqual(client.request(summary)['status'],403)
             client.call('/api/login',dict(username=local.FULL_USER,password=self.password))
             answer=client.call(api)
             self.assertEqual(answer['total']['sale_cents'],2000)
             self.assertEqual(answer['rows'][0]['owner'],'未分配')
+            self.assertEqual(set(client.call(summary)),{'total','undated','coverage_window'})
             for label,role,extra in [('sales','sales',{}),('ads','viewer',{'kind':'ad_scoped'})]:
                 password=secrets.token_urlsafe(16)
                 name='qa-attribution-'+label
@@ -303,6 +314,7 @@ class LocalStats(unittest.TestCase):
                 member=LocalClient()
                 member.call('/api/login',dict(username=name,password=password))
                 self.assertEqual(member.request(api)['status'],403)
+                self.assertEqual(member.request(summary)['status'],403)
 
     def test_owner_review_local_admin_transaction_and_changed_source(self):
         path='/api/local-owner-review'
@@ -411,6 +423,101 @@ class LocalStats(unittest.TestCase):
         self.assertEqual(cash['order_coverage'],dict(days=22,expected=30,since=NEXT,archive=False,
                                                     start=START,end=END,observed_at=END))
         self.assertIsNone(self.report(view='cash')['order_coverage'])
+
+    def test_cockpit_uses_order_totals_and_blocks_non_admin(self):
+        with patch.object(server,'application',local.local_app(10180,full=True)):
+            admin=LocalClient()
+            url='/api/local-stats?view=cockpit&from='+DAY+'&to='+NEXT
+            admin.call(url,expected=403)
+            admin.call('/api/login',dict(username=local.FULL_USER,password=self.password))
+            doc=admin.call(url)
+            self.assertEqual((doc['orders'],doc['lines'],doc['sale'],doc['missing']),(2,3,1200,1))
+            self.assertEqual(doc['unpriced'],2)  # gifts do not require pricing
+            review=url.replace('view=cockpit','view=invoice_review')
+            LocalClient().call(review,expected=403)
+            check=admin.call(review)
+            self.assertEqual((check['orders'],check['lines'],check['eligible'],check['checked'],check['receipts']),(2,3,2,0,0))
+            delivery=check['delivery']
+            self.assertEqual(delivery['total'],check['eligible'])
+            self.assertEqual((delivery['counts']['unpriced'],delivery['after_sales']['missing']),(2,2))
+            self.assertEqual((delivery['sendable'],delivery['finance_ready']),(0,0))
+            self.assertNotIn('SKU-',str(delivery))
+            self.assertNotIn('JKY-',str(delivery))
+            self.assertIsNone(check['platform_at'])
+            admin.call(review+'&by=owner',expected=400)
+            self.assertEqual(doc['finance']['counts'],dict(missing=2))
+            self.assertIsNone(doc['trend'][1]['sale'])
+            self.assertIsNone(doc['approved_net'])
+            self.assertIsNone(doc['profit'])
+            self.assertIsNone(doc['ads']['spend'])
+            admin.call(url+'&by=owner',expected=400)
+            admin.call('/api/local-stats?view=cockpit&from=2026-11-01&to='+NEXT,expected=400)
+            for name,role in [('ops-sales','sales'),('ops-ads','viewer')]:
+                account=dict(username=name,password=secrets.token_urlsafe(18))
+                admin.call('/api/staff/credentials',dict(account,operation='create',role=role,
+                           **({'kind':'ad_scoped'} if role=='viewer' else {})))
+                other=LocalClient()
+                other.call('/api/login',account)
+                other.call(url,expected=403)
+                other.call(review,expected=403)
+
+    def test_invoice_review_missing_or_wrong_ledger_is_unknown_not_zero(self):
+        query={'view':'invoice_review','from':DAY,'to':NEXT}
+        missing=self.root/'absent.sqlite3'
+        with patch.dict(os.environ,ERP_DB=str(missing)):
+            no_ledger=self.report(**query)
+        self.assertFalse(missing.exists())
+        other=self.folder/'orders-partial-assistant-acceptance'
+        other.mkdir(mode=0o700)
+        wrong=other/'local.sqlite3'
+        wrong.write_bytes(Path(os.environ['ERP_DB']).read_bytes())
+        wrong.chmod(0o600)
+        with patch.dict(os.environ,ERP_DB=str(wrong)):
+            mismatch=self.report(**query)
+        with patch('qa.sendable_review.read',side_effect=sqlite3.OperationalError('只读失败')):
+            unreadable=self.report(**query)
+        for report in (no_ledger,mismatch,unreadable):
+            self.assertEqual(report['eligible'],2)
+            self.assertIsNone(report['delivery'])
+            self.assertIsNone(report['checked'])
+            self.assertIsNone(report['receipts'])
+        with patch('qa.sendable_review.read',return_value={'total':3}):
+            with self.assertRaisesRegex(ValueError,'范围与原单不一致'):
+                self.report(**query)
+
+    def test_invoice_review_ledger_is_live_and_query_only(self):
+        from qa import sendable_review
+        query={'view':'invoice_review','from':DAY,'to':DAY}
+        read=sendable_review.read
+        def checked(path,ledger,start,end):
+            self.assertEqual(ledger.execute('PRAGMA query_only').fetchone()[0],1)
+            self.assertTrue(ledger.in_transaction)
+            return read(path,ledger,start,end)
+        with patch('qa.sendable_review.read',side_effect=checked):
+            first=self.report(**query)
+            self.assertEqual(first['delivery']['counts']['unpriced'],1)
+            import invoice_need
+            row=self.rows[0]
+            with closing(server.connect()) as db,db:
+                db.execute('INSERT INTO sd_invoice_needs VALUES(?,?,?,?,?)',
+                           (row['line_id'],invoice_need._identity(row),'none','test',DAY))
+            second=self.report(**query)
+            self.assertEqual(second['delivery']['counts']['exempt'],1)
+            self.assertEqual(second['delivery']['counts']['unpriced'],0)
+            self.assertEqual(first['delivery']['counts']['exempt'],0)
+
+    def test_cockpit_ad_proof_is_not_merged_with_sales_or_missing_days(self):
+        from qa.owner_cockpit import _campaign
+        payload=dict(days=[DAY,NEXT],rows=[dict(brand='品牌1',cents=[10000,25000]),
+            dict(brand='品牌10',cents=[12345,None])],
+            account_daily={DAY:dict(account_cents=50000,unassigned_cents=50000,outside_term=1)})
+        stats=_campaign(payload,{DAY:{'品牌1'}},{DAY})
+        self.assertEqual(stats['matched'],1)
+        self.assertEqual(stats['skipped'],1)
+        self.assertEqual(stats['no_sale_amount'],12345)
+        self.assertEqual(stats['spend'],50000)
+        self.assertEqual(stats['unmapped'],50000)
+        self.assertEqual(stats['conflict'],1)
 
     def test_admin_get_only_and_filter_validation(self):
         with patch.object(server,'application',local.local_app(10180,full=True)):

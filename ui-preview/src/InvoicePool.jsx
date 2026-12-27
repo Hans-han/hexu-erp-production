@@ -1,9 +1,10 @@
+import InvoicePath from './InvoicePath.jsx'
 import {NameSummary} from './FourNames.jsx'
 import React,{useState} from 'react'
 import {IconArrowRight,IconChevronDown} from '@tabler/icons-react'
 import {api,post,useRead} from './liveApi.js'
 import {Button,Tag,money,number} from './ui.jsx'
-import {eligible,checkRow,collectBatch,pasteRows,groupFaces,IncomingGroups,clearFaceChecks} from './InvoiceBatch.jsx'
+import {reviewEligible as reviewable,reviewDraft,checkRow,collectBatch,pasteRows,groupFaces,IncomingGroups,clearFaceChecks} from './InvoiceBatch.jsx'
 import {previewIssued,issuedEntries} from './issuedPaste.js'
 import {InvoiceCards} from './InvoiceOverview.jsx'
 import ArchiveLink from './ArchiveLink.jsx'
@@ -13,13 +14,12 @@ import './invoicePool.css'
 const path='/api/sales-desk'
 const stages={
  all:['全部申请'],pending:['待审核','amber','审核'],ready:['待开票','green','登记交接'],
- handoff:['待回录','blue','回录实票'],blocked:['需复核','red','查看原因'],
+ handoff:['待回录','info','回录实票'],blocked:['需复核','red','查看原因'],
  returned:['已退回','gray','查看详情'],issued:['已开票','green','查看发票']
 }
 const keyOf=r=>r.source.line_id
 const requestOf=r=>r.invoice_request||r.invoice?.request||r.invoice
 const returnable=r=>!r.closed&&!r.has_adjustment&&!r.invoice&&r.invoice_request?.status==='pending'&&['pending','blocked'].includes(r.status)
-const reviewable=r=>r.status==='pending'&&eligible(r)
 const sum=rows=>rows.reduce((s,r)=>s+r.net,0)
 
 async function exportReady({start,end,q},version,ready){
@@ -50,35 +50,36 @@ function ReturnForm({rows,cancel,commit}){
  </form>
 }
 
-// The sales request fixes the requested title and kind. Finance must independently
-// supply the incoming invoice facts. Single and batch entry use the same checks.
-function ReviewBatch({rows,titles,cancel,commit}){
- const [marks,setMarks]=useState(()=>Object.fromEntries(rows.map(r=>[keyOf(r),{
-   title_id:r.invoice_request.title_id,note:r.invoice_request.note||'',in_no:'',incoming:r.name_map?.incoming||'',in_qty:'',in_amount:'',in_diff_reason:'',in_diff_confirmed:false
- }])))
+// Confirm reuse separately from approval. Never let pasted data replace evidence.
+export function ReviewBatch({rows,titles,cancel,commit}){
+ const [marks,setMarks]=useState(()=>Object.fromEntries(rows.map(r=>[keyOf(r),reviewDraft(r)])))
+ const [reuseConfirmed,reuse]=useState(false)
+ const savedCount=rows.filter(r=>r.incoming_invoice).length
  const [text,paste]=useState(''),[confirmed,confirm]=useState(false),[error,fail]=useState('')
  const groups=groupFaces(rows,marks)
  const checks=rows.map(r=>checkRow(r,marks[keyOf(r)],titles,groups.get(marks[keyOf(r)].in_no.trim().toUpperCase())))
- const valid=checks.every(c=>c.entry)&&!text.trim()
- function update(next,review=false){setMarks(review?next:clearFaceChecks(next));confirm(false);fail('')}
+ const complete=checks.every(c=>c.entry)&&!text.trim()
+ const valid=complete&&(!savedCount||reuseConfirmed)
+ function update(next,review=false){setMarks(review?next:clearFaceChecks(next));reuse(false);confirm(false);fail('')}
  function fill(){
    try{update(pasteRows(text,rows,marks));paste('')}catch(e){fail(e.message)}
  }
  function submit(){
-   try{commit('invoice_batch',collectBatch(rows,marks,titles,confirmed).entries)}catch(e){fail(e.message)}
+   try{commit('invoice_batch',collectBatch(rows,marks,titles,confirmed,reuseConfirmed).entries)}catch(e){fail(e.message)}
  }
  return <section className="ip-panel" ref={el=>{if(el&&!el.dataset.focused){el.dataset.focused=1;el.scrollIntoView({block:"nearest"})}}}>
   <div className="between"><h3>批量审核 · {rows.length} 行 · {money(sum(rows))}</h3><Button onClick={cancel}>返回开票池</Button></div>
-  <details>
+  {!!savedCount&&<p role="status">已带入 {savedCount} 行登记进项，待补 {rows.length-savedCount} 行。审核通过后仍需办理开票。</p>}
+  {savedCount<rows.length&&<details>
    <summary>从 Excel 粘贴进项明细</summary>
-   <label>按六列粘贴，不含表头。填入后会覆盖对应商品行的进项信息。
-    <textarea rows={3} value={text} maxLength={40000} onChange={e=>{paste(e.target.value);confirm(false);fail('')}} placeholder="订单号　SKU　进项票号　进项品名　件数　本行金额（元）"/>
+   <label>按六列粘贴，不含表头。仅可填入未登记的商品行。
+    <textarea rows={3} value={text} maxLength={40000} onChange={e=>{paste(e.target.value);reuse(false);confirm(false);fail('')}} placeholder="订单号　SKU　进项票号　进项品名　件数　本行金额（元）"/>
    </label>
    <Button disabled={!text.trim()} onClick={fill}>按订单号与 SKU 填入</Button>
-  </details>
+  </details>}
   {error&&<p role="alert">{error}</p>}
   {rows.map((r,i)=>{
-    const key=keyOf(r),d=marks[key],check=checks[i]
+    const key=keyOf(r),d=marks[key],check=checks[i],saved=r.incoming_invoice
     const change=patch=>update({...marks,[key]:{...d,...patch}})
     const field=(name,label,size,mode='text')=><label>{label}
      <input value={d[name]??''} maxLength={size} inputMode={mode} autoComplete="off" onChange={e=>change({[name]:e.target.value,in_diff_confirmed:false})}/>
@@ -88,6 +89,13 @@ function ReviewBatch({rows,titles,cancel,commit}){
      <NameSummary mapping={r.name_map}/><p>{r.source.goods_name} · 原单 {r.source.qty} 件 · 供货 {money(r.supply_total)}</p>
      <p>申请{r.invoice_kind} · {r.invoice_request.title} · {r.invoice_qty} 件 · {money(r.net)}</p>
      {d.note&&<p>申请备注　{d.note}</p>}
+     {saved?<div>
+      <Tag tone="green">已登记进项</Tag> {saved.supplier} · {saved.in_no} · {saved.incoming} · {saved.in_qty} 件 · {money(saved.in_amount)}
+      {saved.reason&&<p>品名依据 · {saved.reason}</p>}
+      {saved.receipt_qty!=null&&<p>实收 {saved.receipt_qty} 件 · 凭证 {saved.receipt_ref}</p>}
+      {saved.in_diff_reason&&<p>数量差异 · {saved.in_diff_reason}</p>}
+      <small>{saved.day} · {saved.actor} 登记 · 如需更正，请返回单行核对</small>
+     </div>:<>
      <div className="ip-entry">
       {field('in_no','进项票号',64)}{field('incoming','进项品名',120)}
       {field('in_qty','进项件数',9,'numeric')}{field('in_amount','进项行金额（元）',15,'decimal')}
@@ -97,11 +105,14 @@ function ReviewBatch({rows,titles,cancel,commit}){
       {field('in_diff_reason','数量差异说明',200)}
       <label className="ip-tick"><input type="checkbox" checked={d.in_diff_confirmed} onChange={e=>change({in_diff_confirmed:e.target.checked})}/>已核实供货金额，保留实际件数</label>
      </>}
+     </>}
      <small>{check.errors.join(' · ')||'核对通过'}</small>
     </article>
   })}
   <IncomingGroups {...{groups,marks,update}}/>
   {text.trim()&&<p role="alert">请先填入粘贴的明细或清空文本。</p>}
+  {!!savedCount&&<label className="ip-tick"><input type="checkbox" disabled={!complete} checked={reuseConfirmed}
+    onChange={e=>{reuse(e.target.checked);confirm(false)}}/>已复核供应商、票号、明细和差异，沿用 {savedCount} 行原进项</label>}
   <label className="ip-tick"><input type="checkbox" disabled={!valid} checked={confirmed} onChange={e=>confirm(e.target.checked)}/>已逐行核实进项、票种和抬头，确认 {rows.length} 行，共 {money(sum(rows))}</label>
   <div className="row"><Button kind="primary" disabled={!confirmed||!valid} onClick={submit}>审核通过并转待开票</Button><Button onClick={cancel}>取消</Button></div>
  </section>
@@ -320,12 +331,15 @@ function PoolPage({today,data,edit,choose,range,navigate,commit,download,preflig
      {!!selected.length&&<Button onClick={()=>act({type:'handoff',rows:selected})}>批量登记交接</Button>}
      <Button kind="primary" disabled={!selected.length} onClick={()=>act({type:'tax',rows:selected})}>导出税局开票表<IconArrowRight size={15}/></Button>
     </>:<>
+     {selected.every(r=>r.status==='pending'&&!r.invoice_request?.received)&&
+      <Button kind="soft" onClick={()=>commit('invoice_ack',selected.map(r=>({line_id:keyOf(r)})))}>签收并更新进度</Button>}
      <Button onClick={()=>act({type:'return',rows:selected})}>批量退回</Button>
      <Button kind="primary" disabled={!selected.every(reviewable)} onClick={()=>act({type:'review',rows:selected})}>批量审核</Button>
     </>}
    </div>
    {!handing&&!selected.every(reviewable)&&<small>选中项含需复核的申请，请单独处理。</small>}
   </div>}
+  {range.status==='pending'&&!!rows.length&&<p className="sub">待签收 {number(data.awaiting_receipt)} 行 · 勾选后可签收，或直接审核。签收只更新销售端进度。</p>}
   {!rows.length?<div className="empty">{bulk?'当前范围没有已审核且未交接的申请。':'当前筛选条件下没有申请。'}
     {!bulk&&(offset>0||range.status!=='all')&&<Button kind="link" onClick={()=>navigate({offset:0,status:'all'})}>查看全部申请</Button>}</div>:
    <div className={'table-wrap ip-table'+(handing?' ip-ready':'')}><table aria-label={bulk?'批量开票明细':'财务开票池'}>
@@ -348,7 +362,9 @@ function PoolPage({today,data,edit,choose,range,navigate,commit,download,preflig
         {handing&&r.name_map?<details className="ip-mapping"><summary>查看已审映射</summary><NameSummary mapping={r.name_map}/></details>:<NameSummary mapping={r.name_map}/>}
        </td>
        <td className="ip-title" data-label="票种 / 抬头">{req?.kind||r.invoice_kind}{r.invoice?.issued?.out_no&&<small>{r.invoice.issued.out_no}</small>}<small>{r.invoice?.title?.title||(typeof req?.title==='string'?req.title:'待确认')}</small></td>
-       <td className="ip-actor" data-label="申请人 / 日期">{req?.actor||'—'}<small>{req?.day||'—'}</small></td>
+       <td className="ip-actor" data-label="申请人 / 日期">{req?.actor||'—'}<small>{req?.day||'—'}</small>
+        {req?.batch&&<Button kind="link" title="查看本批次在当前日期范围内的全部申请" onClick={()=>navigate({q:req.batch,status:bulk?'ready':'all',offset:0})}>{req.batch}</Button>}
+        {r.status==='pending'&&<small>{req?.received?req.received.actor+' 已签收':'待签收'}</small>}</td>
        <td data-label="销售净额" className="num"><strong>{money(r.net)}</strong></td>
        <td className="ip-status" data-label="进度"><Tag tone={tone}>{label}</Tag>{handing&&r.tax_verified!==true&&<small className="ip-warn">进项整票待核对</small>}{reason&&<small className="ip-warn">{reason}</small>}</td>
        <td className="ip-row-actions">
@@ -431,16 +447,18 @@ function InvoiceWorkspace({session,edit,choose,range,setRange,bulk,onBulk}){
      if(!result?.ok||result.count!==entries.length)throw Error('处理结果待核实，请先刷新开票池。')
      window.dispatchEvent(new Event('invoice-changed'))
      retry()
+     if(action==='invoice_ack')return '已签收 '+entries.length+' 行，销售可在开票进度查看。仍需财务审核。'
      if(action==='invoice_handoff_batch')return '已登记 '+entries.length+' 行交接，请在待回录中核对实票。'
      if(action==='invoice_issued_batch')return '已回录 '+entries.length+' 行销项实票，请按票号复核整票金额。'
      return (action==='invoice_return'?'已退回 ':'已审核 ')+entries.length+' 行。'+(action==='invoice_return'?'申请人可补充资料后重提。':'可到「批量开票」核对并导出，尚未实际开票。')
    })
  }
  return <fieldset className="ip-pool" data-pool-status={range.status} disabled={busy} aria-label={bulk?'批量开票筛选与处理':'财务开票池筛选与处理'}>
+  <InvoicePath status={range.status}/>
   <form className="ip-filters" onSubmit={e=>{e.preventDefault();navigate({start:form.start,end:form.end,q:form.q.trim(),offset:0})}}>
    <label>下单开始日<input type="date" required value={form.start} onChange={e=>change({start:e.target.value})}/></label>
    <label>下单结束日<input type="date" required value={form.end} onChange={e=>change({end:e.target.value})}/></label>
-   <label>搜索申请<input type="search" maxLength={250} title="精确查单可粘贴订单编号和网店订单号，中间用空格或制表符分隔" value={form.q} placeholder="客户、订单编号、网店订单号、票号、品名或 SKU" onChange={e=>change({q:e.target.value})}/></label>
+   <label>搜索申请<input type="search" maxLength={250} title="精确查单可粘贴订单编号和网店订单号，中间用空格或制表符分隔" value={form.q} placeholder="申请批次、客户、双单号、票号、品名或 SKU" onChange={e=>change({q:e.target.value})}/></label>
    <Button type="submit" kind={dirty?'primary':'soft'} disabled={form.start>form.end}>查询</Button>
   </form>
   {form.start>form.end&&<p role="alert">开始日不能晚于结束日。</p>}

@@ -16,6 +16,18 @@ function useRefresh(path,event){
  return state
 }
 
+// Shares the dashboard read. Only an authenticated finance desk can see the counter.
+export function FinanceInbox({openDesk}){
+ const summary=useRefresh('/api/sales-desk?view=invoice_summary','invoice-changed')
+ const count=summary.data?.awaiting_receipt
+ if(!Number.isInteger(count)||count<1||summary.stale||summary.error)return null
+ return <button className="hx-invoice-inbox" type="button" aria-live="polite"
+   title="打开财务待审核，签收后销售可查看进度"
+   onClick={()=>openDesk('sales-desk',{initial:'pool',stage:'pending'})}>
+   开票待签收 <strong>{number(count)}</strong>
+ </button>
+}
+
 // The queue and the balance table must always show the same snapshot.
 export function useHomeBalances(session,home){
  const enabled=home&&canUseFinance(session)&&hasModule(session,'collection')&&
@@ -57,7 +69,8 @@ export default function WorkQueue({session,openDesk,balances,sales,ads}){
  if(check(finance,invoices,'开票',counts)){
   for(const [stage,label] of [['blocked','开票异常'],['pending','待财务审核'],['ready','待开票'],['handoff','待回录']]){
    const group=counts[stage]
-   if(group)task(label,group.count,'行',money(group.total),'sales-desk',{initial:'pool',stage},stage==='blocked')
+   const fresh=stage==='pending'&&invoices.data.awaiting_receipt
+   if(group)task(label,group.count,'行',money(group.total)+(fresh?' · 待签收 '+number(fresh)+' 行':''),'sales-desk',{initial:'pool',stage},stage==='blocked'||!!fresh)
   }
  }
  if(check(pricing,orders,'订单核价',orders.data?.state==='ready'&&Array.isArray(orders.data.ids))){

@@ -13,7 +13,7 @@
 .wx-drop {display:grid;justify-items:center;gap:5px;background:#f1faf6;border:1px dashed #7bb0a4;border-radius:12px;padding:19px;color:#0a665b;cursor:pointer;font-size:15px}
 .wx-drop span {font-size:12px;color:#526e69}
 .wx-drop:hover {background:#e4f6ed}
-.wx-shot {max-height:49vh;overflow:auto;background:#edf2f3;border-radius:9px}
+.wx-shot {max-height:49vh;overflow:auto;background:var(--erp-green-surface);border-radius:9px}
 .wx-shot img {width:100%;height:auto;display:block}
 .wx-options {display:flex;gap:4px;padding:4px;border-radius:10px;background:#eef3f3}
 .wx-options button {border:0;border-radius:7px;flex:1;background:none;cursor:pointer;color:#435a57;padding:9px 4px;font-size:13px;font-weight:600}

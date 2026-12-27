@@ -22,9 +22,15 @@ def _read(path, number, offset):
                 or source.execute('SELECT count(*) FROM lines').fetchone()[0] != meta['size']):
             raise ValueError
         columns = snapshot.line_columns(meta['format'])
-        _, end = snapshot._window(meta['start'], meta['end'], meta['observed_at'])
+        snapshot._window(meta['start'], meta['end'], meta['observed_at'])
+        freshness = snapshot.coverage_info(source, meta)
         note = f"吉客云修改时间（北京）{meta['start']} 至 {meta['end']}，同步于 {meta['observed_at']}。"
-        if snapshot._now() - end > snapshot.STALE_AFTER:
+        if freshness['coverage_state'] == 'invalid':
+            note = '吉客云订单采集范围无效。'
+        elif freshness['coverage_state'] != 'window':
+            note = (f"吉客云订单采集至 {freshness['coverage_end'] or '未知'}，"
+                    f"缺采 {freshness['coverage_missing_days']} 天，同步于 {meta['observed_at']}。")
+        if snapshot.is_stale(freshness):
             note += '快照已过期，仅供历史参考。'
         if meta['excluded']:
             note += f"已排除 {meta['excluded']} 单已删除、删除标志不明或资料不全的记录。"

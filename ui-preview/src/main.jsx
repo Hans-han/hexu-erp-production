@@ -1,15 +1,17 @@
 import React from 'react'
 import {createRoot} from 'react-dom/client'
 import './styles.css'
-import {App} from './LiveApp.jsx'
+import {App,loadAdReports} from './LiveApp.jsx'
 import {api,bindSession,post} from './liveApi.js'
-import {EmployeeAssistant} from './EmployeeAssistant.jsx'
+
 import {hasModule,workspaceSession} from './moduleAccess.js'
 import {initializeAds} from './liveModel.js'
 import {MINUTE, scheduleRead, setReadGuard, markStale} from './readCycle.js'
 import './live.css'
 import './workspace.css'
 import './localFilters.css'
+import './interfaceLayout.css'
+import './workbenchV2.css'
 
 const root=createRoot(document.getElementById('root'))
 let ended=false
@@ -69,12 +71,17 @@ async function start(){
     bindSession(s.csrf)
     identity={history_access:s.history_access,full_suite:s.full_suite,agent_pilot:s.agent_pilot,modules:s.modules,unified_admin:s.unified_admin,username,role,today,can_read_products,can_write_products,can_refresh_stock,can_plan_stock,can_edit_groups,agent_feed,can_manage_contracts,desk_access:s.desk_access,desk_writes:s.desk_writes,csrf:s.csrf}
     if(s.agent_pilot){
+      const {EmployeeAssistant}=await import('./EmployeeAssistant.jsx')
+      if(ended)return
       document.title='禾序 ERP · Agent 只读试点'
       const close=async()=>{try{await post('/api/logout',{})}finally{location.assign('/')}}
       root.render(<main className="live-start panel"><EmployeeAssistant initial="agent-pilot"
         session={{...s,localContext:'acceptance'}} day={today} close={close}/></main>)
       return
     }
+    // An explicit ad deep link can fetch its code while the verified snapshot is in flight.
+    // Other workspaces keep the ad module lazy.
+    if(hasModule(s,'ads')&&['#ads','#brand-spend'].includes(location.hash))void loadAdReports().catch(()=>{})
     let error='', snapshot=''
     if(!agent_feed||!hasModule(s,'ads'))initializeAds(null,today)
     else try{
@@ -91,6 +98,8 @@ async function start(){
       const {csrf,...session}=identity
       session.historyAccess=s.history_access===true
       session.realAgent=s.real_agent===true
+      session.reportAutomation=s.report_automation===true
+      session.localRules=s.local_rules===true
       session.stockThreshold=s.stock_threshold
       session.preferenceScope=s.preference_scope
       session.syncNotices=s.sync_notices
@@ -101,6 +110,11 @@ async function start(){
       if(session.full_suite)document.title='禾序 ERP · 业务工作台'
       if(session.localContext==='acceptance')document.title='禾序 ERP · 本地验收'
       session.ledgerName=({acceptance:'本地验收',sample:'演练账套',reports:'本地报表',local:'本地账套'})[session.localContext]||'正式账套'
+      if(session.localContext==='acceptance'&&s.finance_rehearsal===true){
+        session.financeRehearsal=true
+        session.ledgerName='财务演练'
+        document.title='财务演练 · 隔离副本'
+      }
       let workspace=workspaceSession(session)
       const render=()=>root.render(<App session={workspace} adsError={error}/>)
       syncWorkspace=latest=>{

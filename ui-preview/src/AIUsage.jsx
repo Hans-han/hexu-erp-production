@@ -3,7 +3,7 @@ import {Button} from './ui.jsx'
 import {post,useRead} from './liveApi.js'
 
 const format=n=>Number(n).toLocaleString('zh-CN')
-const labels={analysis:'表格分析',wechat:'微信收单',names:'品名校对',assistant:'模型查数'}
+const labels={analysis:'表格分析',wechat:'微信收单',names:'品名校对',assistant:'模型查数',report:'助手报表',harness:'Harness 查询'}
 
 function Budget({member,refresh,onEditing}){
   const [text,setText]=useState(String(member.budget??''))
@@ -40,6 +40,14 @@ export function UsagePanel({report,refresh,onEditing,id=report.me,choose}){
     <div className="between"><strong>{format(member.total)} Token 已记录</strong>
       <span>{member.remaining==null?'未设周额度':'剩余 '+format(member.remaining)}</span></div>
     <small>输入 {format(member.inputs)} · 输出 {format(member.outputs)} · 共 {member.calls} 次请求</small>
+    {report.model&&<div style={{padding:'14px 16px',borderRadius:12,background:'var(--soft,#f0f5f2)'}} className="stack">
+      <div className="between"><strong>DeepSeek · 对话与报表</strong><span>{format(member.deepseek_tokens)} Token</span></div>
+      <div className="between"><span>本周可估费用</span><strong>{member.estimate!=null?
+        '¥'+Number(member.estimate).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:12}):
+        report.prices.output==null?'费率未设置':'暂无可估费用'}</strong></div>
+      <small>{member.deepseek_calls} 次请求，{member.priced} 次已估价。仅作参考，实际扣费以服务方账单为准。</small>
+      {!!member.unpriced&&<small>{member.unpriced} 次未计费率或缺少缓存明细，未计入估算。</small>}
+    </div>}
     {member.budget>0&&<progress aria-label="本周额度使用进度" max={member.budget}
       value={Math.min(member.total,member.budget)} style={{width:'100%'}}/>}
     {member.details.map(d=><div key={d.provider+d.purpose} className="between">

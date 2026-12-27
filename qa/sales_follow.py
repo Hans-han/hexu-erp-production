@@ -90,12 +90,23 @@ def handle(db, who, method, data):
             period=dict(src.execute('SELECT * FROM coverage').fetchone())
             period.update(start=meta['start'][:10],end=meta['end'][:10])
             period.pop('missing')
+            # Excel lacks verified customer/channel IDs. Don't infer a purchase interval across it.
+            if src.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='imported_days'").fetchone():
+                last_web=src.execute("SELECT date(max(day),'+1 day') FROM imported_days").fetchone()[0]
+                if last_web:period['since']=max(period['since'],last_web)
             if period['quotes']:quote_rows=json.loads(src.execute('SELECT payload FROM offers').fetchone()[0])
             # Include locally reassigned lines even where the original seller differs.
-            src.execute('CREATE TEMP TABLE assigned(id TEXT PRIMARY KEY)')
-            import sales_adjustments
-            src.executemany('INSERT OR IGNORE INTO assigned VALUES(?)', db.execute('SELECT line_id FROM ('+sales_adjustments.effective_sql()+')'))
-            cursor=src.execute('SELECT '+cols+',code,channel FROM lines JOIN crm USING(line_id) WHERE ? OR source_salesperson=? OR line_id IN (SELECT id FROM assigned) ORDER BY ordered_at DESC,line_id',(scope.pooled,scope.owner))
+            where=''
+            params=()
+            if not scope.pooled:
+                where=' WHERE source_salesperson=?'
+                params=(scope.owner,)
+                if not scope.source_owner_only(db):
+                    src.execute('CREATE TEMP TABLE assigned(id TEXT PRIMARY KEY)')
+                    src.executemany('INSERT OR IGNORE INTO assigned VALUES(?)', db.execute('SELECT line_id FROM sd_lines'))
+                    where+=' OR line_id IN (SELECT id FROM assigned)'
+            cursor=src.execute('SELECT '+cols+',code,channel FROM lines JOIN crm USING(line_id)'+where+
+                               ' ORDER BY ordered_at DESC,line_id',params)
         else:
             cursor=src.execute('SELECT '+cols+' FROM lines ORDER BY ordered_at DESC,line_id')
         while True:
@@ -128,7 +139,7 @@ def handle(db, who, method, data):
                 row.pop(field,None)
     version=db.execute('SELECT coalesce(max(id),0) FROM sd_changes').fetchone()[0]
     if history and view in sales_clients.VIEWS:
-        assigned={k for k, in db.execute('SELECT line_id FROM ('+sales_adjustments.effective_sql()+')')}
+        assigned={k for k, in db.execute('SELECT line_id FROM sd_lines')}
         for row in result:
             row.update(client=row['source_client'],titles=[])
         # Historical rows are read-only. Never attach today's invoice data by line ID alone.

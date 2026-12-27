@@ -73,6 +73,9 @@ class DeskTests(unittest.TestCase):
                  incoming='正装',in_qty=3,in_amount=4800,in_no='IN-001')
         self.write('invoice',**dict(obj,**kw))
 
+    def handoff(self):
+        self.write('invoice_handoff',reference='REF-'+str(self.read()['version']),confirmed=True,evidence='已交给财务')
+
     def issued(self, **kw):
         obj=dict(title_id=1,kind='普票',name='正装',amount=7800,qty=3,out_no='OUT-001',confirmed=True)
         self.write('invoice_issued',**dict(obj,**kw))
@@ -232,6 +235,7 @@ class DeskTests(unittest.TestCase):
         self.invoice(kind='专票')
         with self.assertRaisesRegex(ValueError,'锁定'):
             self.write('invoice_kind', FIN, kind='')
+        self.handoff()
         self.issued(kind='专票')
         for result in (self.read(who=OPS)['line'], self.read('report',OPS)['rows'][0]):
             self.assertIsNone(result['invoice'])
@@ -253,6 +257,10 @@ class DeskTests(unittest.TestCase):
         row = self.read('report')['rows'][0]
         self.assertEqual(row['invoice_status'],'待核对销项票')
         self.assertIsNone(row['invoice']['issued'])
+        with self.assertRaisesRegex(ValueError,'先登记财务交接'):
+            self.issued()
+        self.assertIsNone(self.read()['line']['invoice']['issued'])
+        self.handoff()
         version = self.read()['version']
         for fields in (dict(title_id=2),dict(out_no='in-001'),dict(out_no=''),dict(out_no='A'*65),
                        dict(name='正装A'),dict(kind='专票'),dict(amount=4800),dict(qty=2),dict(confirmed=1),
@@ -283,6 +291,7 @@ class DeskTests(unittest.TestCase):
                 self.invoice(in_qty=1, **fields)
         self.invoice(who=FIN,in_qty=1,in_diff_confirmed=True,in_diff_reason='按 3 件一组折算')
         self.assertEqual(self.read()['line']['invoice_status'],'待核对销项票')
+        self.handoff()
         self.issued()
         row = self.read('report')['rows'][0]
         self.assertEqual(row['invoice_status'],'已核差异')
@@ -295,6 +304,7 @@ class DeskTests(unittest.TestCase):
         self.write('title', title='客户公司', tax='ABC1234567')
         self.write('title', title='第二抬头')
         self.invoice()
+        self.handoff()
         self.issued(out_no='OUT_001')
         for suffix, client, title_id, kind in (('1','下游',1,'普票'),('2','下游',1,'专票'),
                                                ('3','下游',2,'普票'),('4','另一客户',3,'普票')):
@@ -303,7 +313,8 @@ class DeskTests(unittest.TestCase):
                 self.line(client=client)
                 if client != '下游':
                     self.write('title',title='客户公司',tax='ABC1234567')
-                self.invoice(title_id=title_id,kind=kind)
+                self.invoice(title_id=title_id,kind=kind,in_no='IN-MULTI-'+suffix)
+                self.handoff()
                 if suffix == '1':
                     self.issued(out_no='out_001')
                 else:
@@ -328,6 +339,7 @@ class DeskTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'净件数'):
             self.invoice(amount=2450)
         self.invoice(amount=2450,out_qty=1)
+        self.handoff()
         self.issued(amount=2450,qty=1)
         self.assertEqual(self.read()['line']['invoice_status'],'三方一致')
 
@@ -348,6 +360,7 @@ class DeskTests(unittest.TestCase):
             self.issued()
         self.assertEqual(desk._load(self.db, LINE),line)
         self.invoice()
+        self.handoff()
         self.issued()
         self.assertEqual(self.read()['line']['invoice_status'],'三方一致')
         self.publish(qty=4)

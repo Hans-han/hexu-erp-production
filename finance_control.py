@@ -159,6 +159,17 @@ def submit(db, path, data, who):
     row = db.execute("SELECT id FROM fin_requests WHERE digest=? AND state='pending'", (digest,)).fetchone()
     if row:
         return {'pending_approval': row[0], 'duplicate': True}
+    # Digest handles an exact retry. A changed amount or a different
+    # submitting account must not create a second open request for the
+    # same unique document. Do not conflate partial applications.
+    field={'/api/ads/deposits':'ref','/api/ads/advances':'ref',
+           '/api/ads/repayments':'ref','/api/trade/payments':'ref',
+           '/api/trade/refunds':'source_id'}.get(path)
+    if field and isinstance(data.get(field),str) and data[field].strip():
+        for pending_id,body in db.execute("SELECT id,payload FROM fin_requests WHERE path=? AND state='pending'",(path,)):
+            prior=json.loads(body).get(field)
+            if isinstance(prior,str) and prior.strip()==data[field].strip():
+                raise ValueError(f'该单号已有待审批记录 #{pending_id}，请先处理')
     if path == REVIEW_PATH:
         import reconciliation
         reconciliation.validate_review(db, dict(data, _actor=who['name']), submitting=True)
@@ -183,7 +194,7 @@ def _reviewers(db):
             if current and staff_modules.permits(staff_modules.selection(db, current), '/api/finance-control', {}, {}):
                 result[uid] = name.casefold()
         return result
-    return {uid:name for uid, name in db.execute("""SELECT u.id,u.name FROM erp_users u
+    return {uid:name.casefold() for uid, name in db.execute("""SELECT u.id,u.name FROM erp_users u
         LEFT JOIN erp_job_roles j ON j.user_id=u.id
         WHERE COALESCE(j.job,u.role) IN ('admin','finance')
         AND NOT EXISTS(SELECT 1 FROM staff_ad_scopes WHERE user_id=u.id AND restricted=1)
@@ -351,7 +362,7 @@ def api(db, method, data, who, modules):
             raise ValueError('仅管理员可启用复核或关账')
         if action == 'enable':
             reviewers = _reviewers(db)
-            if not any(uid != who['id'] and (not compact or name != who['name'].casefold())
+            if not any(uid != who['id'] and name != who['name'].casefold()
                        for uid, name in reviewers.items()):
                 raise ValueError('请先配置另一位有复核权限的财务或管理员')
             db.execute('UPDATE fin_control SET dual=1 WHERE id=1')
@@ -393,7 +404,8 @@ def api(db, method, data, who, modules):
     if action not in ('approve','reject') or type(rid)!=int or not 0 < rid < 2**63:
         raise ValueError('请指定审批编号和处理方式')
     row = db.execute("SELECT * FROM fin_requests WHERE id=? AND state='pending'",(rid,)).fetchone()
-    if not row or row['maker']==who['id']:
+    if (not row or row['maker']==who['id'] or db.execute('SELECT name FROM erp_users WHERE id=?',
+            (row['maker'],)).fetchone()[0].casefold()==who['name'].casefold()):
         raise ValueError('单据已处理或不能自审')
     if compact and row['path'] in FUNDS_ROUTES:
         if action == 'approve' and (row['path']=='/api/ads/deposit-adjustments'

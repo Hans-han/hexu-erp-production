@@ -1,3 +1,4 @@
+import {receiptSamples} from './receiptSamples.js'
 import {usesOrderCalendar} from './liveTrade.js'
 import {PriceOrigin} from './Calibration.jsx'
 import FourNames from './FourNames.jsx'
@@ -174,13 +175,14 @@ function PricingGuide({row,p,draft}){
 }
 
 function priceDraftKey(data){
- return !data?.line&&data?.live?.signature&&JSON.stringify([data.live.signature,data.assignment,data.suggestion])
+ return !data?.line&&data?.live?.signature&&JSON.stringify([data.live.signature,data.assignment,data.suggestion,data.customer_price_book])
 }
 
 export function Line({data,row,save,pricing,thenIncoming=false,priceInput}){
  const line=data.line
  // Keep draft prices in this workspace only for the same order snapshot.
  const key=priceDraftKey(data)
+ const book=data.customer_price_book
  const hint=!line&&data.rights.finance?data.suggestion:null
  const [initial]=useState(()=>({
    business_type:line?.business_type||'',confirm_variance:false,apply_costs:false,
@@ -193,12 +195,16 @@ export function Line({data,row,save,pricing,thenIncoming=false,priceInput}){
  }))
  const [p,update]=useState(()=>key&&priceInput?.current?.key===key?priceInput.current.fields:initial)
  function set(next,restoring=false){
+   if(!restoring&&book?.suggested&&p.platform.trim()!==next.platform.trim()&&
+      next.platform.trim()!==initial.platform.trim()&&next.sale===initial.sale){
+     next.sale=''
+   }
    if(!restoring&&(p.sku.trim()!==next.sku.trim()||p.client.trim()!==next.client.trim())){
      // A different customer or item must never inherit the previous pair of prices.
      const rule=matchingRule(next)||pricingPreview(data,row,next).contract
      const original=next.sku.trim()===initial.sku.trim()&&next.client.trim()===initial.client.trim()
      next.supply=original?initial.supply:rule?yuan(rule.supply):''
-     next.sale=original?initial.sale:rule?yuan(rule.sale):''
+     next.sale=original&&(!book?.suggested||next.platform.trim()===initial.platform.trim())?initial.sale:rule?yuan(rule.sale):''
      if(line&&next.note===initial.note&&!original)next.note=''
    }
    if(['sku','client','brand','platform','supply','sale','note'].some(k=>p[k]!==next[k]))next.confirm_variance=false
@@ -211,6 +217,8 @@ export function Line({data,row,save,pricing,thenIncoming=false,priceInput}){
  }
  const day=row.ordered_at.slice(0,10)
  const matchingRule=fields=>data.rules.find(a=>a.sku===fields.sku.trim()&&a.client===fields.client.trim()&&(!a.starts||a.starts<=day&&day<=a.ends))
+ const reuseBook=!line&&book?.suggested&&p.sale===yuan(book.sale)&&
+    ['client','sku','platform'].every(k=>p[k]===initial[k])
  const matched=matchingRule(p)
  const selectedContract=pricingPreview(data,row,p).contract
  const sourceLabels=Object.fromEntries(['supply','sale'].map(k=>{
@@ -235,6 +243,13 @@ export function Line({data,row,save,pricing,thenIncoming=false,priceInput}){
     <Button kind="link" onClick={pricing}>价目表与费率</Button></div>
   <fieldset className="sd-grid" disabled={!!locked} data-price-draft={key&&priceInput?true:undefined}>
     <PriceOrigin suggestion={hint} line={line} priceLabels={sourceLabels} form={p} initial={initial} reset={()=>set({...p,note:initial.note,...Object.fromEntries(['client','brand','sku','platform','supply','sale'].map(k=>[k,initial[k]])),confirm_variance:false},true)}/>
+    {line?.price_check?.sale_book_revision&&<small className="sd-wide">保存时引用客户售价档案 #{line.price_check.sale_book_revision}，供货价单独核对。</small>}
+    {book&&<div className="sd-wide sd-hint">
+      <strong>{book.state!=='match'||['client','sku','platform'].some(k=>p[k]!==initial[k])||(p.sale&&p.sale!==yuan(book.sale))
+        ?'价格或归属有差异，需核对':book.suggested?'已引用客户售价':data.live?.stale?'历史售价参考 · 待更新原单':'客户售价参考'} · {money(book.sale)} / {book.unit}</strong>
+      <div>{book.client} · {book.channel} · {book.sku} · {book.spec} · {book.starts} 至 {book.ends}</div>
+      <small>依据　{book.evidence}　{book.warning}</small>
+    </div>}
     {data.assignment&&<p className="sd-wide sd-hint">已带入批量确认的客户、品牌、平台和 SKU。若需变更，请先在批量核价撤销该行归属。</p>}
     <details className="sd-wide ca-party" open={!compact?true:undefined}>
      <summary><strong>{p.client||'待补客户'}</strong>　{[p.brand,p.platform,p.sku].filter(Boolean).join(' · ')}<span>{data.assignment?'查看归属':'修改'}</span></summary>
@@ -258,7 +273,7 @@ export function Line({data,row,save,pricing,thenIncoming=false,priceInput}){
     <small className="sd-wide">本次保存按{rate?yuan(rate.bps)+'% 估算手续费':'未配置费率处理，手续费待填'}。运费和费用按整行填写，无费用请输入 0。改价仅保存在 ERP。</small>
     {!line&&data.live?.stale&&<label className="sd-wide"><span><input type="checkbox" checked={p.stale_ok} onChange={e=>set({...p,stale_ok:e.target.checked})}/> 已核实超过 24 小时的原始单据。同步前仅存档，暂不汇总、处理售后或申请开票</span></label>}
     {!locked&&<div className="row sd-wide">
-      <Button kind="primary" onClick={()=>save('line',()=>({...p,signature:data.live?.signature,...(hint?.signature?{prefill_signature:hint.signature}:{}),supply:value(p.supply),sale:value(p.sale),
+      <Button kind="primary" onClick={()=>save('line',()=>({...p,signature:data.live?.signature,...(hint?.signature?{prefill_signature:hint.signature}:{}),...(reuseBook?{price_book_revision:book.revision}:{}),supply:value(p.supply),sale:value(p.sale),
           freight:value(p.freight,true),packing:value(p.packing,true),other:value(p.other,true)}))}>{thenIncoming?'保存核价，继续登记进项':'保存订单核价'}</Button>
     </div>}
   </fieldset>
@@ -921,12 +936,27 @@ function SalesWorkspace({session,order,close,initial,stage='all',onCollection,ba
        <ProductSource row={source} showWarehouse={false} showCategory/>
        <OrderDisplayBrand row={source} compact/>
        <OrderLogistics row={source} session={session}/>
+       {order?.receiptReview&&session.role==='admin'&&session.username==='localadmin'&&data.rights.finance&&
+        session.localContext==='acceptance'&&!session.full_suite&&!session.financeRehearsal&&
+        ['line_id','order_no','web_order_no','sku','spec','qty'].every(k=>source[k]===order[k])&&
+        <section className="lop-explain" aria-label={order.receiptReview.transit?'在途报价差异':'采购入库核对'}>
+         <b>{order.receiptReview.transit?'在途报价差异':'采购入库核对'}</b>
+         {order.receiptReview.transit&&order.receiptReview.price&&<p>
+          原单单价 {money(order.receiptReview.price.sale)} · 客户报价 {money(order.receiptReview.price.offer)}，请确认含税口径。仅供核对。
+         </p>}
+         {receiptSamples&&order.receiptReview.movement?<p>出入库明细账 · {order.receiptReview.movement.platform} ·
+          含税单价 {money(order.receiptReview.movement.taxed)} / {order.receiptReview.movement.unit} ·
+          入库金额 {money(order.receiptReview.movement.amount)}。成本来源「未计算」，请补核定凭证后再核价。
+          <small>本机抽查于 {order.receiptReview.at}</small></p>:<p>{order.receiptReview.reason}</p>}
+        </section>}
        {source.platform_after&&<section className="lop-explain" aria-label="平台售后">
-         <b>{{not_connected:'平台售后未同步',not_verified:'该单平台售后覆盖待核对',checked:'该平台订单已核查',needs_review:'平台售后待核对',closed_without_refund:'平台售后已关闭（未退款）'}[source.platform_after.state]}</b>
+         {session.role==='admin'&&order?.screenAt&&order.line_id===source.line_id&&order.order_no===source.order_no&&
+          <p className="sub">网页初筛 · {order.reason}（{order.screenAt}）。仅作排查，尚未按此记录冲减。</p>}
+         <b>{{not_connected:'平台整单核验凭据未同步',not_verified:'该单平台售后覆盖待核对',checked:'该平台订单已核查',needs_review:'平台售后待核对',closed_without_refund:'平台售后已关闭（未退款）'}[source.platform_after.state]}</b>
          {source.platform_after.cases.map(c=><div className="sub" key={c.case_id}>
            {c.case_id} · {c.status}{Number.isSafeInteger(c.refund)?' · 平台报告金额 '+money(c.refund):' · 金额未提供'}
          </div>)}
-         {source.platform_invoice_hold&&<p className="sub">{source.platform_invoice_hold}</p>}
+         {source.platform_invoice_hold&&<p className="sub">{source.platform_after.state==='not_connected'?'核实平台订单退款净额后，才能申请或交接开票。':source.platform_invoice_hold}</p>}
        </section>}
        {!(shownSection==='price'&&finance&&data.suggestion)&&<ReviewIssues issues={data.review_issues}/>}
        <details className="sd-original os-original" open={!!data.variance_issues?.length||undefined}>

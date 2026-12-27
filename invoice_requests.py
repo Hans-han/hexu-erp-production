@@ -1,5 +1,6 @@
 """Sales' invoice requests are not finalized applications or issued invoices."""
 import json
+import secrets
 
 import invoice_corrections
 import invoice_export
@@ -11,6 +12,7 @@ import trade
 ACTIONS = {
     'invoice_request': {'entries'},
     'invoice_return': {'entries'},
+    'invoice_ack': {'entries'},
 }
 STATES = ('all', 'pending', 'returned', 'ready', 'handoff', 'issued', 'blocked')
 LIMIT = 50
@@ -127,12 +129,16 @@ def _transition(db, entry, line, actor, today, returning):
 def write(db, who, rights, data, today):
     import sales_desk as desk
     returning = data['action'] == 'invoice_return'
-    if not rights['edit'] or (returning and not rights['finance']):
+    receiving = data['action'] == 'invoice_ack'
+    if not rights['edit'] or ((returning or receiving) and not rights['finance']):
         desk._denied()
     entries = data.get('entries')
     if not isinstance(entries, list) or not 1 <= len(entries) <= LIMIT:
         raise ValueError('每次请选择 1 至 50 行商品')
     fields = {'line_id', 'reason'} if returning else {'line_id', 'kind', 'title_id', 'note'}
+    if receiving:
+        fields = {'line_id'}
+    batch = None if receiving or returning else 'KP-' + secrets.token_hex(8).upper()
     lines = {}
     for index, entry in enumerate(entries, 1):
         if not isinstance(entry, dict) or entry.keys() - fields:
@@ -153,7 +159,26 @@ def write(db, who, rights, data, today):
         if state['hold'] and not returning:
             raise ValueError(f"第 {index} 行：{state['hold']}")
         try:
-            _transition(db, entry, line, who['name'], today, returning)
+            if receiving:
+                if not pending(line) or line.get('invoice'):
+                    raise ValueError('仅能签收待审核申请')
+                request = line['invoice_request']
+                issue = problem(line, desk._totals(line))
+                if issue:
+                    raise ValueError(issue)
+                title = db.execute('SELECT title,tax FROM sd_titles WHERE id=? AND client=?',
+                                   (request['title_id'],line['client'])).fetchone()
+                if not title or title['title'] != request['title'] or (request['kind']=='专票' and not title['tax']):
+                    raise ValueError('申请抬头已变化，请退回后重提')
+                if request.get('received'):
+                    raise ValueError('该行已由财务签收，请刷新查看')
+                # Acknowledging receipt is optional. It neither approves a sale
+                # nor locks another authorized reviewer out of handling it.
+                request['received'] = dict(actor=who['name'], day=today)
+            else:
+                _transition(db, entry, line, who['name'], today, returning)
+                if batch:
+                    line['invoice_request']['batch'] = batch
         except ValueError as exc:
             raise ValueError(f'第 {index} 行：{exc}') from None
 
@@ -164,6 +189,8 @@ def write(db, who, rights, data, today):
         db.executemany('UPDATE sd_lines SET payload=? WHERE line_id=?',
                        [(desk._json(line), key) for key, line in lines.items()])
         journal = dict(version=data['version'], day=today, entries=entries)
+        if batch:
+            journal['batch'] = batch
         change = db.execute('INSERT INTO sd_changes(actor,action,payload) VALUES(?,?,?)',
                             (who['name'], data['action'], desk._json(journal)))
     except Exception:
@@ -171,7 +198,10 @@ def write(db, who, rights, data, today):
         raise
     finally:
         db.execute('RELEASE sd_request')
-    return dict(ok=True, count=len(lines), version=change.lastrowid)
+    result = dict(ok=True, count=len(lines), version=change.lastrowid)
+    if batch:
+        result['batch'] = batch
+    return result
 
 
 def _record_month(groups, line, month, today):
@@ -239,7 +269,9 @@ def read(db, data, rights, *, export=False):
               ORDER BY day DESC,line_id'''
     for rec in db.execute(sql, (start, end, '%'+month+'-%')):
         line = json.loads(rec[0])
-        if not desk._report_matches(line, q):
+        req = line.get('invoice_request') or (line.get('invoice') or {}).get('request') or {}
+        batch_match = q and req.get('batch', '').casefold() == q
+        if not batch_match and not desk._report_matches(line, q):
             continue
         _record_month(groups, line, month, today)
         inv = line.get('invoice')
@@ -258,11 +290,14 @@ def read(db, data, rights, *, export=False):
     titles = {row['id']: dict(row) for row in db.execute('SELECT * FROM sd_titles ORDER BY id')}
     issues, incoming = invoice_export.review_candidates(db, candidates, rights, states, titles)
     rows = []
+    awaiting = 0
     for line in lines:
         key = line['source']['line_id']
         totals = desk._project(line, states[key], rights)
         line.update(totals)
         stage = classify(line, totals, titles, issues, adjusted)
+        if stage == 'pending' and not line['invoice_request'].get('received'):
+            awaiting += 1
         for name in ('all', stage):
             counts[name]['count'] += 1
             counts[name]['total'] += line['net']
@@ -274,13 +309,13 @@ def read(db, data, rights, *, export=False):
             rows.append(line)
     month_issued = _month_summary(groups, month, month_offset, summary)
     if summary:
-        return dict(counts=counts, month_issued=month_issued)
+        return dict(counts=counts, month_issued=month_issued, awaiting_receipt=awaiting)
     if offset >= len(rows):
         offset = max(0, (len(rows)-1)//LIMIT * LIMIT)
     page = rows if export else rows[offset:offset+LIMIT]
     invoice_batch.mark_duplicates(db, page)
     clients = {r['client'] for r in page}
-    return dict(rows=page, counts=counts, month_issued=month_issued, total=len(rows), limit=LIMIT, offset=offset,
+    return dict(rows=page, counts=counts, awaiting_receipt=awaiting, month_issued=month_issued, total=len(rows), limit=LIMIT, offset=offset,
                 invoice_titles=[t for t in titles.values() if t['client'] in clients])
 
 

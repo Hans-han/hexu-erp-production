@@ -13,10 +13,26 @@ function canApply(r){
    r.source.status==='9090'&&!!r.source.goods_name&&!r.pending&&r.net>0&&r.invoice_qty>0
 }
 
-// Both the statement and the invoice pool use this check. A saved supplier
-// invoice is reused by the single-line review, never replaced by pasted data.
+// A direct application accepts new evidence only. The finance inbox can
+// additionally reference previously recorded receipts without retyping them.
 export function eligible(r){
  return canApply(r)&&!r.incoming_invoice&&['普票','专票'].includes(r.invoice_kind)
+}
+
+export function reviewEligible(r){
+ return r.status==='pending'&&r.invoice_request?.status==='pending'&&
+   canApply(r)&&['普票','专票'].includes(r.invoice_kind)&&
+   (!r.incoming_invoice||r.incoming_invoice.confirmed===true)
+}
+
+export function reviewDraft(row){
+ const req=row.invoice_request,receipt=row.incoming_invoice
+ const d={...blank(),title_id:req.title_id,note:req.note||'',incoming:row.name_map?.incoming||''}
+ if(!receipt)return d
+ return {...d,in_no:receipt.in_no||'',incoming:receipt.incoming||'',in_qty:String(receipt.in_qty??''),
+   in_amount:Number.isSafeInteger(receipt.in_amount)?(receipt.in_amount/100).toFixed(2):'',
+   receipt_qty:String(receipt.receipt_qty??''),receipt_ref:receipt.receipt_ref||'',
+   in_diff_reason:receipt.in_diff_reason||'',in_diff_confirmed:receipt.in_diff_confirmed===true}
 }
 
 function cents(raw){
@@ -37,7 +53,7 @@ export function groupFaces(rows,marks){
       face:draft.in_face_amount||'',reason:draft.in_face_reason||'',suppliers:new Set()})
    const group=groups.get(number),amount=cents(draft.in_amount)
    group.ids.push(id(row))
-   const supplier=row.name_map?.supplier?.trim()
+   const supplier=(row.incoming_invoice?.supplier||row.name_map?.supplier)?.trim()
    if(supplier)group.suppliers.add(supplier)
    else group.missingSupplier=true
    group.supply+=row.supply_total
@@ -91,11 +107,20 @@ export function checkRow(row,draft,titles,group){
  const diff=quantity(draft.in_qty)&&(Number(draft.in_qty)!==row.source.qty||
    (receiptOK&&Number(draft.in_qty)!==Number(draft.receipt_qty)))
  const errors=[]
- if(!eligible(row))errors.push('本行已不可申请')
+ const saved=row.incoming_invoice
+ if(!eligible(row)&&!(saved&&reviewEligible(row)))errors.push('本行已不可申请')
+ if(saved&&reviewEligible(row)){
+   const req=row.invoice_request
+   if(Object.entries(reviewDraft(row)).some(([k,v])=>draft[k]!==v))errors.push('已登记进项不可覆盖，请重新核对')
+   if(group?.diff||amount!==row.supply_total)errors.push('已登记进项不能参与整票抵差')
+   if(!saved.supplier||row.name_map&&saved.supplier!==row.name_map.supplier)errors.push('请核对进项供应商')
+   if(req.title!==t?.title||req.kind!==row.invoice_kind||req.qty!==row.invoice_qty||req.amount!==row.net)
+     errors.push('申请内容发生变化，请退回重提')
+ }
  if(!t?.title)errors.push('请选择客户抬头')
  else if(row.invoice_kind==='专票'&&!t.tax)errors.push('专票需有税号的抬头')
  if(!/^[A-Za-z0-9][A-Za-z0-9_/-]{0,63}$/.test(draft.in_no.trim()))errors.push('请核实进项票号')
- if(draft.incoming.trim()!==(row.name_map?.incoming||row.source.goods_name))errors.push(row.name_map?'进项品名须与映射一致':'进项品名须与台账一致')
+ if(!draft.incoming.trim()||draft.incoming.trim()!==(row.name_map?.incoming||saved?.incoming||row.source.goods_name))errors.push(row.name_map?'进项品名须与映射一致':'进项品名须与台账一致')
  if(!quantity(draft.in_qty))errors.push('请填正整数件数')
  if(receipt&&!receiptOK)errors.push('请成对填写实际收货件数和凭证')
  if(amount===null||(!group?.diff&&amount!==row.supply_total))errors.push('进项行金额须与供货额一致')
@@ -109,13 +134,17 @@ export function checkRow(row,draft,titles,group){
  return {entry,errors,diff}
 }
 
-export function collectBatch(rows,marks,titles,confirmed){
+export function collectBatch(rows,marks,titles,confirmed,reuseConfirmed=false){
  if(!confirmed||!rows.length||rows.length>maxRows||new Set(rows.map(id)).size!==rows.length)
    throw Error('请核对并确认 1 至 50 行开票申请')
  const groups=groupFaces(rows,marks)
  const entries=rows.map(r=>{
    const result=checkRow(r,marks[id(r)],titles,groups.get(numberOf(marks[id(r)])))
    if(!result.entry)throw Error(r.source.order_no+' · '+result.errors.join('、'))
+   if(r.incoming_invoice){
+     if(reuseConfirmed!==true||confirmed!==true)throw Error('请核实沿用的已登记进项，再确认审核')
+     return {line_id:id(r),reuse_incoming:true,review_confirmed:true}
+   }
    return result.entry
  })
  return {entries}
@@ -133,6 +162,7 @@ export function pasteRows(text,selected,marks){
    const [order,sku,in_no,incoming,in_qty,in_amount]=cells
    const matches=selected.filter(r=>r.source.order_no===order&&r.sku===sku)
    if(matches.length!==1)error('已选行中订单号与 SKU 无法唯一匹配，请逐行核对')
+   if(matches[0].incoming_invoice)error('本行已有登记进项，请勿覆盖')
    const key=id(matches[0])
    if(changed.has(key))error('订单和 SKU 重复')
    if(in_no.length>64||incoming.length>120||!quantity(in_qty)||cents(in_amount)===null)error('请检查票号、品名、件数和金额格式')

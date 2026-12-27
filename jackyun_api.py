@@ -7,7 +7,19 @@ https://open.jackyun.com/developer/refactored/document.html?alias=create_testtoo
 Collectors own the credential lifetime, paging, company scope and projection to
 approved fields. Never expose this transport or the raw response to clients.
 """
-from contextlib import closing
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
+
+_meter = ContextVar('local_api_budget',default=None)
+
+@contextmanager
+def local_budget(meter,root):
+    token=_meter.set((meter,root))
+    try:
+        yield
+    finally:
+        _meter.reset(token)
+
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import hashlib
@@ -128,14 +140,34 @@ def call(method, params, app, timeout=35):
     return _send_read(method, params, app, timeout, LIMITS[method][1])
 
 
+_INVOICE_SAMPLE = ('erp.invoice.get', 'erp.invoice.goodsGet')
+
+
+def _check_invoice_sample(method, params):
+    # This probe has no user-selected filters. No paging through business records.
+    today = datetime.now(BEIJING).date()
+    expected = {
+        'startInvoiceDate': str(today - timedelta(days=30)) + ' 00:00:00',
+        'endInvoiceDate': str(today - timedelta(days=1)) + ' 23:59:59',
+        'pageNum': '0' if method == _INVOICE_SAMPLE[0] else 0, 'pageSize': 50,
+    }
+    if (_meter.get() is None or type(params) is not dict or params != expected or
+            any(type(params[k]) is not type(v) for k, v in expected.items())):
+        raise ValueError('采购发票只允许按本机采集预算抽查近 30 个完整自然日的首页')
+
+
 def _send_read(method, params, app, timeout, limit):
     # This low-level transport is also used by the isolated workstation sampler.
     # Keep its additional *read* methods out of the ordinary collector's LIMITS.
     if type(method) is not str or method not in (*LIMITS, 'erp.storage.goodsdocout.v2',
                                                    'erp.goodssource.getbycol', 'erp.purch.get',
                                                    'erp-goods.pricelist.get', 'erp.pricetype.get',
-                                                   'erp-goods.goods.getforqimen'):
+                                                   'erp-goods.goods.getforqimen', *_INVOICE_SAMPLE):
         raise ValueError('只允许吉客云查询接口')
+    if method in _INVOICE_SAMPLE:
+        _check_invoice_sample(method, params)
+        if type(limit) is not int or limit > 2_000_000:
+            raise ValueError('采购发票抽查响应上限无效')
     if type(limit) is not int or not 0 < limit <= 24_000_000:
         raise ValueError('吉客云响应上限无效')
     if type(timeout) not in (int, float) or not 0 < timeout <= 60:
@@ -146,6 +178,10 @@ def _send_read(method, params, app, timeout, limit):
         raise ValueError('吉客云请求参数或应用凭证无效') from None
     headers = {'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
                'Accept': 'application/json', 'Accept-Encoding': 'identity'}
+    guard=_meter.get()
+    if guard:
+        meter,root=guard
+        day=meter.budget(root,action='reserve')['day']
     try:
         with closing(http.client.HTTPSConnection(HOST, timeout=timeout)) as conn:
             conn.request('POST', PATH, body=body, headers=headers)
@@ -168,6 +204,7 @@ def _send_read(method, params, app, timeout, limit):
         raise ValueError('吉客云响应格式无效') from None
     if type(payload) is not dict:
         raise ValueError('吉客云响应结构无效')
+    if guard:meter.check(root,payload,day)
     if payload.get('code') not in (200, '200'):
         if method not in LIMITS and payload.get('subCode') == '0130020310':
             raise UnitsUnsubscribedError('应用未订阅此查询')

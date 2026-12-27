@@ -15,12 +15,13 @@ def daypart(read,day,mode):
     dest=CACHE/(str(day)+'-'+str(mode)+'.json')
     if dest.is_file() and not dest.is_symlink() and not dest.stat().st_mode&0o077:
         return json.loads(dest.read_text())
+    deliveries=[]
     seen=set()
     rows=[]
     cursor=''
     total=None
     for index in range(150):
-        params=dict(startTradeTime=start,endTradeTime=end,fields=','.join(snap.FIELDS),pageIndex=index,pageSize=200,hasTotal=1,scrollId=cursor,isTableSwitch=mode)
+        params=dict(startTradeTime=start,endTradeTime=end,fields=jky_month.FIELDS,pageIndex=index,pageSize=200,hasTotal=1,scrollId=cursor,isTableSwitch=mode)
         if mode==2:
             params.update(startCreated=start,endCreated=end)
             del params['startTradeTime'],params['endTradeTime']
@@ -42,11 +43,16 @@ def daypart(read,day,mode):
         if d.get('totalResults') is not None:
             if total is not None and total!=int(d['totalResults']):raise ValueError('数量变化')
             total=int(d['totalResults'])
+        if len(batch)>200 or (total is not None and len(seen)+len(batch)>total):
+            raise ValueError('分页超过声明总数')
+        if total is None and len(batch)<200 and any(str(v.get('hasNext')).lower() in ('true','1') for v in (d,r)):
+            raise ValueError('短页仍有后续数据')
         for order in batch:
             ref=str(order['tradeId'])
             if ref in seen or (mode==1 and not start<=order['tradeTime']<=end):raise ValueError('重复或跨期')
             seen.add(ref)
             if str(order.get('isDelete')).lower() not in ('false','0','否'):continue
+            deliveries.append(jky_month.shipping(order))
             for x in jky_month.lines(order,ref,None):
                 x.update(customer_code=snap._optional(order.get('customerCode')),channel_id=snap._optional(order.get('shopId')))
                 rows.append(x)
@@ -54,7 +60,7 @@ def daypart(read,day,mode):
         cursor=d.get('scrollId')
         if not cursor or not batch:raise ValueError('分页未完成')
     else:raise ValueError('分页超限')
-    part=dict(rows=rows,count=len(seen),start=start,end=end,mode=mode)
+    part=dict(observed=str(snap._now()),rows=rows,deliveries=deliveries,count=len(seen),start=start,end=end,mode=mode)
     store(CACHE,dest.name,part)
     return part
 

@@ -108,9 +108,11 @@ def read(db, who, rights, data):
                                       and not totals['pending'] and totals['net'] > 0 and row['status']=='9090'))
         allocation = line.get('attribution') or {}
         request = line.get('invoice_request') or (line.get('invoice') or {}).get('request')
-        summary = {k: request.get(k) for k in ('actor','day','kind','title','title_id','note','reason','status')} if request else None
+        summary = {k: request.get(k) for k in ('actor','day','kind','title','title_id','note','reason','status','batch')} if request else None
         invoice = line.get('invoice') or {}
         steps = [('销售提交', request)]
+        if request and request.get('received'):
+            steps.append(('财务签收', request['received']))
         if request and request.get('status') == 'returned':
             steps.append(('财务退回', dict(actor=request.get('returned_by'),day=request.get('returned_day'))))
         steps.extend([('财务审核' if request else '财务申请', invoice),
@@ -121,6 +123,10 @@ def read(db, who, rights, data):
         status = invoice_requests.classify(line, totals, full_titles, issues, adjusted)
         if status == 'blocked':
             hold = line['hold'] or hold
+        elif status in ('none','returned') and not hold:
+            # Apply the same preflight as the write side before the salesperson
+            # selects any lines. Never use this hint as a substitute for rechecking.
+            hold = ('存在跨期调整，请先复核' if key in adjusted else invoice_requests.problem(line, totals))
         items.append(dict(line_id=key, client=client, invoice_need=need, need_lock=need_lock,
                           invoice_token=invoice_need.invoice_token(sources[key]['row']) if key in sources else None,
                           **_name_status(line, rights['finance']), **payment,

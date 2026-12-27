@@ -34,6 +34,7 @@ def exercise():
               sale=2600,supply=1600,freight=0,packing=0,other=0,sku=source['sku'])
         info = dict(title_id=1,kind='专票',name=source['goods_name'],amount=7800)
         write('invoice',incoming=source['goods_name'],in_qty=3,in_amount=4800,out_qty=3,in_no='IN-100',**info)
+        write('invoice_handoff',reference='TEST-H-X',confirmed=True,evidence='交接凭据')
         write('invoice_issued',out_no='OUT-100',qty=3,confirmed=True,**info)
         write('receivable',bill='AR-100',company='公司',issued=closed,days=30,confirmed=True,evidence='影印件',
               amount=5200,received=0)

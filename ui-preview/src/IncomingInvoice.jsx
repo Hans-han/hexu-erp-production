@@ -191,7 +191,7 @@ export default function IncomingInvoice({data,save,value,edit,openNames,onPrice,
  return <section className="sd-section incoming-panel" aria-label="上游进项与品名">
    <div className="between">
     <h3>上游进项票</h3>
-    <Tag tone={verified?'green':t?'blue':'amber'}>{verified?'整票已核对':groups.some(g=>g.issue)?'整票待复核':t?(groups.length?'已登记 · 待核整票':'已登记'):draft?'进项草稿':'待收票'}</Tag>
+    <Tag tone={verified?'green':t?'info':'amber'}>{verified?'整票已核对':groups.some(g=>g.issue)?'整票待复核':t?(groups.length?'已登记 · 待核整票':'已登记'):draft?'进项草稿':'待收票'}</Tag>
    </div>
    <p className="sub">{none?'下游无需开票。':''}可单独登记供方发票，无需填写客户抬头或销项品名。保存后不生成下游开票申请。</p>
    <div className="incoming-compare">

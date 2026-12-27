@@ -7,6 +7,7 @@ from collections import defaultdict
 from copy import deepcopy
 from pathlib import Path
 from threading import Lock
+from functools import lru_cache
 import finance_control, invoice_need, trade
 import sales_scope, sales_desk, staff_modules, order_snapshot, jky_goods_brand, order_notes, sales_adjustments
 from qa import catalog_prices, sales_exceptions, sales_clients
@@ -15,6 +16,9 @@ from qa import catalog_prices, sales_exceptions, sales_clients
 # fingerprints are combined with the actual validated sidecar and ledger inputs.
 _ADMIN_WARM=None
 _ADMIN_WARM_LOCK=Lock()
+_ADMIN_SEARCH=()
+_PRODUCT_CACHE=None
+_ADMIN_INDEX_BUILD=Lock()
 _MAX_WARM_ROWS=50000
 
 def fingerprints(path):
@@ -88,6 +92,83 @@ def invoice_block(row,locked,adjusted,cutoff,stale):
     return ''
 
 
+def processing_group(row):
+    """Group by next action; a local draft or note is evidence, not completion."""
+    if row.get('batch_eligible'):
+        return '可确认'
+    if row.get('price_confirmed') and not (row.get('invoice_eligible') and not row.get('invoice_decision')):
+        return '已处理'
+    return '待处理'
+
+
+
+def facet_keys(r):
+    yield '全部'
+    state=r['state']
+    comp=r.get('comparison')
+    if comp=='两边价差':yield '原单与ERP价差'
+    if state=='价差':yield '原单与报价价差'
+    if state=='无对应商品报价':yield '缺报价'
+    if state=='客户无报价':yield '客户无报价'
+    if state in ('报价待核','多份报价'):yield '报价待核'
+    if r['issue']:yield '档案待核'
+    if r['memo'] or r.get('price_review'):yield '已记录'
+    if comp=='两边同价':yield '同价'
+    if r.get('invoice_eligible') and not r.get('invoice_decision'):yield '待确认开票'
+    yield processing_group(r)
+
+
+def facet_index(cursor, decorate, needle=''):
+    # Store ID references, not every signed line payload. Visible pages are
+    # hydrated directly from the same immutable source; quote and ledger keys
+    # in the cache identity prevent stale finance or third-party data reuse.
+    keys=('全部','原单与ERP价差','原单与报价价差','缺报价','客户无报价','报价待核',
+          '档案待核','已记录','同价','待确认开票','待处理','可确认','已处理')
+    total={k:[] for k in keys}
+    indexed={}
+    orders=defaultdict(set)
+    notes={}
+    for row in cursor:
+        item=decorate(dict(row),sign=False)
+        if needle and not _matches(item,needle):
+            continue
+        brand=item.get('brand') or '品牌待核'
+        if brand not in indexed:indexed[brand]={k:[] for k in keys}
+        orders[brand].add(item['order_no'])
+        line=item['line_id']
+        if item['memo']:notes[line]=(item['order_no'],item['memo'].casefold())
+        for key in facet_keys(item):
+            total[key].append(line)
+            indexed[brand][key].append(line)
+    brands=[dict(name=b,orders=len(values),lines=len(indexed[b]['全部'])) for b,values in orders.items()]
+    brands.sort(key=lambda r:(-r['orders'],r['name']))
+    return dict(ids_v1=True,total=total,by_brand=indexed,brands=brands,notes=notes)
+
+
+def indexed_page(src,base,buckets,data,brand,decorate,refs):
+    by=buckets['by_brand'].get(brand,{}) if brand else buckets['total']
+    facet='原单与ERP价差' if data.get('filter')=='价差' else data.get('filter')
+    rows=by.get(facet,by.get('全部',[]))
+    off=max(0,int(data.get('offset',0)))
+    focus=data.get('line','')
+    # The focused line is stably promoted to the front (as in the original
+    # route); do not clone or reorder an entire bucket for a one-page read.
+    pos=rows.index(focus) if focus and focus in rows else -1
+    page=rows[off:off+30] if pos<0 or off>pos else [
+        focus if i==0 else rows[i-1 if i<=pos else i]
+        for i in range(off,min(len(rows),off+30))]
+    details={}
+    if page:
+        marks=','.join('?' for _ in page)
+        for raw in src.execute(base+' WHERE line_id IN ('+marks+')',page):
+            item=decorate(dict(raw))
+            details[item['line_id']]=item
+        if len(details)!=len(page):raise ValueError('订单快照已变化，请重试')
+    return dict(rows=[details[i] for i in page],total=len(rows),
+                counts={k:len(by.get(k,())) for k in buckets['total']},
+                brands=deepcopy(buckets['brands']),stats=deepcopy(refs.get('webCounts')))
+
+
 def review_price(db,who,row,item,data):
     import re
     operation=data.get('operation')
@@ -130,7 +211,7 @@ def batch_action(db,who,rights,scope,path,project,read_sources,data,before):
     operation=data['operation']
     allowed={'_actor','action','operation','request_id','entries'}
     if operation=='invoice_decision':
-        allowed |= {'need_invoice','invoice_kind'}
+        allowed |= {'need_invoice','invoice_kind','decisions'}
     entries=data.get('entries')
     rid=data.get('request_id')
     if (set(data)-allowed or not isinstance(entries,list) or not 1<=len(entries)<=50
@@ -144,13 +225,20 @@ def batch_action(db,who,rights,scope,path,project,read_sources,data,before):
         key=sales_desk._id(x)
         if key in wanted:raise ValueError('校对明细不能重复')
         wanted[key]=x['signature']
-    need=None
+    needs=None
     if operation=='invoice_decision':
-        yes=data.get('need_invoice')
-        kind=data.get('invoice_kind','')
-        if type(yes) is not bool or (yes and kind not in ('普票','专票')) or (not yes and kind):
-            raise ValueError('请选择普票、专票或无需开票')
-        need=invoice_need.NEEDS[kind] if yes else 'none'
+        if 'decisions' in data:
+            choices=data['decisions']
+            if ('need_invoice' in data or 'invoice_kind' in data or not isinstance(choices,dict)
+                or choices.keys()!=wanted.keys() or any(v not in ('普票','专票','无需开票') for v in choices.values())):
+                raise ValueError('每条明细都需选择普票、专票或无需开票')
+            needs={k:invoice_need.NEEDS.get(v,'none') for k,v in choices.items()}
+        else:
+            yes=data.get('need_invoice')
+            kind=data.get('invoice_kind','')
+            if type(yes) is not bool or (yes and kind not in ('普票','专票')) or (not yes and kind):
+                raise ValueError('请选择普票、专票或无需开票')
+            needs=dict.fromkeys(wanted,invoice_need.NEEDS[kind] if yes else 'none')
     if before is None or before!=fingerprints(path):raise ValueError('订单快照不可用')
     today=trade.today().isoformat()
     invoice_line_ids=[]
@@ -178,10 +266,10 @@ def batch_action(db,who,rights,scope,path,project,read_sources,data,before):
                 if operation=='invoice_decision' and item['invoice_block_reason']:
                     raise ValueError(f'第 {index} 行：{item["invoice_block_reason"]}')
                 changes.append((row,item,prior))
-            if need is not None:
+            if needs is not None:
                 finance_control.ensure_open_day(db,today)
             for row,item,prior in changes:
-                if need is None:
+                if needs is None:
                     if not item['invoice_decision']:
                         if item['invoice_block_reason']:
                             invoice_blocks[row['line_id']]=item['invoice_block_reason']
@@ -193,6 +281,7 @@ def batch_action(db,who,rights,scope,path,project,read_sources,data,before):
                         review_price(db,who,row,item,dict(operation='confirm',request_id=token))
                 else:
                     key=row['line_id']
+                    need=needs[key]
                     stored=sales_desk._load(db,key)
                     if not stored:raise ValueError('请先保存有效销售价格')
                     prev=invoice_need.value(stored)
@@ -210,6 +299,82 @@ def batch_action(db,who,rights,scope,path,project,read_sources,data,before):
     return dict(ok=True,count=len(entries),operation=operation,invoice_line_ids=invoice_line_ids,invoice_blocks=invoice_blocks)
 
 
+@lru_cache(maxsize=1)
+def _read_inputs(path,history,stamps):
+    refs=catalog_prices.read(path)
+    api_quotes=web_orders=web_quotes=None
+    if history:
+        with closing(sqlite3.connect(path.as_uri()+'?mode=ro&immutable=1',uri=True)) as origin:
+            raw=origin.execute('SELECT payload FROM offers').fetchone()
+            if raw:
+                api_quotes=sales_clients.api_prices(json.loads(raw[0]))
+            else:
+                web_orders,web_quotes=sales_clients.source(path,(
+                    {'order_no':number} for number, in origin.execute('SELECT DISTINCT order_no FROM lines')))
+    return refs,api_quotes,web_orders,web_quotes
+
+
+def _matches(row,needle):
+    return any(needle in (row.get(k) or '').casefold() for k in
+               ('order_no','web_order_no','sku','spec','goods_name','barcode','brand','memo'))
+
+
+def _search_index(src,cols,index,needle):
+    # Intersect ordered ID lists. A brand match must also retain products
+    # from other brands whose name, SKU, barcode or order matches.
+    fields=('sku','order_no','web_order_no','goods_name','spec','barcode')
+    if re.fullmatch('[一-鿿0-9]+',needle):
+        where=' OR '.join('instr('+k+',?1)' for k in fields)
+        args=(needle,)
+    else:
+        src.create_function('contains_text',6,lambda *vs:any(needle in (v or '').casefold() for v in vs))
+        where='contains_text('+','.join(fields)+')'
+        args=()
+    hits=dict(src.execute('SELECT line_id,order_no FROM (SELECT '+cols+' FROM lines) WHERE '+where,args))
+    hits.update((line,order) for line,(order,note) in index.get('notes',{}).items() if needle in note)
+    brands=[]
+    groups={}
+    def subset(group):
+        return {k:[line for line in ids if line in hits] for k,ids in group.items()}
+    for info in index['brands']:
+        name=info['name']
+        group=index['by_brand'][name]
+        if needle in name.casefold():
+            groups[name]=group
+            brands.append(info)
+            hits.update(dict.fromkeys(group['全部']))
+        else:
+            part=subset(group)
+            ids=part['全部']
+            if ids:
+                groups[name]=part
+                brands.append(dict(name=name,lines=len(ids),orders=len({hits[i] for i in ids})))
+    brands.sort(key=lambda r:(-r['orders'],r['name']))
+    return dict(ids_v1=True,total=subset(index['total']),by_brand=groups,brands=brands)
+
+
+def _search_cursor(src,base,order,term,catalog,saved):
+    # Broad candidate filter only. Exact brand rules, scoped visibility,
+    # signatures and memo validity are still checked on the resulting rows.
+    needle=term.casefold()
+    brands={sku for sku,v in catalog.items() if needle in (v.get('brand') or '').casefold()}
+    notes={line for (line,_),value in saved.items() if needle in (value or '').casefold()}
+    def matches(line,sku,*values):
+        return int(line in notes or sku in brands or any(needle in (v or '').casefold() for v in (sku,*values)))
+    src.create_function('candidate',8,matches)
+    return src.execute('SELECT * FROM ('+base+') WHERE candidate(line_id,sku,order_no,web_order_no,goods_name,spec,barcode,source_brand)'+order)
+
+
+def init(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS local_sales_checks(
+        actor INTEGER, line TEXT, signature TEXT, feature TEXT, value TEXT, changed TEXT,
+        PRIMARY KEY(actor,line,feature))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS local_price_review_events(
+            id INTEGER PRIMARY KEY, actor INTEGER NOT NULL, line TEXT NOT NULL, signature TEXT NOT NULL,
+            operation TEXT NOT NULL, origin_value INTEGER, sales_value INTEGER, reason TEXT NOT NULL,
+            request_id TEXT NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(actor,request_id))""")
+
+
 def handle(db,who,method,data):
     feature=data.get('view') if method=='GET' else data.get('action')
     if (not full_runtime.available() or who.get('ad_scoped')
@@ -217,9 +382,9 @@ def handle(db,who,method,data):
         or (who['role']=='sales' and feature not in (staff_modules.selection(db,who) or []))):
         raise PermissionError
     scope=sales_scope.for_user(db,who,orders=True)
-    db.execute("""CREATE TABLE IF NOT EXISTS local_sales_checks(
-        actor INTEGER, line TEXT, signature TEXT, feature TEXT, value TEXT, changed TEXT,
-        PRIMARY KEY(actor,line,feature))""")
+    # Older local databases created outside the normal server bootstrap.
+    if db.execute("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('local_sales_checks','local_price_review_events')").fetchone()[0]!=2:
+        init(db)
     prices={}
     reviews={}
     invoice_states={}
@@ -227,10 +392,6 @@ def handle(db,who,method,data):
     adjusted=set()
     stale=True
     if feature=='crosscheck':
-        db.execute("""CREATE TABLE IF NOT EXISTS local_price_review_events(
-            id INTEGER PRIMARY KEY, actor INTEGER NOT NULL, line TEXT NOT NULL, signature TEXT NOT NULL,
-            operation TEXT NOT NULL, origin_value INTEGER, sales_value INTEGER, reason TEXT NOT NULL,
-            request_id TEXT NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(actor,request_id))""")
         tables={name for name, in db.execute("SELECT name FROM sqlite_master WHERE name IN ('fin_control','sd_adjustments')")}
         if 'fin_control' in tables:
             close=db.execute('SELECT closed_through FROM fin_control WHERE id=1').fetchone()
@@ -251,7 +412,11 @@ def handle(db,who,method,data):
     if not isinstance(selected_brand,str) or len(selected_brand)>180 or any(not c.isprintable() for c in selected_brand):
         raise ValueError('品牌筛选无效')
     if path.is_symlink() or not path.is_file():raise ValueError('订单快照不可用')
-    warm=method=='GET' and feature=='crosscheck' and scope is None and who['role']=='admin' and not data.get('q','').strip() and not db.in_transaction
+    warm=method=='GET' and feature=='crosscheck' and scope is None and who['role']=='admin'
+    # Authentication may already have opened a transaction during GET. The
+    # index key includes the actual ledger inputs read below, not a shared
+    # version counter. A rollback or a later write cannot reuse other inputs.
+    ledger_identity=db.execute('PRAGMA database_list').fetchone()[2] if warm else ''
     before=fingerprints(path) if warm or method=='POST' else None
     if feature=='crosscheck':
         with closing(sqlite3.connect(path.as_uri()+'?mode=ro&immutable=1',uri=True)) as source:
@@ -259,25 +424,22 @@ def handle(db,who,method,data):
             snapshot=source.execute('SELECT * FROM snapshot').fetchone()
             if snapshot and 'end' in snapshot.keys():
                 try:
-                    stale=(order_snapshot._now()-order_snapshot.date_time(snapshot['end'])>order_snapshot.STALE_AFTER)
+                    stale=order_snapshot.is_stale(order_snapshot.coverage_info(source,snapshot))
                 except (ValueError,TypeError):
                     pass
-    refs=catalog_prices.read(path)
+    # Cache only validated read inputs. Recheck the goods catalogue separately
+    # on every request because its eligibility depends on the current time.
     catalog=jky_goods_brand.cache(path.parent)
-    # The six-month snapshot has a different fingerprint. Never borrow a
-    # sidecar bound to the one-month snapshot; use exact source evidence instead.
     history=feature=='crosscheck' and path.name in ('orders-six.sqlite3','orders-partial.sqlite3')
-    api_quotes=web_orders=web_quotes=None
-    if history:
-        with closing(sqlite3.connect(path.as_uri()+'?mode=ro&immutable=1',uri=True)) as origin:
-            raw=origin.execute('SELECT payload FROM offers').fetchone()
-            if raw:
-                api_quotes=sales_clients.api_prices(json.loads(raw[0]))
-            else:
-                web_orders,web_quotes=sales_clients.source(path,(
-                    {'order_no':number} for number, in origin.execute('SELECT DISTINCT order_no FROM lines')))
+    stamps=fingerprints(path)
+    if method=='GET' and stamps and history:
+        refs,api_quotes,web_orders,web_quotes=_read_inputs(path,history,stamps)
+        if fingerprints(path)!=stamps:
+            raise ValueError('订单快照已更新，请重试')
+    else:
+        refs,api_quotes,web_orders,web_quotes=_read_inputs.__wrapped__(path,history,stamps)
 
-    def project(row):
+    def project(row,sign=True):
         brand,_,issue=jky_goods_brand.project(row,catalog)
         ref=refs.get('lines',{}).get(row['line_id'],{})
         price,offer=sales_exceptions.quote_comparison(row,refs.get('lines',{}),web_orders,web_quotes,api_quotes) if feature=='crosscheck' else (ref.get('quoteState','未核对'),None)
@@ -292,19 +454,21 @@ def handle(db,who,method,data):
             return item
         item['local_sale_unit_cents'],item['comparison']=current_local_price(row,prices.get(row['line_id']))
         item['price_unit']=row.get('unit') or ''
-        legacy=hashlib.sha256(json.dumps(item,sort_keys=True).encode()).hexdigest()
-        evidence=[item,row.get('qty'),row.get('status'),row.get('gift'),invoice_need.invoice_token(row)]
-        item['signature']=hashlib.sha256(json.dumps(evidence,sort_keys=True).encode()).hexdigest()
-        item['price_review']=reviews.get((row['line_id'],item['signature']))
-        if not item['price_review']:
-            old=reviews.get((row['line_id'],legacy))
-            if old and old['operation']=='draft':
-                item['price_review']=old
-        item['_legacy_signature']=legacy
+        item_review=None
+        if sign:
+            legacy=hashlib.sha256(json.dumps(item,sort_keys=True).encode()).hexdigest()
+            evidence=[item,row.get('qty'),row.get('status'),row.get('gift'),invoice_need.invoice_token(row)]
+            item['signature']=hashlib.sha256(json.dumps(evidence,sort_keys=True).encode()).hexdigest()
+            item_review=reviews.get((row['line_id'],item['signature']))
+            if not item_review:
+                old=reviews.get((row['line_id'],legacy))
+                if old and old['operation']=='draft':item_review=old
+            item['_legacy_signature']=legacy
+        item['price_review']=item_review
         need,locked=invoice_states.get(row['line_id'],('pending',False))
         item['_invoice_locked']=locked
         block=confirm_block(row,item)
-        item['price_confirmed']=not confirm_block(row,dict(item,_invoice_locked=False)) and (item['price_review'] or {}).get('operation')=='confirm'
+        item['price_confirmed']=(item_review or {}).get('operation')=='confirm' and not confirm_block(row,dict(item,_invoice_locked=False))
         item['batch_eligible']=not block and not item['price_confirmed']
         item['confirm_block_reason']=block
         blocked_invoice=invoice_block(row,locked,row['line_id'] in adjusted,cutoff,stale)
@@ -348,8 +512,105 @@ def handle(db,who,method,data):
     saved={(k,s):v for k,s,v in db.execute('SELECT line,signature,value FROM local_sales_checks WHERE feature=? AND actor=?',(feature,who['id']))}
     if scope is None and feature=='crosscheck':
         saved={(k,s):v for k,s,v in db.execute('SELECT line,signature,value FROM local_sales_checks WHERE feature=? ORDER BY changed,rowid',(feature,))}
-    key=(str(path),who['id'],before,refs,catalog,web_orders,web_quotes,api_quotes,prices,reviews,saved,invoice_states,cutoff,adjusted,stale) if before is not None and before==fingerprints(path) else None
-    buckets=warm_get(key) if key is not None else None
+    key=(str(path),ledger_identity,'unscoped-admin',before,refs,catalog,web_orders,web_quotes,api_quotes,prices,reviews,saved,invoice_states,cutoff,adjusted,stale) if before is not None and before==fingerprints(path) else None
+    global _ADMIN_SEARCH
+    term=data.get('q','').strip()
+    buckets=warm_get(key) if key is not None and not term else None
+    if key is not None and term:
+        with _ADMIN_WARM_LOCK:
+            if _ADMIN_SEARCH and _ADMIN_SEARCH[0]==key:
+                buckets=_ADMIN_SEARCH[1].get(term)
+    if key is not None and (buckets is None or buckets.get('ids_v1')):
+        with closing(sqlite3.connect(path.as_uri()+'?mode=ro&immutable=1',uri=True)) as src:
+            src.row_factory=sqlite3.Row
+            meta=src.execute('SELECT * FROM snapshot').fetchone()
+            size=meta['size'] if 'size' in meta.keys() else src.execute('SELECT count(*) FROM lines').fetchone()[0]
+            if _MAX_WARM_ROWS<size<=600000:
+                protected={line for line,_ in saved}|{line for line,_ in reviews}
+                web_numbers={k[0] for k in web_orders} if web_orders is not None and not buckets else None
+                @lru_cache(maxsize=8192)
+                def brand_info(sku,name,spec,barcode,own,role,kind):
+                    return jky_goods_brand.project(dict(sku=sku,goods_name=name,spec=spec,
+                        barcode=barcode,source_brand=own,combo_role=role,goods_type=kind),catalog)
+
+                def decorate(row,sign=True):
+                    line=row['line_id']
+                    if not sign and line not in protected and line not in prices:
+                        # No local price or review can qualify for confirmation.
+                        # Only the visible page needs invoice/signed evidence.
+                        brand,_,issue=brand_info(row['sku'],row['goods_name'],row['spec'],row['barcode'],
+                            row['source_brand'],row['combo_role'],row['goods_type'])
+                        ref=refs.get('lines',{}).get(line,{})
+                        if web_numbers is not None and api_quotes is None and row['order_no'] not in web_numbers:
+                            state=None if row['status'] in ('4121','9000') or row['gift'] else '未核对'
+                        else:
+                            state,_=sales_exceptions.quote_comparison(row,refs.get('lines',{}),web_orders,web_quotes,api_quotes)
+                        row.update(brand=brand,issue=issue or not brand or ref.get('nameAlert') or ref.get('exception'),
+                                   state=state,memo='')
+                        return row
+                    item=project(row,sign or row['line_id'] in protected)
+                    item['memo']=saved.get((item['line_id'],item.get('signature')),saved.get((item['line_id'],item.get('_legacy_signature')),''))
+                    item.pop('_legacy_signature',None)
+                    item.pop('_invoice_locked',None)
+                    return item
+                cols=order_snapshot.line_columns(meta['format'])
+                history_columns=",CASE WHEN code='0' THEN '' ELSE code END AS api_code,CASE WHEN channel='0' THEN '' ELSE channel END AS api_channel"
+                base='SELECT '+cols+(history_columns+' FROM lines JOIN crm USING(line_id)' if history else ' FROM lines')
+                if term and buckets is None:
+                    # A broad keyword may cover most of the snapshot. Sign only
+                    # protected lines and the displayed page, just like browsing.
+                    order=' ORDER BY ordered_at DESC,line_id'
+                    exact=src.execute(base+' WHERE order_no=? COLLATE NOCASE OR web_order_no=? COLLATE NOCASE'+order,(term,term))
+                    first=exact.fetchone()
+                    index=warm_get(key)
+                    if first is not None:
+                        from itertools import chain
+                        hits=chain((first,),exact)
+                    elif index and index.get('ids_v1') and term.casefold() not in '品牌待核':
+                        buckets=_search_index(src,cols,index,term.casefold())
+                    else:
+                        hits=_search_cursor(src,base,order,term,catalog,saved)
+                    if buckets is None:buckets=facet_index(hits,decorate,term.casefold())
+                    if before!=fingerprints(path):raise ValueError('订单快照已变化，请重试')
+                    # Keep only two queries for one actor/snapshot, with a
+                    # combined line budget. A precise ID should not flush a
+                    # broad product search when opening and closing a detail.
+                    if first is None:
+                        with _ADMIN_WARM_LOCK:
+                            recent=_ADMIN_SEARCH[1] if _ADMIN_SEARCH and _ADMIN_SEARCH[0]==key else {}
+                            recent[term]=buckets
+                            while len(recent)>2 or (len(recent)>1 and sum(len(b['total']['全部']) for b in recent.values())>250000):
+                                del recent[next(iter(recent))]
+                            _ADMIN_SEARCH=(key,recent)
+                elif buckets is None:
+                    with _ADMIN_INDEX_BUILD:
+                        buckets=warm_get(key)
+                        if buckets is None:
+                            # Without booked prices or audit records, facets do
+                            # not use the full source identity of every line.
+                            # Hydrating a page always uses the full projection.
+                            facet_sql=base
+                            if not prices and not protected:
+                                fields=('line_id,order_no,web_order_no,sku,spec,goods_name,ordered_at,'
+                                        'source_sale_unit_cents,barcode,source_brand,combo_role,goods_type,qty,unit,status,gift')
+                                if history:fields+=',api_code,api_channel'
+                                facet_sql='SELECT '+fields+' FROM ('+base+')'
+                            buckets=facet_index(src.execute(facet_sql+' ORDER BY ordered_at DESC,line_id'),decorate)
+                            if before!=fingerprints(path):raise ValueError('订单快照已变化，请重试')
+                            warm_put(key,buckets)
+                result=indexed_page(src,base,buckets,data,selected_brand,decorate,refs)
+                if before!=fingerprints(path):raise ValueError('订单快照已变化，请重试')
+                return result
+    global _PRODUCT_CACHE
+    product_key=None
+    if method=='GET' and feature=='my_products' and scope is None and stamps and who['role']=='admin' and fingerprints(path)==stamps:
+        product_key=(str(path),stamps,catalog,refs)
+        with _ADMIN_WARM_LOCK:
+            product_hit=_PRODUCT_CACHE[1] if _PRODUCT_CACHE and product_key==_PRODUCT_CACHE[0] else None
+    else:
+        product_hit=None
+    if db.in_transaction or term:
+        key=buckets=None
     if buckets is None:
         result=[]
         with closing(sqlite3.connect(path.as_uri()+'?mode=ro&immutable=1',uri=True)) as src:
@@ -358,6 +619,11 @@ def handle(db,who,method,data):
             cols=order_snapshot.line_columns(meta['format'])
             history_columns=",CASE WHEN code='0' THEN '' ELSE code END AS api_code,CASE WHEN channel='0' THEN '' ELSE channel END AS api_channel"
             base='SELECT '+cols+(history_columns+' FROM lines JOIN crm USING(line_id)' if history else ' FROM lines')
+            if (isinstance(scope,sales_scope.Scope) and meta['format']==order_snapshot.FORMAT
+                    and scope.source_owner_only(db)):
+                # Keep visible() as the final line-by-line authorization check.
+                src.create_function('scope_owner',0,lambda:scope.owner,deterministic=True)
+                base='SELECT * FROM (SELECT * FROM ('+base+') WHERE source_salesperson=scope_owner())'
             order=' ORDER BY ordered_at DESC,line_id'
             # Exact order IDs take precedence; retain existing fuzzy search when no
             # authorized exact match exists. Project aliases/notes/brands only after
@@ -369,33 +635,60 @@ def handle(db,who,method,data):
                 if scope and exact:
                     visible={line for i in range(0,len(exact),400) for line in scope.visible(db,exact[i:i+400])}
                     exact=[r for r in exact if r['line_id'] in visible]
-            cursor=src.execute(base+order) if not exact else None
+            products={}
+            variants={}
+            if product_hit is not None or exact:
+                cursor=None
+            elif term and feature=='crosscheck':
+                cursor=_search_cursor(src,base,order,term,catalog,saved)
+            elif feature=='my_products' and scope is None:
+                cursor=src.execute('SELECT line_id,order_no,web_order_no,sku,spec,goods_name,ordered_at,source_sale_unit_cents,barcode,source_brand,goods_type,combo_role FROM ('+base+')'+order)
+            else:
+                cursor=src.execute(base+order)
             while True:
                 rows=exact if cursor is None else [dict(r) for r in cursor.fetchmany(400)]
                 if not rows:break
                 visible=set(scope.visible(db,rows)) if scope and cursor is not None else None
                 for row in rows:
                     if visible is not None and row['line_id'] not in visible:continue
+                    if feature=='my_products':
+                        # Retain the first authorized representative in snapshot
+                        # order, including after different raw brands resolve alike.
+                        variant=tuple(row.get(k) for k in ('sku','goods_name','spec','barcode','source_brand','goods_type','combo_role'))
+                        if variant in variants:
+                            variants[variant]['count']+=1
+                            continue
                     item=project(row)
                     memo_key=item['line_id'] if feature=='crosscheck' else 'product'
                     item['memo']=saved.get((memo_key,item['signature']),saved.get((memo_key,item.get('_legacy_signature')),''))
                     item.pop('_legacy_signature',None)
                     item.pop('_invoice_locked',None)
-                    result.append(item)
+                    if feature=='my_products':
+                        representative=products.setdefault(item['signature'],dict(item,count=0))
+                        representative['count']+=1
+                        variants[variant]=representative
+                    else:
+                        result.append(item)
                 if cursor is None:break
         if feature=='my_products':
-            groups={}
-            for r in result:
-                product=groups.setdefault(r['signature'],dict(r,count=0))
-                product['count']+=1
-            result=list(groups.values())
+            if product_hit is not None:
+                result=[dict(r,memo=saved.get(('product',r['signature']),'')) for r in product_hit]
+            else:
+                result=list(products.values())
+                if product_key and len(result)<=12000 and fingerprints(path)==stamps:
+                    with _ADMIN_WARM_LOCK:
+                        _PRODUCT_CACHE=(product_key,[dict(r,memo='') for r in result])
         term=data.get('q','').strip().casefold()
         if term:
-            result=[r for r in result if any(term in (r.get(k) or '').casefold() for k in
-                    ('order_no','web_order_no','sku','spec','goods_name','barcode','brand','memo'))]
+            result=[r for r in result if _matches(r,term)]
         filters={'全部':lambda r:True,'原单与ERP价差':lambda r:r.get('comparison')=='两边价差','原单与报价价差':lambda r:r['state']=='价差','缺报价':lambda r:r['state']=='无对应商品报价','客户无报价':lambda r:r['state']=='客户无报价','报价待核':lambda r:r['state'] in ('报价待核','多份报价'),
                  '档案待核':lambda r:r['issue'],'已记录':lambda r:bool(r['memo'] or r.get('price_review')),'同价':lambda r:r.get('comparison')=='两边同价','待确认开票':lambda r:r.get('invoice_eligible') and not r.get('invoice_decision')}
         buckets={k:[r for r in result if fn(r)] for k,fn in filters.items()}
+        if feature=='crosscheck':
+            groups={name:[] for name in ('待处理','可确认','已处理')}
+            for item in result:
+                groups[processing_group(item)].append(item)
+            buckets.update(groups)
         if key is not None and len(result)<=_MAX_WARM_ROWS and before==fingerprints(path):
             warm_put(key,buckets)
     brands=[]

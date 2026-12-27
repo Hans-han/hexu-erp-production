@@ -115,7 +115,14 @@ def _segment(fetch, company, start, end, history, found):
         data = result['data']
         batch = data.get('tradeSettleOrderDtoList')
         _require(type(batch) is list and len(batch) <= BATCH)
-        total = fin._page_field([payload, result, data], 'total', 'totalResults')
+        meta = [payload, result, data]
+        for parent in (payload, result, data):
+            if 'pageInfo' in parent:
+                _require(type(parent['pageInfo']) is dict)
+                meta.append(parent['pageInfo'])
+        _require(all(type(obj) is dict and not obj.get('noPrivilegeItem') and
+                     not obj.get('desensitizationItem') for obj in meta + batch))
+        total = fin._page_field(meta, 'total', 'totalResults')
         if count == 0:
             expected = total
         count += len(batch)
@@ -127,6 +134,11 @@ def _segment(fetch, company, start, end, history, found):
             _require(no not in found and len(found) < fin.MAX_SOURCE_ROWS)
             found[no] = row
         cursor = data.get('scrollId')
+        # A short/empty page may still advertise another page. Do not replace
+        # an older snapshot with an incomplete one when a cursor is missing.
+        if any(str(info.get(flag, '')).lower() in ('1', 'true')
+               for info in meta for flag in ('hasMore', 'hasNext')):
+            _require(batch and cursor and count != expected)
         if count == expected or not batch or (expected is None and not cursor and len(batch) < BATCH):
             _require(expected is None or count == expected)
             return expected is not None

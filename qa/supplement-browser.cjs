@@ -9,6 +9,7 @@ const run = [
   'import json, sys, agent_read',
   'from test_profit_supplement import fixture',
   'with fixture() as (db, feed):',
+  "    feed[\"days\"][\"2026-01-01\"][0][\"cost_cents\"] = 95000000",
   '    print(json.dumps(agent_read.profit(feed, json.load(sys.stdin), contract_db=db)))',
 ].join('\n');
 const scope = {client:'甲', product:'巨量千川', account_id:'111', ref_start:'2026-01-01',
@@ -48,7 +49,7 @@ async function check(browser, width) {
     const {mountProfit} = await import('/profit.js');
     mountProfit(document.querySelector('#root'), {
       demo:false, agentFeed:true, manageContracts:false, role:'viewer', signal:new AbortController().signal,
-      tabState:{autoScope:base}, params:new URLSearchParams(), money:v => (v/100).toFixed(2), esc:String,
+      tabState:{autoScope:base}, params:new URLSearchParams(), money:v => v==null?'—':(v/100).toFixed(2), esc:String,
       api:async (url, options) => {
         if (url === '/api/ads/profit-preview' && options.method === 'POST') return window.calc(options.body);
         if (options?.method && options.method !== 'GET') throw Error('意外写入请求 ' + url);
@@ -57,14 +58,19 @@ async function check(browser, width) {
     }, [base], base.end);
   }, scope);
   await page.locator('.ap-hero').waitFor();
-  assert.equal(results[0].result.total,883333);
+  assert.equal(results[0].result.total,1325245);
+  assert.equal(results[0].result.profit,null);
+  await page.locator('[name=basis]').selectOption('growth_increment');
+  await page.locator('.ap-hero').waitFor();
+  assert.equal(results[1].result.total,1325000);
   await page.locator('[name=trial_pct]').fill('1');
   await page.locator('[data-rebate-options] [type=submit]').click();
   await page.locator('.ap-hero').waitFor();
-  assert.equal(results[1].result.profit,-216667);
+  assert.equal(results[2].result.profit,null);
+  assert.equal(results[2].result.customer,1100000);
   await page.locator('[data-clear-rate]').click();
   await page.locator('.ap-hero').waitFor();
-  assert.equal(results[2].result.customer,null);
+  assert.equal(results[3].result.customer,null);
   results.length=0;
   await page.locator('[name=basis]').selectOption('legacy');
   await page.getByRole('button', {name:'补充资料试算'}).click();
@@ -79,10 +85,10 @@ async function check(browser, width) {
   await form.locator('#jp-charge').fill('1');
   await form.getByRole('button', {name:'计算利润'}).click();
   const output = page.locator('[data-host="manual"] [data-output]');
-  await output.getByText('-2164.22', {exact:true}).waitFor();
+  await output.getByText('2252.45', {exact:true}).waitFor();
   assert.equal(results.length, 2);
   assert.deepEqual(results[1].body, {...scope, algorithm:'auto_2026', supplement_customer_bps:100});
-  assert.deepEqual(results.map(({result:r}) => [r.material, r.profit]), [[245, null], [245, -216422]]);
+  assert.deepEqual(results.map(({result:r}) => [r.material, r.profit]), [[245, null], [245,225245]]);
   assert.deepEqual(results[1].result.material_summary, results[0].result.material_summary);
   const material = output.locator('.jp-line').filter({hasText:'素材返点'});
   assert.match(await material.innerText(), /优质 49\.00.*首发 49\.00/);
@@ -92,7 +98,7 @@ async function check(browser, width) {
   assert.deepEqual(errors, []);
   if (process.env.ERP_SHOTS) await page.screenshot({
     path:path.join(process.env.ERP_SHOTS, 'supplement-'+width+'.png'), fullPage:true});
-  console.log('PASS', width, '仅补充 1%，素材返点 2.45 元，试算利润 -2164.22 元，未保存。');
+  console.log('PASS', width, '仅补充 1%，素材返点 2.45 元，试算利润 2252.45 元，未保存。');
   await page.close();
 }
 

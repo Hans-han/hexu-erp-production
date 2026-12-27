@@ -32,7 +32,7 @@ QUOTE = dict(client="甲",ref_start="2026-01-01",ref_end="2026-01-01",
 def fill(db):
     for client, key in [("甲","111"),("乙","222")]:
         ads.account(db,dict(client=client,account_id=key,wallet_id=key,start_date="2026-01-01"))
-        for day, amount in [("2026-01-01",2000), ("2026-01-02",2000), ("2026-01-03",0)]:
+        for day, amount in [("2026-01-01",1700), ("2026-01-02",2000), ("2026-01-03",0)]:
             ads.spend_row(db,dict(account_id=key,date=day,spend=amount,eligible=0))
 
 
@@ -134,7 +134,7 @@ class RebateSourceTests(unittest.TestCase):
             self.submit(reference="另一份")
         params=dict(QUOTE,rebate_batch=batch,_actor="财")
         preview=source.profit(self.db,params)
-        self.assertEqual((preview["material"],preview["profit"]),(50,30))
+        self.assertEqual((preview["material"],preview["profit"]),(50,55))
         self.assertEqual(self.db.execute("SELECT count(*) FROM ad_profit_snapshots").fetchone()[0],0)
         save=dict(params,version=preview["version"])
         with self.db:
@@ -148,7 +148,7 @@ class RebateSourceTests(unittest.TestCase):
             source.profit(self.db,dict(save,rebate_batch=copy),save=True)
         self.assertEqual(self.db.execute("SELECT count(*) FROM ad_rebate_files").fetchone()[0],1)
         self.assertEqual(self.db.execute("SELECT count(*) FROM ad_rebate_proofs").fetchone()[0],1)
-        self.assertEqual(self.db.execute("SELECT sum(spend) FROM ad_spend").fetchone()[0],8000)
+        self.assertEqual(self.db.execute("SELECT sum(spend) FROM ad_spend").fetchone()[0],7400)
 
     def test_zero_reference_official_batch_is_preview_only(self):
         batch = self.run_job()
@@ -159,9 +159,12 @@ class RebateSourceTests(unittest.TestCase):
         preview = source.profit(self.db, params)
         self.assertTrue(preview["policy_pending"])
         self.assertIsNone(preview["version"])
-        self.assertEqual([s["profit"] for s in preview["scenarios"]], [36, 50])
+        self.assertIsNone(preview["growth"])
+        self.assertEqual((preview["material"], preview["increment"], preview["customer"]), (50, 30, 20))
+        self.assertIsNone(preview["profit"])
+        self.assertNotIn("scenarios", preview)
         for data in (params, dict(params, version=old_token)):
-            with self.assertRaisesRegex(ValueError, "政策待确认"):
+            with self.assertRaisesRegex(ValueError, "返点规则未确认"):
                 source.profit(self.db, data, save=True)
         for table in ("ad_profit_snapshots", "ad_rebate_proofs", "ad_profit_materials"):
             self.assertEqual(self.db.execute("SELECT count(*) FROM "+table).fetchone()[0], 0)

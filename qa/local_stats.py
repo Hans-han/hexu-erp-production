@@ -4,6 +4,8 @@ from contextlib import closing, contextmanager
 from datetime import date
 from functools import lru_cache
 import json
+from threading import Lock
+from collections import OrderedDict
 import os
 from pathlib import Path
 import sqlite3
@@ -42,14 +44,26 @@ def _ledger():
         yield db
 
 
+def _with_source(src,columns,items):
+    from itertools import islice
+    items=iter(items)
+    while True:
+        batch=dict(islice(items,400))
+        if not batch:return
+        marks=','.join('?' for _ in batch)
+        for row in src.execute('SELECT '+columns+' FROM main.lines WHERE line_id IN ('+marks+')',tuple(batch)):
+            key=row['line_id']
+            yield key,batch[key],dict(row)
+
+
 def _booked(src, ledger, columns):
     if ledger is None:
         return {}
     matches={}
-    for key,payload in ledger.execute('SELECT line_id,payload FROM ('+sales_adjustments.effective_sql()+')'):
+    records=ledger.execute('SELECT line_id,payload FROM ('+sales_adjustments.effective_sql()+')')
+    for key,payload,row in _with_source(src,columns,records):
         record=json.loads(payload)
-        row=src.execute('SELECT '+columns+' FROM main.lines WHERE line_id=?',(key,)).fetchone()
-        if row and snap.source_matches(record['source'],dict(row)):
+        if snap.source_matches(record['source'],row):
             matches[key]=(record,sales_desk._totals(record)['net'])
     return matches
 
@@ -73,9 +87,13 @@ def _finish(group):
 @lru_cache(maxsize=2)
 def _source_rows(identity, columns, observed_day):
     """Cache immutable order tuples only. The mutable financial ledger is never cached."""
-    dates={}
     cancelled=set()
-    rows=[]
+    rows=tuple(_iter_source(identity,columns,observed_day,cancelled,True))
+    return rows,len(cancelled)
+
+
+def _iter_source(identity,columns,observed_day,cancelled,search):
+    dates={}
     with closing(sqlite3.connect(identity[0].as_uri()+'?mode=ro&immutable=1',uri=True)) as src:
         src.execute('PRAGMA trusted_schema=OFF')
         for row in src.execute(f"""SELECT line_id,order_no,substr(ordered_at,1,10),status,
@@ -95,11 +113,17 @@ def _source_rows(identity, columns, observed_day):
                 except (TypeError,ValueError):
                     dates[raw_day]=''
             state=(snap.STATUS_NAMES.get(status) if status in ('1010','1020') else status_name) or snap.STATUS_NAMES.get(status,status)
-            rows.append((key,order,dates[raw_day],qty,sale,bool(gift),sku,name,spec,client,brand,owner,
-                         platform or code,warehouse,state,' '.join((sku or '',name or '',spec or '')).casefold()))
+            yield (key,order,dates[raw_day],qty,sale,bool(gift),sku,name,spec,client,brand,owner,
+                         platform or code,warehouse,state,' '.join((sku or '',name or '',spec or '')).casefold() if search else '')
     if local_wms._identity(identity[0])!=identity:
         raise ValueError('快照已更新，请重试')
-    return tuple(rows),len(cancelled)
+
+
+
+# Store small serialized aggregates, never the underlying half-year row set.
+# Authorization, snapshot and effective ledger validation run before each hit.
+_aggregates=OrderedDict()
+_aggregate_lock=Lock()
 
 
 def _sales(db,meta,ledger,query,start,end,identity):
@@ -109,29 +133,65 @@ def _sales(db,meta,ledger,query,start,end,identity):
     columns=snap.line_columns(meta['format'])
     approved=_booked(db,ledger,columns)
     verified_review={}
-    for key,saved in local_owner_review.latest(ledger).items():
-        row=db.execute('SELECT '+columns+' FROM lines WHERE line_id=?',(key,)).fetchone()
-        if row:
-            owner,state=local_owner_review.effective(dict(row),approved.get(key,({},None))[0],saved,local_sales_attribution._label)
-            if state=='reviewed': verified_review[key]=owner
+    for key,saved,row in _with_source(db,columns,local_owner_review.latest(ledger).items()):
+        owner,state=local_owner_review.effective(row,approved.get(key,({},None))[0],saved,local_sales_attribution._label)
+        if state=='reviewed': verified_review[key]=owner
+    whole=os.getenv('ERP_LOCAL_EXPORT')=='1' and not start and not end
+    if meta['size']<=60_000 or approved or verified_review:
+        return _aggregate(meta,query,start,end,identity,by,columns,approved,verified_review,whole)
+    key=(identity,tuple(sorted(query.items())),whole,columns)
+    return _cached_result(key,identity,lambda:_aggregate(
+        meta,query,start,end,identity,by,columns,approved,verified_review,whole))
+
+
+def _cached_result(key,identity,build):
+    with _aggregate_lock:
+        cached=_aggregates.get(key)
+    if cached is not None:
+        return json.loads(cached)
+    result=build()
+    if len(result['rows'])<=5000:
+        encoded=json.dumps(result,ensure_ascii=False,separators=(',',':')).encode()
+        if len(encoded)<=1024*1024 and local_wms._identity(identity[0])==identity:
+            with _aggregate_lock:
+                _aggregates[key]=encoded
+                while len(_aggregates)>4:
+                    _aggregates.popitem(last=False)
+    return result
+
+
+def _aggregate(meta,query,start,end,identity,by,columns,approved,verified_review,whole):
+    customer=lru_cache(maxsize=2048)(snap.customer_display_name)
     options={d:set() for d in DIMS}
     selected=tuple((k,v) for k,v in query.items() if k in DIMS and v)
     daily,groups=defaultdict(_group),defaultdict(_group)
     total,undated=_group(),_group()
     # Dated exports can include rows with unknown day. Keep them out of the daily trend.
-    whole=os.getenv('ERP_LOCAL_EXPORT')=='1' and not start and not end
     low=high=''
     text=query.get('q','').casefold().strip()
-    load_source=_source_rows if meta['size']<=60_000 else _source_rows.__wrapped__
-    source_rows,cancelled=load_source(identity,columns,meta['observed_at'][:10])
+    if meta['size']<=60_000:
+        source_rows,cancelled=_source_rows(identity,columns,meta['observed_at'][:10])
+    else:
+        cancelled=set()
+        source_rows=_iter_source(identity,columns,meta['observed_at'][:10],cancelled,bool(text))
+    @lru_cache(maxsize=4096)
+    def dimensions(client,brand,owner,platform):
+        labels=dict(client=customer(client) or '客户待核',brand=brand or '品牌待核',
+                    owner=local_sales_attribution._label(owner,'未分配'),platform=platform or '平台待核')
+        for dim in DIMS:options[dim].add(labels[dim])
+        return labels
     for (key,order,day,qty,sale,gift,sku,name,spec,client,brand,owner,platform,
          warehouse,order_status,keyword) in source_rows:
-        record,net=approved.get(key,({},None))
-        labels=dict(client=snap.customer_display_name(record.get('client')) or snap.customer_display_name(client) or '客户待核',brand=record.get('brand') or brand or '品牌待核',
-                    owner=local_sales_attribution._label((record.get('attribution') or {}).get('owner'),owner,verified_review.get(key),'未分配'),
-                    platform=record.get('platform') or platform or '平台待核')
-        for dim in DIMS:
-            options[dim].add(labels[dim])
+        if key not in approved and key not in verified_review:
+            labels=dimensions(client,brand,owner,platform)
+            net=None
+        else:
+            record,net=approved.get(key,({},None))
+            labels=dict(client=customer(record.get('client')) or customer(client) or '客户待核',brand=record.get('brand') or brand or '品牌待核',
+                        owner=local_sales_attribution._label((record.get('attribution') or {}).get('owner'),owner,verified_review.get(key),'未分配'),
+                        platform=record.get('platform') or platform or '平台待核')
+            for dim in DIMS:
+                options[dim].add(labels[dim])
         if day:
             if not low or day<low: low=day
             if day>high: high=day
@@ -146,9 +206,11 @@ def _sales(db,meta,ledger,query,start,end,identity):
             if by=='sku':
                 index=(name or '未提供品名',sku or '',spec or '')
             else:
-                labels.update(day=day or '日期未提供',status=order_status,
-                              warehouse=warehouse or '仓库待核')
-                index=(labels[by],'','')
+                label=labels.get(by)
+                if by=='day':label=day or '日期未提供'
+                elif by=='status':label=order_status
+                elif by=='warehouse':label=warehouse or '仓库待核'
+                index=(label,'','')
             sinks.extend([groups[index],total])
             if day:sinks.append(daily[day])
         for bucket in sinks:
@@ -160,6 +222,7 @@ def _sales(db,meta,ledger,query,start,end,identity):
             bucket['missing']+=int(sale is None)
             bucket['net']+=net or 0
             bucket['priced']+=int(net is not None)
+    if isinstance(cancelled,set):cancelled=len(cancelled)
     return dict(by=by,source=meta['observed_at'],whole_export=whole,
                 first=meta['start'][:10] if whole else low,last=meta['end'][:10] if whole else high,
                 excluded=meta['excluded'],cancelled=cancelled,undated=_finish(undated),
@@ -240,9 +303,35 @@ def _cash_order_coverage(identity):
         return None
 
 
+def _invoice_delivery(path, ledger, start, end, eligible, window):
+    """Never combine another snapshot's ledger with the local admin preflight."""
+    from qa import sendable_review
+    if (ledger is None or Path(os.getenv('ERP_JKY_ORDERS_FILE','')).absolute()!=path
+            or window['state'] in ('outside','uncollected')):
+        return None
+    try:
+        marker=ledger.execute("SELECT value FROM erp_settings WHERE key='local_jky_ledger'").fetchone()
+        if marker and marker[0]!='acceptance-v1':
+            return None
+        # A persisted local ledger lives next to its own snapshot. Temporary
+        # acceptance ledgers are isolated by the workspace, outside this folder.
+        folder=Path(os.environ['ERP_DB']).absolute().parent
+        if folder.parent==path.parent and path.name in ('orders-partial.sqlite3','orders-export.sqlite3',
+                                                        'orders-month.sqlite3','orders-recent.sqlite3'):
+            if folder.name not in (path.stem+'-acceptance',path.stem+'-assistant-acceptance'):
+                return None
+        result=sendable_review.read(path,ledger,start,end)
+    except (sqlite3.Error,OSError,ValueError,KeyError,TypeError,OverflowError):
+        # Keep immutable source checks available without claiming zero blockers.
+        return None
+    if result['total']!=eligible:
+        raise ValueError('开票预检范围与原单不一致，请重新核对')
+    return result
+
+
 def report(root,orders,query):
     """Called by the authenticated local GET handler only."""
-    if (not isinstance(query,dict) or set(query)-{'view','from','to','by','q',*DIMS}
+    if (not isinstance(query,dict) or set(query)-{'view','from','to','by','q','summary',*DIMS}
             or any(not isinstance(v,str) or not v.isprintable() or len(v)>240 for v in query.values())):
         raise ValueError('统计条件无效')
     identity=local_wms._identity(orders)
@@ -257,8 +346,14 @@ def report(root,orders,query):
                 raise ValueError('资金筛选无效')
             return dict(_cash(Path(root),ledger,start,end), order_coverage=_cash_order_coverage(identity))
         view=query.get('view','sales')
-        if view not in ('sales','attribution') or (view=='attribution' and 'by' in query):
+        if view in ('cockpit','invoice_review') and (not start or not end or set(query)-{'view','from','to'} or os.getenv('ERP_LOCAL_CONTEXT')!='acceptance'):
+            raise ValueError('仅本机经营看板可用')
+        if view not in ('sales','attribution','cockpit','invoice_review') or (view=='attribution' and 'by' in query):
             raise ValueError('报表无效')
+        compact=query.get('summary','')
+        if 'summary' in query and (compact!='profit' or view!='attribution' or not start or not end
+                or set(query)-{'view','summary','from','to'}):
+            raise ValueError('毛利概览条件无效')
         with closing(sqlite3.connect(identity[0].as_uri()+'?mode=ro&immutable=1',uri=True)) as db:
             db.row_factory=sqlite3.Row
             db.execute('PRAGMA trusted_schema=OFF')
@@ -274,12 +369,45 @@ def report(root,orders,query):
             if (not 0<=meta['excluded']<=max_orders or not 0<=meta['size']<=max_lines
                     or db.execute('SELECT count(*) FROM lines').fetchone()[0]!=meta['size']):
                 raise ValueError('销售快照行数不符')
-            if view=='attribution':
+            if view=='invoice_review':
+                from qa import invoice_source_review, local_platform_after
+                result=invoice_source_review.read(identity[0],start,end)
+                window=local_sales_attribution.coverage_window(meta,start,end,coverage)
+                delivery=_invoice_delivery(identity[0],ledger,start,end,result['eligible'],window)
+                try:
+                    refund_at=local_platform_after.read(identity[0].parent)[0]
+                except (OSError,ValueError,TypeError,KeyError):
+                    refund_at=None
+                result.update(start=start,end=end,observed_at=meta['observed_at'],delivery=delivery,
+                              platform_at=refund_at,checked=delivery['priced'] if delivery else None,
+                              receipts=delivery['incoming']['registered'] if delivery else None)
+            elif view=='cockpit':
+                from qa.owner_cockpit import dashboard
                 columns=snap.line_columns(meta['format'])
-                whole=os.getenv('ERP_LOCAL_EXPORT')=='1' and not start and not end
-                result=local_sales_attribution.summarize(
-                    db,columns,meta,_booked(db,ledger,columns),query,start,end,coverage,whole,
-                    local_owner_review.latest(ledger),local_owner_review.choices(ledger))
+                result=dashboard(identity[0],db,meta,columns,start,end,coverage,
+                                 _booked(db,ledger,columns),local_owner_review.latest(ledger))
+            elif view=='attribution':
+                columns=snap.line_columns(meta['format'])
+                approved=_booked(db,ledger,columns)
+                if compact:
+                    result=local_sales_attribution.profit_summary(db,columns,meta,approved,start,end,coverage)
+                else:
+                    whole=os.getenv('ERP_LOCAL_EXPORT')=='1' and not start and not end
+                    reviews=local_owner_review.latest(ledger)
+                    choices=local_owner_review.choices(ledger)
+                    evidence=local_sales_attribution.source_calibration.report_rows()
+                    def summarize():
+                        return local_sales_attribution.summarize(
+                            db,columns,meta,approved,query,start,end,coverage,whole,
+                            reviews,choices,evidence=evidence)
+                    if approved or reviews or meta['size']<=60000:
+                        result=summarize()
+                    else:
+                        # Cost proof and available owners can change independently
+                        # of the order snapshot. Never reuse a different set.
+                        key=(identity,tuple(sorted(query.items())),whole,columns,
+                             tuple(choices),json.dumps(evidence,sort_keys=True))
+                        result=_cached_result(key,identity,summarize)
             else:
                 result=_sales(db,meta,ledger,query,start,end,identity)
                 result['coverage_window']=local_sales_attribution.coverage_window(meta,start,end,coverage)

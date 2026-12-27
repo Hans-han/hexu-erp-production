@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
+import {execFileSync} from 'node:child_process'
 import {chromium} from 'playwright-core'
 
 // Credentials are short-lived for a disposable loopback tenant and never printed.
@@ -106,8 +107,15 @@ try{
  await a.page.getByRole('button',{name:'查看销售单',exact:true}).click()
  assert.equal(await a.page.getByRole('heading',{name:'经营总盘'}).count(),0)
  await a.page.goto(origin+'/api/ui-preview/#sales-check')
+ await a.page.getByRole('heading',{name:'订单校对',exact:true}).waitFor()
  const cards=a.page.locator('.sc-price-card .sc-item')
- await cards.first().waitFor()
+ const processing=a.page.getByRole('group',{name:'处理进度'})
+ assert.equal(await processing.getByRole('button',{name:/^待处理/}).getAttribute('aria-pressed'),'true')
+ await a.page.getByLabel('详细筛选',{exact:true}).selectOption('全部')
+ await cards.first().waitFor({timeout:40000}).catch(async error=>{
+   console.error('校对读取检查',await a.page.locator('main').getByRole('alert').allTextContents())
+   throw error
+ })
  const brandFilter=a.page.getByRole('combobox',{name:'品牌筛选',exact:true})
  const copy=await a.call(path+'?view=crosscheck')
  const exampleBrand=copy.brands.find(b=>b.name!=='品牌待核'&&b.lines>1)
@@ -131,16 +139,55 @@ try{
    await cards.nth(1).click()
    assert.equal(await sourceInput.count(),0)
  }
+ await detail.getByRole('button',{name:'返回列表',exact:true}).click()
+ for(const width of [1024,390]){
+   await a.page.setViewportSize({width,height:768})
+   const current=cards.nth(5)
+   await current.scrollIntoViewIfNeeded()
+   const position=()=>current.evaluate(el=>{
+     const result=[window.scrollY]
+     for(let n=el.parentElement;n;n=n.parentElement)result.push(n.scrollTop)
+     return result
+   })
+   const before=await position()
+   await current.click()
+   assert.equal(await processing.isVisible(),false)
+   assert.equal(await current.isVisible(),false)
+   await detail.getByRole('button',{name:'返回列表',exact:true}).click()
+   await current.waitFor()
+   assert.deepEqual(await position(),before)
+   assert.equal(await current.evaluate(el=>el===document.activeElement),true)
+   assert.equal(await a.page.getByLabel('详细筛选',{exact:true}).inputValue(),'全部')
+ }
+ await a.page.setViewportSize({width:1440,height:950})
  console.log('管理员：品牌精确筛选、订单/行数、价格在对照卡内编辑；换单不串草稿')
+ console.log('管理员：1024px / 390px 聚焦详情，返回恢复筛选、滚动与键盘焦点')
  await a.page.goto(origin+'/api/ui-preview/#orders')
- const targetOrder='XPX202612070478'
- const source=await a.call('/api/trade/orders?source=jackyun&until='+adsDay+'&q='+targetOrder)
+ // The legacy mask must exist in the raw fixture. Selecting any blank client
+ // from the API would hide a regression in placeholder normalization.
+ assert.equal(process.env.ERP_LOCAL_CONTEXT,'acceptance')
+ const targetOrder=execFileSync('python3',['-I','-B','-c',`
+import os, sqlite3, sys
+from pathlib import Path
+file = Path(os.environ['ERP_JKY_ORDERS_FILE']).absolute()
+with sqlite3.connect(file.as_uri()+'?mode=ro&immutable=1', uri=True) as db:
+    db.execute('PRAGMA trusted_schema=OFF')
+    db.execute('PRAGMA query_only=ON')
+    row = db.execute('''SELECT order_no FROM lines
+        WHERE source_client='......' AND ordered_at<>'' AND ordered_at<=?
+        ORDER BY ordered_at DESC, order_no LIMIT 1''', (sys.argv[1]+' 23:59:59',)).fetchone()
+    if row:
+        print(row[0])
+`,adsDay],{encoding:'utf8',env:{PATH:process.env.PATH,ERP_JKY_ORDERS_FILE:process.env.ERP_JKY_ORDERS_FILE}}).trim()
+ assert.ok(targetOrder,'验收快照缺少旧版客户占位名订单')
+ const source=await a.call('/api/trade/orders?'+new URLSearchParams({source:'jackyun',until:adsDay,q:targetOrder}))
+ assert.ok(source.rows.length&&source.rows.every(row=>row.order_no===targetOrder&&row.client===''))
  assert.equal(source.order_count,1)
  assert.equal(source.rows[0].client,'')
  assert.deepEqual(source.client_groups,[])
  await a.page.getByRole('searchbox',{name:'搜索吉客云销售单'}).fill(targetOrder)
  await a.page.getByRole('button',{name:'搜索',exact:true}).click()
- await a.page.getByRole('button',{name:new RegExp('业务客户待确认.*'+targetOrder)}).waitFor()
+ await a.page.getByRole('button',{name:new RegExp('业务客户待确认.*'+targetOrder.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'))}).waitFor()
  const distribution=a.page.getByRole('button',{name:'按客户筛选订单',exact:true})
  await distribution.click()
  const choices=a.page.getByRole('region',{name:'分销客户选项'})
@@ -163,15 +210,15 @@ try{
  const picker=a.page.locator('.hx-picker')
  await picker.getByRole('button',{name:'产品管理',exact:true}).waitFor()
  await picker.getByRole('button',{name:'平台订单',exact:true}).waitFor()
- const unpublished=/绑定产品辅料管理|售后订单|补货建议|自发货管理|订单管理|订单规则|订单标发|运营计划|运营待办/
- assert.equal(await picker.getByRole('button',{name:unpublished}).count(),0)
+ for(const name of ['绑定产品辅料管理','售后订单','补货建议','全平台补货建议','自发货管理','订单管理','订单规则','订单标发','运营计划','运营待办'])
+   await picker.getByRole('button',{name,exact:true}).waitFor()
  const moduleSearch=picker.getByRole('searchbox')
  await moduleSearch.fill('补货')
- await picker.getByText('未找到对应模块',{exact:true}).waitFor()
+ assert.equal(await picker.getByRole('button',{name:/补货建议/}).count(),2)
  await moduleSearch.fill('')
  await picker.getByRole('button',{name:'平台订单',exact:true}).click()
  await a.page.getByRole('table',{name:'平台订单列表',exact:true}).getByRole('row').nth(1).waitFor()
- console.log('模块抽屉：只展示产品管理和平台订单；搜索不会复活暂下架入口')
+ console.log('模块抽屉：运营 12 项可见，补货搜索命中两个入口')
  const adsTabs=a.page.getByRole('navigation',{name:'客户与广告视图'})
  await a.page.goto(origin+'/api/ui-preview/#brand-spend')
  await adsTabs.getByRole('button',{name:'客户清单',exact:true}).click()
@@ -184,7 +231,7 @@ try{
    await a.page.getByRole('heading',{name:'销售仪盘表',exact:true}).waitFor()
    assert.equal(new URL(a.page.url()).hash,'#local-analysis')
  }
- await a.page.getByText(/快照采集 \d+\/\d+ 天/).waitFor()
+ await a.page.locator('.ls-tiles').getByText(/已采 \d+ \/ \d+ 天/).waitFor()
  const attrPanel=a.page.getByRole('region',{name:'销售贡献归因',exact:true})
  const attr=await a.call('/api/local-stats?view=attribution')
  assert.ok(attr.total.sale_cents>0&&attr.total.orders>0)
@@ -296,7 +343,7 @@ try{
  await panel.getByText('已完成商品销售额',{exact:true}).waitFor()
  await panel.getByText('已报日期全域消耗合计',{exact:true}).waitFor()
  await panel.getByText('应收与财务来源',{exact:true}).click()
- await panel.getByRole('heading',{name:'本地应收池 · 不代表吉客云全量'}).waitFor()
+ await panel.getByRole('heading',{name:'系统内应收池 · 不代表吉客云全量'}).waitFor()
  const chart=panel.locator('.ls-cash-ads')
  await chart.getByRole('button',{name:new RegExp('^'+adsDay+' ·')}).click()
  await chart.getByText('1 天',{exact:true}).waitFor()
@@ -311,7 +358,7 @@ try{
    await main.getByText(/正在读取本机财务草稿|正在核对本机记录|正在按下单日汇总|正在读取|加载中/).first().waitFor({state:'hidden'})
    const failure=await main.locator('[role="alert"]').allTextContents()
    if(slug==='match'){
-     await main.getByText(/吉客云订单已采集 \d+ \/ \d+ 天/).waitFor()
+     await main.getByText(/订单覆盖 [\d,]+ \/ [\d,]+ 天/).waitFor()
      await main.locator('tbody tr').first().waitFor()
      const matching=await a.call('/api/local-match')
      console.log('财务对账：'+matching.total+' 单；各状态 '+JSON.stringify(matching.counts))
@@ -324,8 +371,11 @@ try{
    await a.page.goto(origin+'/api/ui-preview/#local-'+slug)
    await a.page.getByRole('heading',{name:label,exact:true}).waitFor()
    if(hasRows)await a.page.getByRole('table',{name:label+'列表',exact:true}).getByRole('row').nth(1).waitFor()
-   if(slug==='after-orders')await a.page.getByText('吉客云平台售后未同步',{exact:true}).waitFor()
-   if(slug==='restock')await a.page.getByText('暂不出补货量：',{exact:true}).waitFor()
+   if(slug==='after-orders'){
+     for(const source of ['平台凭证','网页初筛','本地工单'])
+       await a.page.locator('.inv-sources').getByRole('button',{name:new RegExp(source)}).waitFor()
+   }
+   if(slug==='restock')await a.page.locator('.inv-root .lop-count').getByText(/建议补货.*无需补货.*待核/).waitFor()
  }
  console.log('运营：平台订单和补货候选不再是空页；未采平台售后与无本机工单分开')
  if(agent){

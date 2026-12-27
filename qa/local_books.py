@@ -24,7 +24,8 @@ OPERATIONS = set('''产品管理 绑定产品辅料管理 平台订单 售后订
     订单管理 订单规则 订单标发 运营计划 运营待办'''.split())
 OP_STRINGS = dict(id=600, feature=30, code=300, action=60, sku=240, goods_name=500, order_no=240,
                   title=80, material=300, material_name=800, created=19, day=10, priority=12,
-                  status=120, warehouse=240)
+                  status=120, warehouse=240, order_from=10, order_to=10, source_ref=64,
+                  evidence=80, note=180, review=20, rule_id=600, unit=80, material_unit=80, material_ref=64)
 ACCOUNT_STRINGS = dict(id=120, kind=16, party=100, day=10, ref=80, order=120, category=20,
                        note=160, brand=80, sourceId=120)
 DIMS = {'client','brand','owner','platform'}
@@ -95,8 +96,9 @@ def _operations(rows):
         for key in OP_STRINGS.keys() & r.keys():
             _text(r[key],OP_STRINGS[key],key in required)
         _check(r['feature'] in OPERATIONS)
-        if r.get('day'):
-            _date(r['day'])
+        for key in ('day','order_from','order_to'):
+            if r.get(key):
+                _date(r[key])
         if r.get('created'):
             dt=datetime.fromisoformat(r['created'])
             _check(not dt.tzinfo and r['created'] in (dt.isoformat(timespec='minutes'), dt.isoformat(timespec='seconds')))
@@ -180,10 +182,16 @@ def _write(db,env):
     if not hmac.compare_digest(env.get('HTTP_X_CSRF_TOKEN','').encode(),who['csrf'].encode()):
         raise server.ResponseError(403,'请刷新后重试')
     uid=who['id']
-    current=db.execute('SELECT revision FROM local_draft_books WHERE user_id=? AND book=?',
+    current=db.execute('SELECT revision,payload FROM local_draft_books WHERE user_id=? AND book=?',
                        (uid,book)).fetchone()
     if version!=(current[0] if current else 0):
         raise server.ResponseError(409,'其他窗口已修改记录，请刷新后再保存')
+    if book=='operations':
+        from qa.local_operations import validate_materials
+        from qa.order_actions import validate_changes
+        previous=json.loads(current[1]) if current else []
+        validate_materials(rows,previous)
+        validate_changes(rows,previous)
     db.execute('''INSERT INTO local_draft_books(user_id,book,revision,payload) VALUES(?,?,?,?)
         ON CONFLICT(user_id,book) DO UPDATE SET revision=excluded.revision,payload=excluded.payload''',
         (uid,book,version+1,text))

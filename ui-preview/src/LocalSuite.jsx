@@ -6,7 +6,7 @@ import './localSuite.css'
 const pages={operations:lazy(()=>import('./LocalOperations.jsx')),accounts:lazy(()=>import('./LocalAccounts.jsx')),analytics:lazy(()=>import('./LocalStats.jsx'))}
 const icons={operations:IconBox,accounts:IconReceipt,analytics:IconChartBar,all:IconLayoutGrid}
 const labels={operations:'销售与运营',accounts:'往来管理与财务报告',analytics:'统计',all:'全部模块'}
-export function SuitePicker({initial,close,go,hidden,save,recent,modules}){
+export function SuitePicker({structure,initial,close,go,hidden,save,recent,modules}){
  const [area,select]=useState(initial), [edit,toggle]=useState(false),[text,type]=useState('')
  const pending=!!(modules?.loading||modules?.error||modules?.saving)
  const q=text.trim().toLowerCase()
@@ -15,6 +15,7 @@ export function SuitePicker({initial,close,go,hidden,save,recent,modules}){
  const adjust=(ids,off)=>save(off?[...new Set([...hidden,...ids])]:hidden.filter(id=>!ids.includes(id)))
  return <Drawer title={edit?'管理模块':labels[area]} subtitle={edit?'按账号保存在当前账套，停用后保留数据。':undefined} className="hx-picker" onClose={close}
   footer={<><span className="sub">{modules?.error?'设置读取失败，请刷新':modules?.loading?'加载设置中…':modules?.saving?'正在保存…':(publishedFeatures.filter(f=>!hidden.includes(f.id)).length)+' / '+publishedFeatures.length+' 已启用'}</span>
+   {structure&&!edit&&<Button kind="link" onClick={()=>{close();go({page:'structure'})}}>系统结构</Button>}
    {edit&&<Button disabled={pending} kind="link" onClick={()=>save([])}>全部启用</Button>}
    <Button disabled={pending} kind={edit?'primary':'soft'} onClick={()=>toggle(!edit)}>{edit?<><IconListCheck size={16}/>完成</>:<><IconAdjustmentsHorizontal size={16}/>管理模块</>}</Button></>}>
   <div className="hx-picktop">
@@ -50,10 +51,10 @@ export default function LocalSuite({route,go,session,show,hidden,save,back}){
   <div className="hx-trail">
    <button aria-label="返回上一页" onClick={back}><IconArrowLeft size={16}/></button>
    <button onClick={()=>show(info.section)}><IconLayoutGrid size={16}/>{info.title}</button>
-   <IconChevronRight size={14}/><span>{info.group}</span>
+   <IconChevronRight size={14}/><span>{info.id==='analysis'?info.label:info.group}</span>
    <div>{neighbors.map(f=><button key={f.id} onClick={()=>go(moduleRoute(f.id))}>{f.label}</button>)}</div>
   </div>
   {hidden.includes(info.id)?<section className="panel stack panel-body"><h2>{info.label}已停用</h2><p className="sub">启用后可继续查看，原有记录保留。</p><div><Button kind="primary" onClick={()=>save(hidden.filter(id=>id!==info.id))}>启用此模块</Button></div></section>:
-    <Page key={info.id} feature={info.label} go={go} data={{session}} openFeature={info.section==='operations'&&!isPublishedFeature('materials-bind')?undefined:name=>{const target=findFeature(name);if(isPublishedFeature(target?.id))go(moduleRoute(target.id))}}/>}
+    <Page key={info.id} feature={info.label} go={go} data={{session,lookup:info.id==='order-center'?route.lookup:null}} openFeature={name=>{const target=findFeature(name);if(isPublishedFeature(target?.id))go(moduleRoute(target.id))}}/>}
  </div>
 }

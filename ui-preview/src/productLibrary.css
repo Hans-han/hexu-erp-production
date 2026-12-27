@@ -16,3 +16,7 @@
 .pl-drawer .pl-record{padding:12px;border-radius:8px;background:#f4f7f6}
 .pl-drawer .pl-revisions>.btn,.pl-drawer .pl-record>.btn{justify-self:start}
 .pl-drawer .pl-restore{border-left:3px solid #28775e;padding-left:12px}
+
+.pl-drawer .pl-excerpt{display:grid;gap:8px;min-width:0;padding:12px;border-radius:8px;background:#f4f7f6}
+.pl-drawer .pl-excerpt textarea{height:auto;min-height:100px;resize:vertical}
+.pl-drawer .pl-excerpt .btn{justify-self:start;white-space:normal;text-align:left}

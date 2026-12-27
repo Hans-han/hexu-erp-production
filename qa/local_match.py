@@ -4,6 +4,8 @@ from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
 import re
+from threading import Lock
+from copy import deepcopy
 import sqlite3
 
 import jky_financial as fin
@@ -164,7 +166,18 @@ def _judge(row, status, settlements, bills, sources):
     if sources['settlement']['origin'] == 'local' and sources['settlement']['sync_error']:
         return 'review', '结算主体或数据异常'
     if not settlements:
-        return 'missing', '缺少对应结算单' if row['due_cents'] is not None else '缺少订单应收或人民币币种'
+        # Distinguish a source-wide gap from an unmatched individual trade.
+        # An empty/stale export is not evidence that each customer owes money.
+        if row['due_cents'] is None:
+            return 'missing', '缺少订单应收或人民币币种'
+        source = sources['settlement']
+        if source['origin'] != 'local':
+            return 'missing', '未取得结算单原始数据'
+        if source['total'] == 0:
+            return 'missing', '结算快照为空，请核对采集范围'
+        if source['state'] != 'ready':
+            return 'missing', '历史结算快照未匹配，需更新'
+        return 'missing', '缺少对应结算单'
     if any(len(doc['order_nos']) > 1 for doc in settlements):
         return 'review', '合并结算，不能将总额分摊到单笔订单'
     if len(settlements) != 1:
@@ -173,6 +186,13 @@ def _judge(row, status, settlements, bills, sources):
         return 'review', '结算单' + settlements[0]['status']
     row['settlement_cents'] = settlements[0]['amount_cents']
     if not bills:
+        source = sources['sales']
+        if source['origin'] != 'local' or source['sync_error']:
+            return 'missing', '未取得有效销售财务单'
+        if source['total'] == 0:
+            return 'missing', '销售财务单快照为空，请核对采集范围'
+        if source['state'] != 'ready':
+            return 'missing', '历史财务快照未匹配，需更新'
         return 'missing', '缺少关联财务单'
     if len(bills) != 1:
         return 'review', '同一结算对应多张财务单'
@@ -234,8 +254,78 @@ def _orders(db, out, *, history=False):
     """)
 
 
+def _historic_due(db,path,orders=None):
+    """Only recover order header amounts where both IDs and the full item multiset agree."""
+    from qa import local_wms_history as hist
+    legacy=path.with_name(hist.HISTORY_FILE)
+    if path.name not in ('orders-partial.sqlite3','orders-six.sqlite3') or not legacy.exists():
+        return {}
+    # A newly completed customer field is valid enrichment. Contradictory
+    # non-empty identities, within or across snapshots, must block reuse.
+    customers=defaultdict(set)
+    def signatures(src,subset=None):
+        from collections import Counter
+        groups=defaultdict(Counter)
+        sql='SELECT order_no,web_order_no,sku,spec,qty,gift,sale_cents,ordered_at,status,source_client FROM lines'
+        if orders is None:
+            rows=src.execute(sql)
+        else:
+            # Limit this drill-down to whole orders. Do not narrow by date inside
+            # a trade, because checking the complete item multiset is mandatory.
+            keys=list(orders if subset is None else subset)
+            batches=(keys[i:i+400] for i in range(0,len(keys),400))
+            rows=(row for batch in batches for row in src.execute(
+                sql+' WHERE order_no IN ('+','.join('?' for _ in batch)+')',batch))
+        for no,web,sku,spec,qty,gift,amount,stamp,status,client in rows:
+            if subset is None or no in subset:
+                groups[no][web,sku,spec,qty,gift,amount,stamp,status]+=1
+                if client:
+                    customers[no].add(client)
+        return groups
+    try:
+        _file(legacy)
+        with closing(sqlite3.connect(legacy.absolute().as_uri()+'?mode=ro&immutable=1',uri=True)) as old:
+            old.execute('PRAGMA trusted_schema=OFF')
+            fmt,stamp,size=old.execute('SELECT format,observed_at,size FROM snapshot').fetchone()
+            if fmt!=snap.FORMAT or stamp>db.execute('SELECT observed_at FROM snapshot').fetchone()[0] or not 0<size<=300000:
+                return {}
+            b=signatures(old)
+            a=signatures(db,b)
+            has_company=any(col[1]=='company' for col in db.execute('PRAGMA table_info(delivery)'))
+            companies=dict(db.execute("SELECT order_no,company FROM delivery WHERE company<>''")) if has_company else {}
+            result={}
+            for no,due,company in old.execute('SELECT order_no,due_cents,company FROM delivery'):
+                if no in result:return {}
+                if (no in a and a[no]==b.get(no) and all(k[0] and k[5] is not None for k in a[no])
+                        and len(customers.get(no,()))<=1 and (not company or companies.get(no,company)==company)
+                        and type(due) is int and 0<=due<=10**13):
+                    result[no]=due
+            return result
+    except (*ERRORS,sqlite3.Error):
+        return {}
+
+_recent=None
+_recent_lock=Lock()
+
+
+def _files(path):
+    from qa.local_wms_history import HISTORY_FILE
+    stamps=[]
+    for file in (path,path.with_name(HISTORY_FILE)):
+        try:
+            st=file.lstat()
+            stamps.append((str(file.absolute()),st.st_dev,st.st_ino,st.st_ctime_ns,
+                           st.st_mtime_ns,st.st_size,st.st_uid,st.st_mode,st.st_nlink))
+        except FileNotFoundError:
+            if file==path:
+                raise
+            stamps.append(None)
+    return tuple(stamps)
+
+
 def read(path, params):
-    """One row per Jackyun trade, not per line. Restrict at the finance route."""
+    global _recent
+    # One row per Jackyun trade, restricted at the finance route.
     fin._require(type(params) is dict and not set(params) - {'offset', 'limit', 'keyword', 'status'}
                  and all(type(v) is str for v in params.values()))
     offset, limit = params.get('offset', '0'), params.get('limit', '25')
@@ -248,12 +338,36 @@ def read(path, params):
     local._private(path.parent)
     _file(path)
     sources, by_order, by_settlement = _evidence(path.parent)
+    # With no linked documents one scan can serve adjacent pages. Never
+    # reuse a window after new settlement evidence or a source replacement.
+    key=None
+    if not by_order and not by_settlement and path.name in ('orders-partial.sqlite3','orders-six.sqlite3'):
+        key=(_files(path),sources,keyword)
+        with _recent_lock:
+            if _recent and _recent[0]==key:
+                _,windows=_recent
+                start,window=windows.get(status,(0,None))
+            else:
+                window=None
+            if window is not None:
+                tail=min(offset+limit,window['total'])
+                if start<=offset and tail<=start+len(window['rows']) and fin._time(window['observed_at'])<=fin._now():
+                    return deepcopy(dict(window,offset=offset,limit=limit,
+                        rows=window['rows'][offset-start:offset-start+limit],
+                        next_offset=tail if tail<window['total'] else None))
+    pages={k:[] for k in ('all',*STATES)} if key and not offset else None
     counts = dict.fromkeys(('all', *STATES), 0)
     out = dict(offset=offset, limit=limit, sources=sources, counts=counts, rows=[])
     with closing(sqlite3.connect(path.absolute().as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
         db.execute('PRAGMA trusted_schema=OFF')
         db.execute('PRAGMA temp_store=MEMORY')
         db.row_factory = sqlite3.Row
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='import_issues'").fetchone():
+            out['excluded_count']=db.execute('SELECT count(DISTINCT order_no) FROM import_issues').fetchone()[0]
+            out['excluded_rows']=[dict(r) for r in db.execute(
+                'SELECT order_no,web_order_no,ordered_at,status,sku,qty,amount FROM import_issues ORDER BY ordered_at DESC LIMIT 50')]
+        history_due=_historic_due(db,path)
+        out.update(due_known=0,reasons={})
         for item in _orders(db, out, history=path.name in ('orders-partial.sqlite3','orders-six.sqlite3')):
             no = item['order_no']
             docs = by_order.get(no, ())
@@ -265,16 +379,41 @@ def read(path, params):
                                    (no, item['company'], item['customer'], *web, *refs, *numbers) if s):
                 continue
             due = item['due_cents']
+            recovered=due is None and no in history_due
+            if recovered:due=history_due[no]
+            if due is not None:out['due_known']+=1
             fin._require(due is None or type(due) is int and 0 <= due <= 10**13)
             row = dict(order_no=no, web_order_nos=sorted(web), ordered_at=item['ordered_at'],
                        customer=item['customer'], company=item['company'], sale_cents=item['sale_cents'],
                        due_cents=due, settlement_nos=refs, settlement_cents=None, bill_nos=numbers,
                        receivable_cents=None, difference_cents=None, settlement_difference_cents=None)
             row['status'], row['reason'] = _judge(row, item['status'], docs, bills, sources)
+            if recovered:
+                row['due_source']='历史导出'
+                if row['status']=='matched':
+                    row['status'],row['reason']='review','历史应收金额需复核'
+            elif no in history_due and due!=history_due[no]:
+                row['status'],row['reason']='review','历史应收与当前金额不一致'
+            reason=row['reason']
+            out['reasons'][reason]=out['reasons'].get(reason,0)+1
             counts['all'] += 1
             counts[row['status']] += 1
-            if status in ('all', row['status']) and offset < counts[status] <= offset + limit:
+            if pages:
+                for group in ('all',row['status']):
+                    if counts[group]<=250:pages[group].append(row)
+            elif status in ('all', row['status']) and offset < counts[status] <= offset + (250 if key else limit):
                 out['rows'].append(row)
+    if pages:out['rows']=pages[status]
     out['total'] = counts[status]
+    if key and _files(path)==key[0]:
+        with _recent_lock:
+            windows=_recent[1] if _recent and _recent[0]==key else {}
+            if pages:
+                for k,items in pages.items():
+                    windows[k]=(0,deepcopy(dict(out,total=counts[k],rows=items)))
+            else:
+                windows[status]=(offset,deepcopy(out))
+            _recent=(key,windows)
+        out['rows']=out['rows'][:limit]
     out['next_offset'] = offset + limit if offset + limit < counts[status] else None
     return out

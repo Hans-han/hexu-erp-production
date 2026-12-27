@@ -26,7 +26,7 @@ export function markStale(key, stale) {
 // One request at a time. A tab returning after several missed ticks only reads once.
 export function scheduleRead(read, {interval=MINUTE, since=Date.now(), paused=()=>false}={}) {
   const period = Number.isFinite(interval) ? Math.max(5000,interval) : MINUTE
-  let due = since + period, timer, pending, disposed = false
+  let due = since + period, timer, pending, disposed = false, failures = 0
   const blocked = () => document.hidden || navigator.onLine === false || writing > 0 ||
     document.activeElement?.matches('input:not([type=search]):not([type=checkbox]):not([type=radio]),textarea,select,[contenteditable=true]') || paused()
   function schedule() {
@@ -43,9 +43,17 @@ export function scheduleRead(read, {interval=MINUTE, since=Date.now(), paused=()
     const current = () => !disposed && epoch === version && !blocked()
     async function run() {
       try {
-        if (await verify() && current()) await read(controller.signal,current)
+        if (await verify() && current()) {
+          await read(controller.signal,current)
+          failures = 0
+        } else {
+          failures++
+        }
+      } catch {
+        failures++
       } finally {
-        if (current()) due = Date.now() + period
+        if (failures) due = Date.now() + Math.min(period, 1000 * 2 ** Math.min(failures,6))
+        else if (current()) due = Date.now() + period
         pending = null
         if (!disposed) timer = setTimeout(schedule, Math.max(1000,due-Date.now()))
       }

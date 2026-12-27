@@ -74,11 +74,16 @@ class SalesFinance(unittest.TestCase):
         self.assertEqual(len(report['rows']), 1)
         return {r['side']: r for r in report['invoice_groups']}
 
-    def invoice(self, index=0):
+    def invoice(self, index=0, *, wait=False):
         name = self.source[index]['goods_name']
         info = dict(title_id=1, kind='专票', name=name, amount=7800)
         self.sale('invoice', index, incoming=name, in_qty=3, in_amount=4800, out_qty=3,
                   in_no='IN-001' if index else 'in-001', **info)
+        if wait:return info
+        self.handoff_and_record(index,info)
+
+    def handoff_and_record(self,index,info):
+        self.sale('invoice_handoff',index,reference='TEST-H-'+str(index),confirmed=True,evidence='交接凭据')
         self.sale('invoice_issued', index, out_no='OUT-001' if index else 'out-001', qty=3,
                   confirmed=True, **info)
 
@@ -117,11 +122,13 @@ class SalesFinance(unittest.TestCase):
         self.confirm(first['out'])
         self.assertTrue(all(g['verified'] for g in self.groups().values()))
         previous_version = self.report()['version']
-        self.invoice(1)
-        groups = self.groups()
-        self.assertEqual(set(groups), {'in', 'out'})
+        info=self.invoice(1,wait=True)
+        self.sale('invoice_handoff',1,confirmed=True,reference='TEST-H-1',evidence='交接凭据',expected=400)
+        self.assertEqual(set(self.groups()), {'in', 'out'})
         for side, amount in (('in', 9600), ('out', 15600)):
-            group = groups[side]
+            if side=='out':
+                self.handoff_and_record(1,info)
+            group = self.groups()[side]
             self.assertEqual((group['count'], group['amount']), (2, amount))
             self.assertCountEqual(group['orders'], ['SIM-1', 'SIM-2'])
             self.assertTrue(group['changed'])

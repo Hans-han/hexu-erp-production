@@ -1,5 +1,6 @@
 """Read-only receipt and supplier-invoice links; nothing is posted by this module."""
-from collections import Counter
+from collections import Counter, defaultdict
+from functools import lru_cache
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 import json
@@ -86,13 +87,6 @@ def _invoice(r):
             and _code(r['number']) and _code(r['line_ref']) and _text(r['supplier_name']) and _text(r['evidence_ref']))
 
 
-def _docs(rows, name):
-    for row in rows:
-        for r in (row['receipts'] if name=='receipts' else [row['invoice']]):
-            if r:
-                yield (r['number'].upper(),r['line_ref'].upper())
-
-
 def _key(r):
     return r['number'].upper(),r['line_ref'].upper()
 
@@ -126,6 +120,37 @@ def _document(folder):
         return 'invalid_source',[]
 
 
+@lru_cache(maxsize=2)
+def _index(folder, stamp, today):
+    """Index the whole bounded document once per private file version and Beijing day."""
+    state, rows=_document(folder)
+    if state!='ready' or _stamp((folder/NAME).lstat())!=stamp or _today()!=today:
+        raise ValueError('采购凭据已变化')
+    allocations=defaultdict(list)
+    receipts=Counter()
+    invoices=Counter()
+    purchases=defaultdict(set)
+    issuers=defaultdict(set)
+    for record in rows:
+        allocations[record['line_id']].append(record)
+        link=record['purchase']
+        # One purchase line cannot denote two items or suppliers, even if both
+        # sales have their own valid-looking receipt and invoice numbers.
+        purchases[_purchase_key(link)].add((link['supplier_code'],tuple(record['item'][k] for k in IDENTITY)))
+        receipts.update(_key(r) for r in record['receipts'])
+        invoice=record['invoice']
+        if invoice:
+            invoices[_key(invoice)]+=1
+            issuers[invoice['number'].upper()].add((link['supplier_code'],invoice['supplier_name']))
+    return (dict(allocations),receipts,invoices,
+            {key for key,items in purchases.items() if len(items)>1},
+            {number for number,owners in issuers.items() if len(owners)>1})
+
+
+def _purchase_key(link):
+    return link['order_no'].upper(),link['line_ref'].upper()
+
+
 def _unlinked(state):
     return dict(receipt={'state':state},invoice={'state':state})
 
@@ -133,24 +158,31 @@ def _unlinked(state):
 def project(folder, row, purchase, formal):
     if not purchase:
         return _unlinked('awaiting_purchase')
-    state,rows=_document(folder)
-    if state=='invalid_source':
-        return _unlinked(state)
-    matches=[r for r in rows if r['line_id']==row['line_id']]
+    path=folder/NAME
+    try:
+        stamp=_stamp(path.lstat())
+        allocations,seen,invoices,conflicts,issuers=_index(folder,stamp,_today())
+        if _stamp(path.lstat())!=stamp:
+            return _unlinked('invalid_source')
+    except FileNotFoundError:
+        return _unlinked('unlinked')
+    except (OSError,ValueError):
+        return _unlinked('invalid_source')
+    matches=allocations.get(row['line_id'])
     if not matches:
         return _unlinked('unlinked')
     if len(matches)!=1:
         return _unlinked('conflict')
     item={k:row.get(k) for k in IDENTITY}
     allocation=matches[0]
-    if (allocation['purchase']!={k:purchase[k] for k in PURCHASE} or
-            allocation['item']!=item or allocation['qty']!=row.get('qty')
+    if (allocation['purchase']!={k:purchase.get(k) for k in PURCHASE}
+            or _purchase_key(allocation['purchase']) in conflicts or not _bounded_quantity(row.get('qty'))
+            or allocation['item']!=item or allocation['qty']!=row.get('qty')
             or allocation['ordered_at']!=row.get('ordered_at')):
         return _unlinked('conflict')
 
     receipts=allocation['receipts']
     invoice=allocation['invoice']
-    seen=Counter(_docs(rows,'receipts'))
     qty=sum(r['qty'] for r in receipts)
     if any(seen[_key(r)]!=1 or r['item']!=item for r in receipts) or qty>allocation['qty']:
         return dict(receipt={'state':'conflict'},invoice={'state':'conflict' if invoice else 'unlinked'})
@@ -160,8 +192,7 @@ def project(folder, row, purchase, formal):
     outcome=dict(receipt=receipt,invoice={'state':'unlinked'})
     if not invoice:
         return outcome
-    duplicate=Counter(_docs(rows,'invoice'))[_key(invoice)]!=1
-    if duplicate:
+    if invoices[_key(invoice)]!=1 or invoice['number'].upper() in issuers:
         outcome['invoice']={'state':'conflict'}
         return outcome
     if receipt['state']!='received':
@@ -171,9 +202,11 @@ def project(folder, row, purchase, formal):
         outcome['invoice']={'state':'pending_confirmation'}
         return outcome
     amount=int((Decimal(purchase['unit_price'])*100*qty).quantize(Decimal('1'),rounding=ROUND_HALF_UP))
-    if (formal.get('confirmed') is not True or formal.get('in_no','').upper()!=invoice['number'].upper()
-            or formal.get('supplier')!=invoice['supplier_name'] or formal.get('in_qty')!=qty
-            or formal.get('in_amount')!=amount or formal.get('in_diff_confirmed')):
+    if (formal.get('confirmed') is not True or not _code(formal.get('in_no'))
+            or formal['in_no'].upper()!=invoice['number'].upper()
+            or formal.get('supplier')!=invoice['supplier_name'] or not _bounded_quantity(formal.get('in_qty'))
+            or formal['in_qty']!=qty or type(formal.get('in_amount')) is not int
+            or formal['in_amount']!=amount or formal.get('in_diff_confirmed')):
         outcome['invoice']={'state':'conflict'}
     else:
         outcome['invoice']={'state':'linked',**invoice}

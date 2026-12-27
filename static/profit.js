@@ -46,88 +46,27 @@ function profitSummary(row,{esc,money}){
     ${range.missing?'已录消耗':'总消耗'} ${range.missing === range.days * range.accounts?'待报':money(range.spend)} · 日均 ${money(range.average)}
     ${range.missing?`<br>缺少 ${range.missing} 个账户日的消耗记录`:''}</p>`;
   const bases=`<div class="jp-bases">${base('参照期',r,i.ref_start,i.ref_end)}${base('激励期',p,i.start,i.end)}</div>`;
-  if(!row.complete&&row.material==null&&row.customer==null)return `<p class="jp-notice">消耗记录不全，暂停核算。请核对缺失日期，无消耗的账户日也需登记 0 元。</p>${bases}`;
   const line=(title,formula,amount,debit=false)=>`<div class="jp-line ${debit?'jp-debit':''}"><span>${title}</span>
-    <small>${esc(formula)}</small><b>${debit?'− ':''}${money(amount)}</b></div>`;
+    <small>${esc(formula)}</small><b>${debit&&amount!=null?'− ':''}${money(amount)}</b></div>`;
   const tags=row.material_summary;
-  const formula=tags?
-    `（优质 ${money(tags.quality_cents)} ＋ 首发 ${money(tags.first_cents)}）× 2.5%`:
-    `(${i.quality_bps/100}% × 2.5% + ${i.first_bps/100}% × 2.5%) × 激励期总消耗 · 返点率 ${row.material_pct}%`;
-  if(row.policy_pending&&row.scenarios?.length){
-    const [s0,s1]=row.scenarios;
-    const diff=s1?s1.total-s0.total:0;
-    const scen=(title,s)=>`<p><strong>${title}</strong><br>
-      增速返点（折前） ${money(s.growth)}<br>
-      折前平台三项 ${money(s.subtotal)} · 按七折试算 ${money(s.total)}<br>
-      试算利润 ${money(s.profit)}</p>`;
-    return `<p class="jp-notice">参照期总消耗为 0，政策待确认，仅供试算，不入账。</p>${bases}
-      <div class="jp-bases">${scen('口径一 · 增速不计',s0)}${s1?scen('口径二 · 增速按 1%',s1):''}</div>
-      ${tags?`<p class="jp-note">标签明细 ${esc(tags.rows)} 行 · 消耗 ${money(tags.total_cents)} · 其中双标签消耗 ${money(tags.overlap_cents)}，两项分别计奖。</p>`:''}
-      ${line('素材返点（折前）',formula,row.material)}
-      ${line('增量返点（折前）',`（激励期日均 − 参照期日均）× ${p.days} 天 × 1.5% · 负增量按零计`,row.increment)}
-      ${line('对客返点（不打折）',i.customer_bps==null?'手动填写金额':`激励期总消耗 × ${i.customer_bps/100}%`,row.customer,true)}
-      ${s1?line('折后差额','口径二与口径一折后总额差额（增速 1% × 70%）',diff):''}`;
-  }
-  if(row.policy_pending&&row.known_scenarios?.length){
-    const [s0,s1]=row.known_scenarios;
-    const scen=(title,s)=>`<p><strong>${title}</strong><br>
-      增速返点（折前） ${money(s.growth)}<br>
-      七折后小计（未含素材） ${money(s.known_platform_cents)}</p>`;
-    return `<p class="jp-notice">参照期总消耗为 0，且缺少当前范围的官方素材明细，暂不计算素材返点、总激励与利润。</p>${bases}
-      <div class="jp-bases">${scen('口径一 · 增速不计',s0)}${s1?scen('口径二 · 增速按 1%',s1):''}</div>
-      <div class="jp-line"><span>素材返点（折前）</span><small>${esc(row.material_source||'缺少官方素材明细')}</small><b>缺明细</b></div>
-      ${line('增量返点（折前）',`（激励期日均 − 参照期日均）× ${p.days} 天 × 1.5% · 负增量按零计`,row.increment)}
-      ${row.customer!=null?line('对客返点（不打折）',i.customer_bps==null?'手动填写金额':`激励期总消耗 × ${i.customer_bps/100}%`,row.customer,true):`<div class="jp-line jp-debit"><span>对客返点（不打折）</span><small>${esc(row.customer_source||'缺对客依据')}</small><b>缺依据</b></div>`}`;
-  }
-  if(row.material==null||row.total==null||row.profit==null){
-    const reason=!row.complete?'参照期缺报，下方素材为折前金额，暂不计算合计和利润。':row.unresolved
-      ?'存在待复核消耗数据，暂不计算总激励与利润。'
-      :row.material==null
-      ?'当前范围缺少官方素材明细，暂不计算素材返点、总激励与利润，请核对日期、账户与产品范围或改用手动试算。'
-      :'缺少必要核算依据，暂不计算总激励与利润。';
-    return `<p class="jp-notice">${esc(reason)}</p>${bases}
-      ${row.material!=null?line('素材返点',formula,row.material):`<div class="jp-line"><span>素材返点</span><small>${esc(row.material_source||'缺少官方素材明细')}</small><b>缺明细</b></div>`}
-      ${row.growth!=null?line('增速返点','激励期总消耗 × 1% × 增速目标完成率，完成率范围 0% 至 100%',row.growth):'<div class="jp-line"><span>增速返点</span><small>需要完整且已复核的两期消耗</small><b>缺完整消耗</b></div>'}
-      ${row.increment!=null?line('增量返点',`（激励期日均 − 参照期日均）× ${p.days} 天 × 1.5% · 负增量按零计`,row.increment):'<div class="jp-line"><span>增量返点</span><small>需要完整且已复核的两期消耗</small><b>缺完整消耗</b></div>'}
-      ${row.customer!=null?line('对客返点',i.customer_bps==null?'手动填写金额':`激励期总消耗 × ${i.customer_bps/100}%`,row.customer,true):`<div class="jp-line jp-debit"><span>对客返点</span><small>${esc(row.customer_source||'缺对客依据')}</small><b>缺依据</b></div>`}`;
-  }
-  const pct=value=>Number(value.toFixed(6))+'%';
-  let growth='按比例制 · 参照期日均为零，完成率 0%，实际奖励率 0%，增速不计奖';
-  if(!row.growth_rule){
-    growth=`历史门槛制 · 门槛 ${i.target_bps/100}% · ${row.met?'达标，奖励 1%':'未达标，不计奖'}`;
-  }else if(row.growth_rule==='threshold_v2'){
-    growth=`历史达标制 · 门槛 ${pct(i.target_bps/100)} · ${row.growth_pct!=null?`实际增速 ${pct(row.growth_pct)} · `:''}${row.met?'已达标，奖励 1%':'未达标，返 0'}`;
-  }else if(row.growth_rule==='proportional_v1'){
-    if(row.growth_pct!=null){
-      const actual=pct(row.growth_pct),cap=pct(i.target_bps/100);
-      const rule=row.met?`按 ${cap} 封顶，返点率 1%`:row.growth_pct<=0?'未增长，不计奖':
-        `${actual} ÷ ${cap} × 1% ≈ ${pct(row.growth_rate_pct)}`;
-      growth=`原比例制 · 实际增速 ${actual} · ${rule}`;
-    }else{
-      growth='原比例制 · 参照期日均为零，增速不计奖';
-    }
-  }else if(row.growth_pct!=null){
-    const actual=pct(row.growth_pct),cap=pct(i.target_bps/100);
-    const completion=i.target_bps>0?Math.max(0,Math.min(100,row.growth_pct/(i.target_bps/100)*100)):0;
-    const compRounded=Number(completion.toFixed(6));
-    const compText=!row.met&&compRounded>=100?'不足100%':compRounded+'%';
-    const rateRounded=Number(row.growth_rate_pct.toFixed(6));
-    const rateText=!row.met&&rateRounded>=1?'不足1%':rateRounded+'%';
-    growth=row.met?`按比例制 · 实际增速 ${actual} / 封顶目标 ${cap} · 完成率 100% · 实际奖励率 ${rateText}（1% 封顶拿满）`:
-      row.growth_pct<=0?`按比例制 · 实际增速 ${actual} / 封顶目标 ${cap} · 完成率 0% · 实际奖励率 0%（未增长，不计奖）`:
-      `按比例制 · 实际增速 ${actual} / 封顶目标 ${cap} · 完成率 ${compText} · 实际奖励率 ${rateText}（按比例 × 1%，1% 封顶）`;
-  }else{
-    growth=`按比例制 · 参照期日均为零（封顶目标 ${pct(i.target_bps/100)}），完成率 0%，实际奖励率 0%，增速不计奖`;
-  }
-  const ruleLabel=row.policy_pending?'历史待确认 · 不计入汇总':row.growth_rule==='prorated_v3'?'按比例制':row.growth_rule==='threshold_v2'?'历史达标制（待重算）':row.growth_rule==='proportional_v1'?'原比例制（待重算）':'历史门槛制（待重算）';
-  return `<div class="jp-result-head ${row.profit<0?'jp-loss':''}">
-    <div>${row.policy_pending?'历史待确认 · 不计入汇总':row.source==='qianchuan_agent'?'试算利润':'实际利润'}${row.profit<0?' · 亏损':''}<small>三项返点 ${money(row.total)} − 对客返点 ${money(row.customer)} · 规则：${ruleLabel}</small></div>
-    <strong>${money(row.profit)}</strong></div>${bases}
-    ${tags?`<p class="jp-note">标签明细 ${esc(tags.rows)} 行 · 消耗 ${money(tags.total_cents)} · 其中双标签消耗 ${money(tags.overlap_cents)}，两项分别计奖。</p>`:''}
-    ${line('素材返点',formula,row.material)}
-    ${line('增速返点',growth,row.growth)}
-    ${line('增量返点',`（激励期日均 − 参照期日均）× ${p.days} 天 × 1.5% · 负增量按零计`,row.increment)}
-    ${line('对客返点',i.customer_bps==null?'手动填写金额':`激励期总消耗 × ${i.customer_bps/100}%`,row.customer,true)}`;
+  const materialFormula=tags?
+    `（千川优质 ${money(tags.quality_cents)} ＋ 首发 ${money(tags.first_cents)}）× 2.5%`:
+    i.quality_bps==null||i.first_bps==null?(row.material_source||'缺同范围素材明细'):
+    `激励期消耗 ×（优质占比 ${i.quality_bps/100}% × 2.5% ＋ 首发占比 ${i.first_bps/100}% × 2.5%）`;
+  const historical=row.id&&row.growth_rule!=='explicit_2026_v4';
+  const ready=row.complete&&!row.unresolved&&!row.policy_pending&&row.total!=null&&row.profit!=null;
+  const message=historical?'原规则记录保留，不计入现行报表。':!row.complete?'消耗记录不全，缺项不按 0 处理。':
+    row.policy_pending?(row.policy_issues||[]).join('；')||'返点规则未确认，仅显示有依据的分项。':
+    row.unresolved?'存在待复核消耗，暂不显示利润。':row.material==null?'缺同范围素材明细，暂不显示利润。':'缺对客返点等必要依据，暂不显示利润。';
+  const head=ready||historical&&row.profit!=null?`<div class="jp-result-head ${row.profit<0?'jp-loss':''}">
+    <div>${historical?'历史试算 · 不计入汇总':'试算利润'}<small>三项返点 ${money(row.total)} − 对客返点 ${money(row.customer)}</small></div>
+    <strong>${money(row.profit)}</strong></div>`:'';
+  return `${(!ready||historical)?`<p class="jp-notice">${esc(message)}</p>`:''}${head}${bases}
+    ${tags?`<p class="jp-note">标签明细 ${esc(tags.rows)} 行 · 双标签消耗 ${money(tags.overlap_cents)}，两项分别计奖。</p>`:''}
+    ${line('素材返点',materialFormula,row.material)}
+    ${line('增速返点',historical?'按历史规则保存的金额':row.growth==null?'规则或消耗尚未确认':'日均增速达到 15%，按激励期消耗 × 1%',row.growth)}
+    ${line('增量返点',historical?'按历史规则保存的金额':row.increment==null?'规则或消耗尚未确认':`日均差额 × ${p.days} 天 × 1.5%`,row.increment)}
+    ${line('对客返点',i.customer_bps==null?(row.customer==null?(row.customer_source||'缺合同依据'):'手动填写金额'):`激励期总消耗 × ${i.customer_bps/100}%`,row.customer,true)}`;
 }
 
 export function mountProfit(host,ui,accounts,day){
@@ -239,7 +178,7 @@ function mountManual(host,ui,accounts,day){
       <section data-source class="jp-source" hidden></section>
       <div class="jp-rates">
         ${percent('优质素材消耗占比','quality_bps')}${percent('首发素材消耗占比','first_bps')}
-        ${percent('日均增速封顶目标','target_bps',15,15,0.01)}
+        ${percent('日均增速门槛','target_bps',15,15,0.01)}
         <div><label for="jp-charge">对客返点</label><div class="jp-charge">
           <select name="unit" aria-label="对客返点单位"><option value="amount">元</option><option value="bps">%</option></select>
           <input id="jp-charge" name="charge" type="number" step="0.01" min="0" required inputmode="decimal" placeholder="请输入金额"></div></div>
@@ -300,7 +239,8 @@ function mountManual(host,ui,accounts,day){
       if(el.disabled)el.value='';
     }
     f.target_bps.disabled=autoOfficial;f.target_bps.closest('label').hidden=autoOfficial;
-    if(!autoOfficial&&!f.target_bps.value)f.target_bps.value='15';
+    f.target_bps.readOnly=true;
+    f.target_bps.value='15';
     const amountOpt=f.unit.querySelector('option[value="amount"]');
     if(amountOpt)amountOpt.disabled=autoOfficial;
     if(autoOfficial&&f.unit.value!=='bps'){f.unit.value='bps';unit();}
@@ -432,9 +372,8 @@ function mountManual(host,ui,accounts,day){
   function show(row){
     const warnings=[];
     if(row.unresolved)warnings.push('两期内有 '+row.unresolved+' 个账户日待核对。请先完成千川日耗复核。');
-    if(row.stale&&!row.unresolved&&!row.policy_pending)warnings.push(row.growth_rule!=='prorated_v3'?'原规则快照待重算（已保留原金额，避免与现行按比例制混算），请点击「计算利润」重新试算。':'历史快照待重算。账本或账户范围已变化，或旧记录缺少核算依据，请勿据此结算。');
+    if(row.stale&&!row.unresolved&&!row.policy_pending)warnings.push(row.growth_rule!=='explicit_2026_v4'?'原规则快照待重算（已保留原金额，不与现行规则混算），请点击「计算利润」重新试算。':'历史快照待重算。账本或账户范围已变化，或旧记录缺少核算依据，请勿据此结算。');
     if(row.overlap)warnings.push('与其他快照的激励期和账户有重叠，不能累加。');
-    if(row.policy_pending&&!row.scenarios?.length&&!row.known_scenarios?.length)warnings.push('历史待确认记录，保留历史数值，不计入汇总。');
     if(row.scope_notice)warnings.push(row.scope_notice);
     if(Array.isArray(row.issues))for(const issue of row.issues)if(issue&&!warnings.includes(issue))warnings.push(issue);
     const accounts=row.source_hash?row.scope_ids||[]:row.inputs.account_ids||(row.inputs.account_id?[row.inputs.account_id]:[]);
@@ -518,7 +457,7 @@ function mountManual(host,ui,accounts,day){
     f.material_mode.value=row.material_summary?'tags':'ratio';
     setMaterialMode();
     if(!row.material_summary)for(const name of ['quality_bps','first_bps'])f.namedItem(name).value=i[name]/100;
-    f.target_bps.value=i.target_bps/100;
+    f.target_bps.value='15';
     f.unit.value=i.customer_bps==null?'amount':'bps';unit();
     f.charge.value=(i.customer_bps??i.customer_amount)/100;
     invalidate();history.value=index;show(row);

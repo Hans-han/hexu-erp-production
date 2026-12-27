@@ -4,7 +4,7 @@ import {orderRow} from './liveTrade.js'
 
 export const invoiceStages={
   unpriced:['待核价','gray'], none:['未申请','gray'], exempt:['无需开票','gray'], returned:['已退回','red'],
-  pending:['待财务审核','amber'], ready:['待开票','blue'], handoff:['待回录','blue'],
+  pending:['待财务审核','amber'], ready:['待开票','info'], handoff:['待回录','info'],
   issued:['已开票','green'], blocked:['需核对','amber']
 }
 export const invoiceNeeds={pending:'待确认',none:'无需开票',normal:'普票',special:'专票'}

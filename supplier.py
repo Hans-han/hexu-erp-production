@@ -142,11 +142,21 @@ def put_doc(db, raw, origin, unit='yuan'):
     # Carry a reviewed binding forward only when the original line and its references are unchanged.
     prior = db.execute('SELECT id FROM sp_docs WHERE brand=? AND bill=? AND revision<? ORDER BY revision DESC LIMIT 1',
                        (brand,bill,ver)).fetchone()
-    if prior:
-        db.execute("""INSERT INTO sp_links(doc_id,line_id,order_id,note)
-          SELECT b.doc_id,b.line_id,x.order_id,x.note FROM sp_links x JOIN sp_lines a ON a.doc_id=x.doc_id AND a.line_id=x.line_id
-          JOIN sp_lines b ON b.doc_id=? AND b.line_id=a.line_id AND b.order_source=a.order_source AND b.order_no=a.order_no
-            AND b.order_line=a.order_line AND b.sku=a.sku WHERE x.doc_id=?""",(cur.lastrowid,prior[0]))
+    # Late imports may break a formerly uninterrupted inheritance chain.
+    # Explicit links have audit events and always win on their own version.
+    following=db.execute('SELECT id FROM sp_docs WHERE brand=? AND bill=? AND revision>=? ORDER BY revision',
+                         (brand,bill,ver)).fetchall()
+    for current in following:
+        if current[0]!=cur.lastrowid:
+            db.execute("""DELETE FROM sp_links WHERE doc_id=? AND NOT EXISTS(
+                SELECT 1 FROM sp_link_events e WHERE e.doc_id=sp_links.doc_id AND e.line_id=sp_links.line_id)""",
+                (current[0],))
+        if prior:
+            db.execute("""INSERT OR IGNORE INTO sp_links(doc_id,line_id,order_id,note)
+              SELECT b.doc_id,b.line_id,x.order_id,x.note FROM sp_links x JOIN sp_lines a ON a.doc_id=x.doc_id AND a.line_id=x.line_id
+              JOIN sp_lines b ON b.doc_id=? AND b.line_id=a.line_id AND b.order_source=a.order_source AND b.order_no=a.order_no
+                AND b.order_line=a.order_line AND b.sku=a.sku WHERE x.doc_id=?""",(current[0],prior[0]))
+        prior=current
     return 1
 
 

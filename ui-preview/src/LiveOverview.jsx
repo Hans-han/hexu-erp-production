@@ -66,7 +66,7 @@ export const clientRoute=(c,view='daily',account='')=>({page:'ads',client:c.id,a
 export function SummaryTable({day,go,list=clients,compact=false}){
  const ranked=list.map(c=>({c,ids:idsOf(c),today:cost(idsOf(c),day),previous:cost(idsOf(c),shift(day,-1)),week:period(idsOf(c),day)})).sort((a,b)=>(b.today??-1)-(a.today??-1))
  return <div className="table-wrap summary-table"><table><thead><tr><th>客户名称</th><th className="optional">账户数</th><th className="num">当日消耗</th><th className="num">较前日</th><th className="num optional">本月累计</th><th className="num secondary-col">近 7 天返点试算</th><th className="num">操作</th></tr></thead>
- <tbody>{ranked.slice(0,compact?5:undefined).map(({c,ids,today,previous,week})=><tr key={c.id}><td><ClientName client={c} onClick={()=>go(clientRoute(c))}/></td><td className="optional muted">{ids.length} 户</td><td className="num"><b>{money(today)}</b></td><td className="num"><Change value={growth(today,previous)}/></td><td className="num optional">{money(mtd(ids,day))}</td><td className="num secondary-col">{week.missing?'未取得':week.zeroBase?'两种试算':money(week.bonus)}{week.dailyOwnership&&!week.missing&&<small className="sub"> · 按每日归属</small>}</td>
+ <tbody>{ranked.slice(0,compact?5:undefined).map(({c,ids,today,previous,week})=><tr key={c.id}><td><ClientName client={c} onClick={()=>go(clientRoute(c))}/></td><td className="optional muted">{ids.length} 户</td><td className="num"><b>{money(today)}</b></td><td className="num"><Change value={growth(today,previous)}/></td><td className="num optional">{money(mtd(ids,day))}</td><td className="num secondary-col">{week.missing?'未取得':week.policyPending?'待核规则':money(week.bonus)}{week.dailyOwnership&&!week.missing&&<small className="sub"> · 按每日归属</small>}</td>
  <td className="num"><span className="action-pair"><Button kind="link" onClick={()=>go(clientRoute(c))}>日耗</Button><Button kind="link" onClick={()=>go(clientRoute(c,'rebate'))}>返点</Button></span></td></tr>)}</tbody></table>
  {!ranked.length&&<p className="empty">当前日期没有可核对的客户日报。</p>}</div>
 }
@@ -116,7 +116,7 @@ export function Overview({balances,day,setDay,tradeDay,setTradeDay,session,go,la
   {current&&<div className="resume-client">
    <strong>{client.name} · {last.account?'尾号 '+last.account.slice(-4):'全部账户'}</strong>
    <Button kind="link" onClick={()=>go({...last,view:'daily'})}>日耗 {money(cost(ids,day))}</Button>
-   <Button kind="link" onClick={()=>go({...last,view:'rebate'})}>{range?'自选周期返点':'七天返点'} {trial.missing?'未取得':trial.zeroBase?'两种试算':money(trial.bonus)}</Button>
+   <Button kind="link" onClick={()=>go({...last,view:'rebate'})}>{range?'自选周期返点':'七天返点'} {trial.missing?'未取得':trial.policyPending?'待核规则':money(trial.bonus)}</Button>
    <Button kind="link" onClick={()=>go({page:'finance',view:'receive'})}>客户应收 <IconArrowRight size={16}/></Button>
   </div>}
   {(current||tradeDay!==session.today)&&<div className="between row">
@@ -128,7 +128,7 @@ export function Overview({balances,day,setDay,tradeDay,setTradeDay,session,go,la
    <Metric icon={IconChartLine} tone="green" label="当日全域消耗" value={money(amount)}
     note={meta.missing?(meta.knownSpend==null?'当日金额待核':'已报部分 '+money(meta.knownSpend)):<>较前日 <Change value={growth(amount,before)}/></>}
     onClick={()=>go({page:'ads',view:'accounts'})}/>
-   <Metric icon={IconUsers} tone="blue" label="当日投放客户"
+   <Metric icon={IconUsers} tone="jade" label="当日投放客户"
     value={meta.accounts&&(!incomplete||meta.activeCompanies)?<>{incomplete?'至少 ':''}{number(meta.activeCompanies)}<small> 家</small></>:'—'}
     note={meta.accounts?'日报覆盖 '+number(meta.reportedCompanies)+' 家 · '+active:'当日暂无日报'} onClick={()=>go({page:'ads'})}/>
    <LiveIndicators session={session} day={tradeDay} go={go} inventory={inventory}/>

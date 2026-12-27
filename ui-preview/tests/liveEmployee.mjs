@@ -4,12 +4,14 @@ import assert from 'node:assert/strict'
 import {after, before, test} from 'node:test'
 import {existsSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
+import {resolve} from 'node:path'
 import {chromium} from 'playwright-core'
 
 const root = 'http://127.0.0.1'
 const entry = '/api/ui-preview/'
 const policy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
 const chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+const web = process.env.PLAYWRIGHT_ERP_WEB_DIR || fileURLToPath(new URL('../web/',import.meta.url))
 const today = '2026-12-15'
 const id = '9000000000000421'
 const snapshot = {state:'ready', start:'2026-12-08 00:00:00', end:'2026-12-15 10:30:00', observed_at:'2026-12-15 10:31:00'}
@@ -69,6 +71,12 @@ after(async()=>{await browser?.close()})
 
 const click=(page,name)=>page.getByRole('button',{name,exact:typeof name==='string'}).click()
 const visible=(page,text)=>page.getByText(text,{exact:true}).waitFor()
+const qualityShare=page=>page.getByLabel('千川优质素材消耗占比（%）',{exact:true})
+const firstShare=page=>page.getByLabel('首发素材消耗占比（%）',{exact:true})
+async function materialShares(page,q,f){
+  await qualityShare(page).fill(q)
+  await firstShare(page).fill(f)
+}
 async function open(t,{mobile=false,expire=false,read=fixture,onRefresh,employee,fragment='',login=false}={}){
   const context=await browser.newContext({
     viewport:mobile?{width:390,height:844}:{width:1440,height:900},
@@ -92,7 +100,7 @@ async function open(t,{mobile=false,expire=false,read=fixture,onRefresh,employee
       }
     }
     if(origin===root && employee && req.headers()['x-csrf-token']==='isolated-test' &&
-       ['/api/assistant','/api/employee/feishu','/api/employee/feishu/send','/api/report-delivery'].includes(pathname)){
+       ['/api/assistant','/api/employee/feishu','/api/employee/feishu/send','/api/report-delivery','/api/ads/profit-preview'].includes(pathname)){
       return route.fulfill({json:employee(pathname,req.postDataJSON(),searchParams)})
     }
     if(origin===root && onRefresh && req.method()==='POST' && pathname==='/api/stock-refresh'
@@ -102,7 +110,7 @@ async function open(t,{mobile=false,expire=false,read=fixture,onRefresh,employee
     if(origin===root && req.method()==='GET'){
       const asset=pathname===entry||pathname==='/'?'index.html':pathname.slice(entry.length)
       if((pathname.startsWith(entry)||pathname==='/')&&/^(index\.html|assets\/[\w-]+\.(css|js))$/.test(asset)){
-        return route.fulfill({path:fileURLToPath(new URL('../web/'+asset,import.meta.url)),headers:{'Content-Security-Policy':policy}})
+        return route.fulfill({path:resolve(web,asset),headers:{'Content-Security-Policy':policy}})
       }
       if(expire&&pathname==='/api/trade/stock'&&++stockReads>1)return route.fulfill({status:401,json:{}})
       const json=read(pathname,searchParams)
@@ -329,11 +337,39 @@ for(const mobile of [false,true])test('正式包 · '+(mobile?'手机':'桌面')
   assert.equal(await page.getByRole('combobox',{name:'选择投放账户'}).inputValue(),id)
   await fits()
   await click(page.getByRole('main'),'返点试算')
-  // 7 x 120 x 1% + (120 - 100) x 7 x 1.5% = 10.50.
-  await visible(page.locator('.rb-total'),'¥10.50')
+  // 7 × 120 × 1% + (120 − 100) × 7 × 1.5% + 840 × 0.50% = 14.70.
+  await visible(page.locator('.rb-total'),'缺同范围素材占比')
   await page.getByLabel(/对客扣点/).fill('0.5')
-  await visible(page.locator('.rb-profit'),'¥6.30')
+  await qualityShare(page).fill('10')
+  await visible(page.locator('.rb-profit'),'平台返点尚未算全')
+  await firstShare(page).fill('10')
+  await visible(page.locator('.rb-total'),'¥14.70')
+  await visible(page.locator('.rb-profit'),'¥10.50')
   await fits()
+})
+
+test('返点试算未达增速门槛、负增量、零基数均不生成合计或折扣情景',async t=>{
+  const page=await open(t)
+  await findBusiness(page,'0421')
+  const main=page.locator('main')
+  await click(main,'返点试算')
+  await click(main,'手动试算')
+  const prior=main.getByLabel('参照期总消耗（元）',{exact:true})
+  const now=main.getByLabel('激励期总消耗（元）',{exact:true})
+  await main.getByLabel(/对客扣点/).fill('0')
+  await prior.fill('700')
+  await now.fill('770')
+  await materialShares(main,'10','10')
+  await visible(main.locator('.rb-total'),'返点规则待确认')
+  await main.getByText(/未达门槛的返点规则未确认/).waitFor()
+  await visible(main.locator('.rb-profit'),'平台返点尚未算全')
+  await now.fill('600')
+  await visible(main,'负增量处理规则未确认')
+  await visible(main.locator('.rb-total'),'返点规则待确认')
+  await prior.fill('0')
+  await visible(main,'参照期为零，增速返点无法计算')
+  assert.equal(await main.getByText(/两种情景|七折/).count(),0)
+  await visible(main.locator('.rb-total'),'返点规则待确认')
 })
 
 test('正式包 · 只看正品可用为正的库存，可回查零值与缺失的锁定量',async t=>{
@@ -699,6 +735,7 @@ test('管理员只带入完整匹配的返点合同，恢复合同、导出月�
   const page=await open(t,{read:(path,params)=>{
     if(path==='/api/session')return {...fixture(path,params),role:'admin',can_manage_contracts:true,
       csrf:'isolated-test',desk_access:['/api/ad-monitor','/api/collection-desk'],desk_writes:[]}
+    if(path==='/api/ad-monitor')return {day:params.get('day'),rows:[]}
     if(path==='/api/rebate-contracts'){
       assert.equal(params.get('company_id'),'101')
       assert.equal(params.get('accounts'),id)
@@ -709,7 +746,9 @@ test('管理员只带入完整匹配的返点合同，恢复合同、导出月�
         {matched:false,customer_bps:null,issue:'合同仅覆盖部分日期，请按合同有效期拆分核算'}
     }
     if(path==='/api/collection-desk'){
+      if(params.get('view')==='reminders')return {due:0}
       if(params.get('view')==='balances')return {today,access:{finance:true},groups:[],source:{state:'ready'}}
+      assert.equal(params.get('view'),'split')
       const date='2026-12-14'
       assert.equal(params.get('account'),id)
       assert.equal(params.get('date'),date)
@@ -723,6 +762,8 @@ test('管理员只带入完整匹配的返点合同，恢复合同、导出月�
   const main=page.locator('main')
   await click(main,'返点试算')
   await visible(main,'对客合同 #18 · 0.50%')
+  await visible(main.locator('.rb-profit'),'平台返点尚未算全')
+  await materialShares(main,'0','0')
   await visible(main.locator('.rb-profit'),'¥6.30')
   const pct=main.getByLabel(/对客扣点/)
   await pct.fill('1')
@@ -730,7 +771,7 @@ test('管理员只带入完整匹配的返点合同，恢复合同、导出月�
   await click(main,'恢复合同费率')
   await visible(main.locator('.rb-profit'),'¥6.30')
   valid=false
-  await click(main,'重新核对合同')
+  await page.evaluate(()=>window.dispatchEvent(new Event('hexu:contract-change')))
   await visible(main,'合同仅覆盖部分日期，请按合同有效期拆分核算')
   assert.equal(await pct.inputValue(),'')
   await click(main,'月度核对')
@@ -750,19 +791,23 @@ test('同一账户自选试算在日报、财务、工作台和浏览器往返�
   await click(main,'返点试算')
   const pct=page.getByLabel(/对客扣点/)
   await pct.fill('1')
+  await materialShares(page,'10','10')
+  await visible(main.locator('.rb-total'),'¥14.70')
   await click(page,'调整周期')
   await page.getByLabel('激励期开始').fill('2026-12-12')
   await click(page,'应用周期')
   async function trial(){
-    await visible(main.locator('.rb-total'),'¥4.50')
+    await visible(main.locator('.rb-total'),'缺同范围素材占比')
     await visible(main,'激励期 · 3 天')
     assert.equal(await pct.inputValue(),'1')
+    assert.equal(await qualityShare(main).inputValue(),'')
+    assert.equal(await firstShare(main).inputValue(),'')
   }
   await trial()
   for(const [tab,root,action] of [['日耗明细',main,'返点试算'],['日耗明细',main.locator('.ax-totals'),'试算返点'],
       ['月度核对',main.locator('.ax-totals'),'试算返点']]){
     await click(main,tab)
-    await visible(main.locator('.ax-totals'),'¥4.50')
+    await main.locator('.ax-totals').getByText(/12\/12 – 12\/14 返点/).waitFor()
     await click(root,action)
     await trial()
   }
@@ -776,7 +821,9 @@ test('同一账户自选试算在日报、财务、工作台和浏览器往返�
   await click(page,/自选周期返点/)
   await trial()
   await click(page,'恢复近 7 天')
-  await visible(main.locator('.rb-total'),'¥10.50')
+  await visible(main.locator('.rb-total'),'缺同范围素材占比')
+  await visible(main,'激励期 · 7 天')
+  assert.equal(await qualityShare(main).inputValue(),'')
   assert.equal(await pct.inputValue(),'1')
 })
 
@@ -1116,4 +1163,66 @@ test('正式包 · 无广告权限时不诱导查询消耗，企业未接入时�
   await visible(panel,'需管理员接入飞书应用')
   assert.equal(await panel.getByRole('button',{name:'扫码绑定飞书'}).count(),0)
   assert.equal(calls.filter(c=>c.body).length,0)
+})
+
+for(const mobile of [false,true])test('共用布局 · '+(mobile?'窄屏':'桌面')+'键盘入口与工作区一致',async t=>{
+  const page=await open(t,{mobile})
+  await page.keyboard.press('Tab')
+  const skip=page.getByRole('link',{name:'跳到主要内容'})
+  assert.equal(await skip.evaluate(el=>el===document.activeElement && getComputedStyle(el).clipPath==='none'),true)
+  const url=page.url()
+  await page.keyboard.press('Enter')
+  assert.equal(page.url(),url,'跳过导航不能改写 ERP 路由')
+  assert.equal(await page.locator('#erp-main').evaluate(el=>el===document.activeElement),true)
+  if(mobile){
+    const targets=await page.locator('.erp-frame .bar button:visible').evaluateAll(els=>els.map(el=>el.getBoundingClientRect().height))
+    assert.ok(targets.length>=3&&targets.every(h=>h>=44),String(targets))
+  }
+  await click(page,'财务')
+  await page.getByText(/销售单不自动计作应收款/).waitFor()
+  await click(page,'客户余额')
+  await page.getByText(/尚未接入客户余额/).waitFor()
+  assert.equal(await page.getByRole('button',{name:'客户余额',exact:true}).getAttribute('aria-pressed'),'true')
+  assert.equal(await page.getByRole('navigation',{name:'财务视图'}).locator('[aria-current=page]').count(),1)
+  await click(page,'全局搜索')
+  const dialog=page.getByRole('dialog')
+  await dialog.waitFor()
+  await page.emulateMedia({reducedMotion:'reduce'})
+  assert.ok(await dialog.evaluate(el=>parseFloat(getComputedStyle(el).animationDuration)<0.01))
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({state:'hidden'})
+  assert.equal(await page.getByRole('button',{name:'全局搜索',exact:true}).evaluate(el=>el===document.activeElement),true)
+  const excess=await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)
+  assert.ok(excess<=1,'横向溢出 '+excess+' px')
+  if(process.env.HEXU_HIG_SCREENSHOT_DIR)await page.screenshot({path:process.env.HEXU_HIG_SCREENSHOT_DIR+(mobile?'/finance-mobile.png':'/finance-desktop.png')})
+})
+
+test('正式包 · 官方素材只按同一账户范围和金额带入完整返点试算',async t=>{
+  let calls=0
+  const page=await open(t,{
+    read:(path,params)=>{
+      if(path==='/api/session')return {...fixture(path,params),role:'admin',can_manage_contracts:true,csrf:'isolated-test'}
+      if(path==='/api/rebate-contracts')return {matched:true,customer_bps:50,source:'合成合同'}
+      return fixture(path,params)
+    },
+    employee:(path,body)=>{
+      assert.equal(path,'/api/ads/profit-preview')
+      assert.equal(body.account_id,id)
+      assert.equal(body.start,'2026-12-08')
+      assert.equal(body.end,'2026-12-14')
+      calls++
+      return {complete:true,unresolved:0,scope_ids:calls===1?['9000000000000001']:[id],
+        period:{spend:84000},material_summary:{total_cents:84000},material:420}
+    }
+  })
+  await findBusiness(page,'0421')
+  const main=page.locator('main')
+  await click(main,'返点试算')
+  await click(main,'核对官方素材明细')
+  await visible(main,'官方明细与本次账户或消耗口径不一致，未采用')
+  await visible(main.locator('.rb-profit'),'平台返点尚未算全')
+  await click(main,'核对官方素材明细')
+  await visible(main,'已核对本期官方逐素材消耗')
+  await visible(main.locator('.rb-profit'),'¥10.50')
+  assert.equal(calls,2)
 })

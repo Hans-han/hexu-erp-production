@@ -24,7 +24,7 @@
 .sc-detail-head{margin-bottom:12px}
 .sc-overview{padding:12px;background:#f3f8f5;border:1px solid #e0ebe5;border-radius:10px;color:#173d32}
 .sc-overview-head{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap}
-.sc-compare-status{font-size:12px;font-weight:650;border-radius:99px;padding:3px 8px;background:#e5edf3;color:#364e61}
+.sc-compare-status{font-size:12px;font-weight:650;border-radius:99px;padding:3px 8px;background:var(--erp-green-wash);color:var(--erp-green-chart)}
 .sc-compare-status.different{background:#feecdc;color:#843c0d}
 .sc-compare-status.matched{background:#dbeee1;color:#145b36}
 .sc-overview .sc-overview-values{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:9px 0}
@@ -61,3 +61,19 @@
 .sc-invoice-entries{max-height:240px;overflow:auto;margin:8px 0}
 .sc-invoice-entries label{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 0;border-bottom:1px solid #e3ebe6}
 .sc-invoice-entries select{flex-shrink:0}
+.sc-filters{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:14px 0}
+.sc-segments{display:inline-flex;flex-wrap:wrap;gap:3px;padding:3px;background:#edf1ef;border:1px solid #dde7e2;border-radius:10px}
+.sc-segments button{color:#315248;padding:7px 11px;border:none;border-radius:7px;background:none;cursor:pointer;font:inherit;white-space:nowrap}
+.sc-segments button[aria-pressed=true]{color:#143e32;background:white;box-shadow:0 1px 2px #15382d22;font-weight:650}
+.sc-segments b{font-variant-numeric:tabular-nums}
+.sc-segments button:focus-visible,.sc-detail-head h3:focus-visible{outline:2px solid #126452;outline-offset:2px}
+.sc-detailed{display:flex;align-items:center;gap:6px;color:#4b6258;font-size:13px}
+.sc-detailed select{max-width:min(250px,60vw)}
+.sc-list-summary{display:flex;align-items:center;justify-content:space-between;gap:6px 12px;flex-wrap:wrap;padding:5px 0 9px;color:#47645d;font-size:13px}
+.sc-grid .sc-list-summary label{display:flex;align-items:center;gap:5px;margin:0}
+.sc-batch{border-color:#b4d8c9}
+@media(max-width:1100px){
+ .sc-page.sc-check-focused .sc-controls,.sc-page.sc-check-focused .sc-grid .sc-list,.sc-page.sc-check-focused .sc-batch{display:none}
+ .sc-page.sc-check-focused .sc-open{grid-template-columns:minmax(0,1fr)}
+ .sc-page.sc-check-focused .sc-check-detail{grid-row:1;position:static;max-height:none}
+}

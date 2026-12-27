@@ -26,7 +26,8 @@ async function pixels(file){
  }finally{bitmap.close()}
 }
 const empty=()=>({kind:'待判断',selected:'',evidence:'',...Object.fromEntries(Object.keys(fields).map(k=>[k,'']))})
-const wrap=row=>({row,choices:[],errors:[],issues:[]})
+const wrap=row=>({row,choices:[],errors:[],issues:[],uiKey:crypto.randomUUID()})
+const keyed=out=>({...out,lines:out.lines.map(item=>({...item,uiKey:crypto.randomUUID()}))})
 function Line({item,index,change,remove,split,dirty,full}){
  const {row:r,choices,errors,issues}=item
  const bad=!dirty&&errors.length>0
@@ -166,7 +167,7 @@ export default function WechatIntake({session,lookup,initial,consumed,model,secr
     type(out.text);pick(false)
    }
    if(ocr){say('文字已提取，可先删去无关信息。原图已从下一次提交中取消勾选。');return}
-   confirm(false);display(out)
+   confirm(false);display(keyed(out))
   })
  }
  function edit(next){display({...result,lines:next,revision:'',notice:''});confirm(false);fail('')}
@@ -180,7 +181,7 @@ export default function WechatIntake({session,lookup,initial,consumed,model,secr
      rows:lines.map(it=>it.row),...(save?{revision:result.revision,confirm:ack}:{})})
    if(save){
     reset();select('local');retry();say('已登记 '+out.saved+' 行，可在下方展开或导出。')
-   }else{display(out);confirm(false)}
+   }else{display(keyed(out));confirm(false)}
   })
  }
  function download(params){
@@ -237,7 +238,7 @@ export default function WechatIntake({session,lookup,initial,consumed,model,secr
     <div className="between"><strong>{labels[result.source]} · 共 {lines.length} 行</strong>
     <Button onClick={()=>{display(null);confirm(false);fail('')}}>返回原文</Button></div>
     {result.notice&&<p className="wx-warning">{result.notice}</p>}
-    {lines.map((item,i)=><Line key={i} item={item} index={i} dirty={dirty} full={lines.length>=40}
+    {lines.map((item,i)=><Line key={item.uiKey} item={item} index={i} dirty={dirty} full={lines.length>=40}
       change={(k,v)=>change(i,k,v)} remove={()=>edit(lines.filter((_,j)=>j!==i))}
       split={()=>{if(lines.length<40)edit([...lines.slice(0,i+1),wrap({...item.row,qty:'',selected:''}),...lines.slice(i+1)])}}/>)}
     <div className="row"><Button disabled={lines.length>=40} onClick={()=>edit([...lines,wrap(empty())])}>＋ 新增明细</Button>

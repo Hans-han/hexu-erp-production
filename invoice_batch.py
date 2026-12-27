@@ -4,9 +4,30 @@ import trade
 import finance_control
 import sales_adjustments
 import invoice_totals
+import incoming_invoice
 
 FIELDS = {'line_id', 'title_id', 'in_no', 'incoming', 'in_qty', 'in_amount',
           'in_diff_reason', 'in_diff_confirmed', 'receipt_qty', 'receipt_ref', 'note'} | invoice_totals.FACE_FIELDS
+REUSE_FIELDS = {'line_id', 'reuse_incoming', 'review_confirmed'}
+
+
+def _reuse(entry, line):
+    """Re-read both sides from the locked ledger. A draft is never evidence."""
+    import sales_desk as desk
+    if entry.get('reuse_incoming') is not True or entry.get('review_confirmed') is not True:
+        raise ValueError('请先核实已登记进项，再确认审核本批申请')
+    request = line.get('invoice_request') or {}
+    saved = line.get('incoming_invoice')
+    if request.get('status') != 'pending' or not saved:
+        raise ValueError('仅待审核申请可沿用本行已登记的进项')
+    receipt = incoming_invoice.checked_receipt(saved, line, desk._totals(line))
+    desk._text(saved, 'actor', '进项登记人')
+    desk._day(saved.get('day'))
+    mapped = line.get('name_map')
+    if mapped and mapped.get('supplier') != receipt['supplier']:
+        raise ValueError('已登记进项与品名映射的供应商不符')
+    return dict(entry, title_id=request['title_id'], note=request.get('note', ''),
+                **{k: v for k, v in receipt.items() if k in incoming_invoice.DETAIL_FIELDS})
 
 
 def mark_duplicates(db, lines):
@@ -52,8 +73,11 @@ def submit(db, who, data, version):
             raise ValueError('版本已变化，请刷新后重新核对')
         finance_control.ensure_open_day(db, today)
         lines = {}
+        resolved = []
         for index, entry in enumerate(entries, 1):
-            if not isinstance(entry, dict) or entry.keys() - fields:
+            reuse = (transition == 'invoice' and isinstance(entry, dict)
+                     and ('reuse_incoming' in entry or 'review_confirmed' in entry))
+            if not isinstance(entry, dict) or entry.keys() - (REUSE_FIELDS if reuse else fields):
                 raise ValueError(f'第 {index} 行申请格式不正确，请重新核对')
             key = desk._id(entry)
             if key in lines:
@@ -72,6 +96,11 @@ def submit(db, who, data, version):
             elif line.get('invoice_kind') not in desk.INVOICE_KINDS:
                 raise ValueError(f'第 {index} 行请先选定票种')
             lines[key] = line
+            try:
+                resolved.append(_reuse(entry, line) if reuse else entry)
+            except ValueError as error:
+                raise ValueError(f'第 {index} 行：{error}') from None
+        entries = resolved
 
         # Use one order snapshot for every line. Original periods remain immutable.
         states, verified_sources, _ = desk._statuses(db, list(lines.values()), rights)

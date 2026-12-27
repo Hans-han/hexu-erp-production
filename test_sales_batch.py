@@ -154,6 +154,7 @@ class Batch(unittest.TestCase):
         f.write('invoice_withdraw', **evidence)
         f.line(note='仍可调整')
         f.invoice()
+        f.handoff()
         f.issued()
         f.write('invoice_correct', mode='full', out_no='OUT-001', credit_no='RED-2',
                 amount=7800, qty=3, **evidence)

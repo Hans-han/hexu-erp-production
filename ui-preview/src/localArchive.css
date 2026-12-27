@@ -115,3 +115,5 @@ dialog.la-modal:has(.la-preview){width:min(900px,95vw)}
  .la-version{gap:9px}
  .la-version .btn-link svg{display:none}
 }
+.la-facets{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:8px;margin-bottom:16px}
+.la-facets select{width:100%;min-width:0;text-overflow:ellipsis}

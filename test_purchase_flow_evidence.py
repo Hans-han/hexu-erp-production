@@ -101,3 +101,40 @@ class PurchaseFlowTest(unittest.TestCase):
         self.assertEqual(self.report(self.formal)['receipt']['state'],'conflict')
         self.file.chmod(0o644)
         self.assertEqual(self.report()['receipt']['state'],'invalid_source')
+
+    def test_contradictory_suppliers_or_item_for_one_purchase_detail(self):
+        other=deepcopy(self.entry)
+        other['line_id']='JKY-'+'b'*64
+        other['receipts'][0].update(number='R-2')
+        other['invoice'].update(number='I-2')
+        other['purchase'].update(order_no='p-1',supplier_code='OTHER')
+        self.write(self.entry,other)
+        self.assertEqual(self.report(self.formal)['receipt']['state'],'conflict')
+        other['purchase']['supplier_code']='SUP'
+        other['item']=dict(other['item'],sku='B')
+        self.write(self.entry,other)
+        self.assertEqual(self.report(self.formal)['receipt']['state'],'conflict')
+        other['purchase']['line_ref']='002'
+        other['invoice'].update(number='i-1',line_ref='002',supplier_name='其他供方')
+        self.write(self.entry,other)
+        self.assertEqual(self.report(self.formal)['invoice']['state'],'conflict')
+
+    def test_index_deduplicates_across_full_batch_and_is_invalidated_after_replace(self):
+        def make(i):
+            copy=deepcopy(self.entry)
+            copy['line_id']='JKY-'+format(i,'064x')
+            for obj in [copy['receipts'][0],copy['invoice'],copy['purchase']]:
+                obj['line_ref']='L'+str(i)
+            return copy
+        records=[self.entry]+[make(n) for n in range(499)]
+        self.write(*records)
+        with patch.object(flow,'_document',wraps=flow._document) as read:
+            for _ in range(3):
+                self.assertEqual(self.report(self.formal)['invoice']['state'],'linked')
+            self.assertEqual(read.call_count,1)
+            records[-1]['invoice'].update(number='i-1',line_ref='001')
+            self.write(*records)
+            self.assertEqual(self.report(self.formal)['invoice']['state'],'conflict')
+            self.assertEqual(read.call_count,2)
+        self.write(*records,make(499))
+        self.assertEqual(self.report(self.formal)['receipt']['state'],'invalid_source')

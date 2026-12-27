@@ -16,6 +16,8 @@ export function salesHandoff({item,line,row,finance,sales,financeWrite=finance,c
    if(item.status==='issued')return queue('实票已回录',null,'本行已登记实票，不等同于已收款。',invoiceLink(finance?'查看实票':'查看开票进度'))
    if(item.status==='handoff')return queue('待回录实票',financeRole,'已登记交接，收到实票后按票面回录。',invoiceLink(financeWrite?'去回录实票':'查看开票进度'))
    if(item.status==='ready')return queue('待登记交接',financeRole,'审核已通过。实际交付后登记交接流水，不代表已开票。',invoiceLink(financeWrite?'去登记交接':'查看开票进度'))
+   if(item.status==='pending'&&item.timeline?.some(t=>t.label==='财务签收'))
+     return queue('财务已签收',financeRole,'正在等待审核，可查看签收人和日期。',invoiceLink(financeWrite?'去审核申请':'查看开票进度'))
    if(item.status==='pending')return queue('待财务审核',financeRole,'销售已提交申请；请核对资料，不要重复提交。',invoiceLink(financeWrite?'去审核申请':'查看开票进度'))
    if(item.invoice_need==='none')return queue('无需开票',null,'已明确无需下游开票；应收仍单独处理。')
    if(item.status==='unpriced')return queue('待核价',financeRole,'核价完成后才能申请；销售可先登记开票需求。',finance?open('price',financeWrite?'去核价':'查看核价'):sales?invoiceLink('去登记开票需求'):null)

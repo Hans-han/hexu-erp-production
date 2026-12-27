@@ -11,3 +11,6 @@
 .frame .bar-tools a,.extras a,.drawer a,.live-start a{color:#106652;text-decoration:none;font-weight:600}
 .frame .bar-tools a{font-size:13px;white-space:nowrap}
 @media(min-width:841px){.frame .scope-chip button:first-child{max-width:210px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+.bar-tools .hx-invoice-inbox{display:inline-flex;align-items:center;gap:6px;color:#8a4a08;background:#fff4dc;border:0;border-radius:10px;white-space:nowrap;cursor:pointer;padding:7px 10px;font-size:13px;font-weight:550}
+.bar-tools .hx-invoice-inbox strong{font-size:14px;font-variant-numeric:tabular-nums}
+.bar-tools .hx-invoice-inbox:hover{background:#ffe7b6}

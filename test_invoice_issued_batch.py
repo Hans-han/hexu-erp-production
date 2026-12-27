@@ -85,9 +85,10 @@ class IssuedBatch(unittest.TestCase):
         self.f.confirm(self.f.groups()['in'])
         self.apply(1, handoff=False)
         self.post(expected=400)
-        self.f.sale('invoice_handoff',1, confirmed=True, reference='REF-1', evidence='财务交接')
+        self.f.sale('invoice_handoff',1, confirmed=True, reference='REF-1', evidence='财务交接', expected=400)
         self.post(self.entries[:1], expected=400)
         self.f.confirm(self.f.groups()['in'])
+        self.f.sale('invoice_handoff',1, confirmed=True, reference='REF-1', evidence='财务交接')
         self.assertEqual(self.post()['count'],2)
 
     def test_refund_and_closed_period_block_batch(self):

@@ -151,6 +151,28 @@ def _evidence(db, inputs, rows, total, ids):
     return summary,evidence
 
 
+CURRENT_RULE = "explicit_2026_v4"
+GROWTH_TARGET_BPS = 1500
+
+
+def explicit_awards(spend, days, reference_spend, reference_days):
+    """Only documented cases are payable; unconfirmed cases have no invented value."""
+    equivalent = Fraction(reference_spend * days, reference_days)
+    delta = spend - equivalent
+    ratio = delta / equivalent if equivalent else None
+    met = ratio is not None and ratio >= Fraction(GROWTH_TARGET_BPS, 10000)
+    increment = _round(delta * Fraction(15, 1000)) if delta >= 0 else None
+    issues = []
+    if not met:
+        issues.append("参照期日均为零，无法计算增速返点" if ratio is None else "日均增速未达 15%，返点处理规则未确认")
+    if increment is None:
+        issues.append("激励期日均低于参照期，负增量处理规则未确认")
+    return dict(growth_pct=float(ratio * 100) if ratio is not None else None,
+                growth_rate_pct=1.0 if met else None, met=met,
+                growth=_round(Fraction(spend, 100)) if met else None, increment=increment,
+                policy_pending=bool(issues), policy_issues=issues)
+
+
 def preview(db, data, *, capture=None):
     from ads import asday, cents, required
     client = required(data, "client", "客户")
@@ -172,9 +194,9 @@ def preview(db, data, *, capture=None):
             raise ValueError(f"缺少{'、'.join(missing)}，请补录后再核算利润。确认占比为零时请填 0。")
         quality = _bps(data["quality_bps"], "优质素材消耗占比")
         first = _bps(data["first_bps"], "首发素材消耗占比")
-    target = _bps(data.get("target_bps", 1500), "增速封顶目标", 1500)
-    if target == 0:
-        raise ValueError("增速封顶目标须大于 0")
+    target = _bps(data.get("target_bps", GROWTH_TARGET_BPS), "增速门槛", GROWTH_TARGET_BPS)
+    if target != GROWTH_TARGET_BPS:
+        raise ValueError("当前核算仅使用已确认的 15% 增速门槛")
     inputs = dict(client=client, account_id=account, start=start.isoformat(), end=end.isoformat(),
                   ref_start=ref_start.isoformat(), ref_end=ref_end.isoformat(),
                   quality_bps=quality, first_bps=first, target_bps=target, **_scope(data))
@@ -189,7 +211,7 @@ def preview(db, data, *, capture=None):
     period, reference = source["period"], source["reference"]
     complete = not (period["missing"] or reference["missing"])
     result = dict(inputs=inputs, **source, complete=complete,
-                  growth_rule="prorated_v3", growth_pct=None, growth_rate_pct=None, met=False, material_pct=None if tagged else (quality+first)/4000,
+                  growth_rule=CURRENT_RULE, policy_pending=False, policy_issues=[], growth_pct=None, growth_rate_pct=None, met=False, material_pct=None if tagged else (quality+first)/4000,
                   material=None, growth=None, increment=None, customer=None,
                   total=None, profit=None, version=None)
     if period["missing"]:
@@ -212,29 +234,12 @@ def preview(db, data, *, capture=None):
         # A partial reference never determines growth, discounts or net profit.
         result.update(material=material, customer=customer)
         return result
-    # Normalize the reference total to the incentive period length, without rounding.
-    equivalent = Fraction(reference["spend"] * period["days"], reference["days"])
-    delta = spend - equivalent
-    ratio = delta / equivalent if equivalent else None
-    completion = (min(Fraction(1), max(Fraction(0), ratio / Fraction(target, 10000)))
-                  if ratio is not None else Fraction(0))
-    met = ratio is not None and ratio >= Fraction(target, 10000)
-    growth = _round(Fraction(spend, 100) * completion)
-    increment = _round(max(0, delta) * Fraction(15, 1000))
-    if reference["spend"] == 0:
-        scenarios = []
-        for g in (0, _round(Fraction(spend, 100))):
-            sub = material + increment + g
-            discounted = _round(Fraction(sub * 7, 10))
-            scenarios.append(dict(growth=g, subtotal=sub, total=discounted, profit=discounted - customer))
-        result.update(material=material, increment=increment, customer=customer,
-                      policy_pending=True, scenarios=scenarios)
+    awards = explicit_awards(spend, period["days"], reference["spend"], reference["days"])
+    result.update(awards, material=material, customer=customer)
+    if awards["policy_pending"]:
         return result
-    total = material + growth + increment
-    result.update(growth_pct=float(ratio * 100) if ratio is not None else None,
-                  growth_rate_pct=float(completion), met=met,
-                  material=material, growth=growth, increment=increment, customer=customer,
-                  total=total, profit=total-customer)
+    total = material + awards["growth"] + awards["increment"]
+    result.update(total=total, profit=total-customer)
     canonical = json.dumps(result, sort_keys=True, separators=(",", ":"))
     result["version"] = hashlib.sha256(canonical.encode()).hexdigest()
     return result
@@ -267,7 +272,7 @@ def _assess(db, snapshot, review_index, sources):
     snapshot.setdefault("scope_ids", live["scope_ids"])
     snapshot.update(unresolved=pending, overlap=False,
                     stale=bool(pending or zero_ref or snapshot.get("source_hash") != live["source_hash"]
-                               or snapshot.get("growth_rule") != "prorated_v3"))
+                               or snapshot.get("growth_rule") != CURRENT_RULE))
     if zero_ref:
         snapshot["policy_pending"] = True
     return snapshot
@@ -348,7 +353,7 @@ def save(db, data):
     if not result["complete"]:
         raise ValueError("消耗数据不完整，请补齐后重新试算")
     if result.get("policy_pending"):
-        raise ValueError("参照期零消耗，政策待确认，仅可试算")
+        raise ValueError("返点规则未确认，仅可查看已知分项")
     if data.get("version") != result["version"]:
         raise ValueError("核算版本已变化，请重新试算后再保存")
     db.execute("""INSERT INTO ad_profit_snapshots(client,version,actor,created_at,result)

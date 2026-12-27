@@ -28,6 +28,39 @@ class Requests(unittest.TestCase):
         params = dict(view='invoice_pool', start=fixture.FIRST, end=fixture.SECOND)
         return (actor or self.f.fin).call(SALES+'?'+urlencode(dict(params, **query)), expected=expected)
 
+    def test_receipt_batch_finance_only_atomic_and_tracked(self):
+        ack=[dict(line_id=r['line_id']) for r in self.entries]
+        f=self.f
+        first=self.write()
+        code=first['batch']
+        self.assertRegex(code,r'^KP-[0-9A-F]{16}$')
+        self.assertEqual(self.pool(q=code)['total'],2)
+        self.assertEqual(self.pool(view='invoice_summary')['awaiting_receipt'],2)
+        self.write('invoice_ack',ack,expected=403)
+        self.write('invoice_ack',[dict(ack[0],actor='fake')],f.fin,400)
+        self.write('invoice_ack',ack[:1],f.fin)
+        self.write('invoice_ack',ack[1:],f.fin,409,version=first['version'])
+        self.write('invoice_ack',list(reversed(ack)),f.fin,400)
+        self.assertEqual(self.pool()['awaiting_receipt'],1)
+        self.write('invoice_ack',ack[1:],f.fin)
+        self.assertEqual(self.pool()['awaiting_receipt'],0)
+        self.assertEqual(self.pool(status='pending')['total'],2)
+        self.assertEqual(self.pool(status='ready')['total'],0)
+        q=urlencode(dict(view='invoice_meta',ids=json.dumps([e['line_id'] for e in ack])))
+        for item in f.ops.call(SALES+'?'+q)['items']:
+            self.assertEqual(item['invoice_request']['batch'],code)
+            self.assertEqual(item['timeline'][-1],dict(label='财务签收',actor='employee4',day=fixture.TODAY))
+            self.assertNotIn('supply',item)
+        self.write('invoice_return',self.reject,f.fin)
+        self.write('invoice_ack',ack[:1],f.fin,400)
+        resub=self.write(entries=self.entries[:1])
+        self.assertNotEqual(code,resub['batch'])
+        self.assertEqual(self.pool(q=code)['total'],1)
+        self.assertEqual(self.pool(q=resub['batch'])['awaiting_receipt'],1)
+        self.write('invoice_batch',self.approvals,f.fin)
+        self.assertEqual(self.pool(status='ready')['total'],2)
+        self.assertEqual(self.pool(q=code)['rows'][0]['invoice']['request']['received']['actor'],'employee4')
+
     def test_submit_return_and_resubmit(self):
         f = self.f
         before = self.pool()['version']

@@ -197,7 +197,10 @@ class TestReconcileSearch(unittest.TestCase):
                     self.b('/api/reconcile?directory=1',expected=403)
         manual = dict(client='直销客户',ref_start=dates[0],ref_end=dates[6],start=dates[7],end=dates[-1],
                       quality_bps=1000,first_bps=1000,customer_bps=0)
-        self.assertEqual(agent_read.profit(feed,manual)['profit'], 11)
+        result=agent_read.profit(feed,manual)
+        self.assertEqual((result['material'],result['increment'],result['customer']),(11,0,0))
+        self.assertTrue(result['policy_pending'])
+        self.assertIsNone(result['profit'])
         feed['days'][dates[0]][0]['mismatch']=True
         with self.assertRaises(ValueError):
             agent_read.profit(feed,manual)

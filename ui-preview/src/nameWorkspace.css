@@ -1,6 +1,6 @@
 /* The workspace shares the ERP shell's ink, pine and line colours. */
 .nm-page{
- --nm-quiet:#5b716b;--nm-faint:#f6f9f8;--nm-focus:#edf8f3;--nm-violet:#654799;
+ --nm-quiet:#5b716b;--nm-faint:#f6f9f8;--nm-focus:#edf8f3;--nm-violet:var(--erp-green-mid);
  --nm-cols:minmax(0,1fr) minmax(0,1.31fr) minmax(154px,.68fr);
  min-width:0;max-width:1650px;margin-inline:auto;container:mapping / inline-size
 }
@@ -83,12 +83,12 @@
  border:1px solid var(--line);border-radius:10px;gap:12px;box-shadow:var(--shadow)
 }
 .nm-page .nr-actions .nm-ai{gap:7px}
-.nm-page .nr-actions .nm-suggest-button,.nm-page .nm-suggestion .btn{background:#f3f0fb;color:var(--nm-violet)}
-.nm-page .nr-actions .nm-suggest-button:hover,.nm-page .nm-suggestion .btn:hover{background:#eae4f8}
+.nm-page .nr-actions .nm-suggest-button,.nm-page .nm-suggestion .btn{background:var(--erp-green-surface);color:var(--nm-violet)}
+.nm-page .nr-actions .nm-suggest-button:hover,.nm-page .nm-suggestion .btn:hover{background:var(--erp-green-wash)}
 .nm-page .nr-actions .nm-export{margin-left:auto;color:var(--nm-quiet);padding-inline:5px}
 .nm-page .nr-panel .nr-actions .btn-primary{margin-left:0}
 .nm-page .nr-actions:has(>.nr-item){position:static}
-.nm-page .nr-actions>.nr-item{order:4;flex:1 1 100%;margin:0;background:#fbfaff}
+.nm-page .nr-actions>.nr-item{order:4;flex:1 1 100%;margin:0;background:var(--erp-green-surface)}
 .nm-page .nr-panel .nr-saved{border:1px solid #c1e2d1;background:#eff9f3}
 
 /* Aligned invoice rows and the inventory picker. */
@@ -124,7 +124,7 @@
 .nm-page .nr-check input{width:15px;height:15px}
 .nm-page .nm-undo{justify-self:start}
 .nm-empty{color:var(--nm-quiet);font-size:13px;border:1px dashed #a4bcb3;border-radius:7px;display:flex;align-items:center;justify-content:center;min-height:34px;background:#f9fcfa}
-.nm-page .nm-suggestion{padding:10px;background:#f5f2fb;border-radius:8px;color:#4e3c76;font-size:13px}
+.nm-page .nm-suggestion{padding:10px;background:var(--erp-green-surface);border-radius:8px;color:var(--erp-green-chart);font-size:13px}
 .nm-suggestion .btn{margin-top:5px;white-space:normal}
 .nm-catalog{position:sticky;top:130px;overflow:hidden}
 .nm-catalog-head{padding:14px;display:grid;grid-template-columns:minmax(0,1fr);gap:8px;overflow-wrap:anywhere;border-bottom:1px solid var(--line)}

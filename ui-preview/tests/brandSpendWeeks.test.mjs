@@ -41,13 +41,13 @@ test('brand panel defaults to current week and never puts estimates into officia
  t.after(()=>act(async()=>root.unmount()))
  await act(async()=>root.render(React.createElement(mod.exports.default)))
  const select=document.querySelector('select')
- const metrics=()=>document.querySelector('.lb-metrics strong').textContent
+ const metrics=()=>document.querySelector('.lb-verified strong').textContent
  const days=()=>[...document.querySelectorAll('.lb-chart button')]
  const summaries=()=>[...document.querySelectorAll('.lb-group summary')].map(x=>x.textContent)
  assert.equal(select.value,'2026-12-21')
  assert.equal(days().length,7)
- assert.match(days()[3].getAttribute('aria-label'),/¥0.00/)
- assert.match(days()[4].getAttribute('aria-label'),/暂无/)
+ assert.match(days()[3].getAttribute('aria-label'),/已报零元 · ¥0.00/)
+ assert.match(days()[4].getAttribute('aria-label'),/未同步/)
  assert.match(days()[5].getAttribute('aria-label'),/未到日期/)
  assert.equal(metrics(),'¥56.00')
  assert.equal(summaries().some(x=>x.includes('仅同名牌')),false)
@@ -84,7 +84,7 @@ test('a blank selected week can jump to the most recent verified week',async t=>
  assert.match(document.querySelector('.lb-week-gap').textContent,/最近已核品牌日耗：2026-12-17/)
  await act(async()=>[...document.querySelectorAll('.lb-week-gap button')][0].click())
  assert.equal(document.querySelector('select').value,'2026-12-14')
- assert.equal(document.querySelector('.lb-metrics strong').textContent,'¥123.00')
+ assert.equal(document.querySelector('.lb-verified strong').textContent,'¥123.00')
 })
 
 test('account amounts available independently when same-week brand is unknown',async t=>{
@@ -100,17 +100,24 @@ test('account amounts available independently when same-week brand is unknown',a
   delete fixture.account_daily
  })
  t.after(()=>act(async()=>root.unmount()))
- await act(async()=>root.render(React.createElement(mod.exports.default)))
+ let opened=null
+ await act(async()=>root.render(React.createElement(mod.exports.default,{openAccounts:date=>{opened=date}})))
  const select=document.querySelector('select')
  await act(async()=>{
   select.value='2026-12-14'
   select.dispatchEvent(new Event('change',{bubbles:true}))
  })
  const section=document.querySelector('[aria-label="千川账户实际日耗"]')
- assert.deepEqual([...section.querySelectorAll('strong')].map(x=>x.textContent),['¥98.76','¥98.76'])
+ assert.deepEqual([...section.querySelectorAll('strong')].map(x=>x.textContent),['¥98.76'])
  assert.match(section.textContent,/0 \/ 3 条账户日报/)
- assert.match(section.textContent,/1 条缺金额，未按零处理/)
- assert.equal(document.querySelector('.lb-metrics strong').textContent,'暂无已核金额')
+ assert.match(section.textContent,/待核占已报消耗.*100.0%/s)
+ assert.equal(section.querySelector('.lb-account-action').open,false)
+ assert.match(section.querySelector('.lb-account-action').textContent,/本页没有逐户待核清单。.*账户 ID.*投放账户/s)
+ await act(async()=>section.querySelector('.lb-account-action button').click())
+ assert.equal(opened,day)
+ assert.equal(section.textContent.match(/¥98.76/g).length,1)
+ assert.match(section.textContent,/1 条缺金额，不按零计/)
+ assert.equal(document.querySelector('.lb-verified strong').textContent,'暂无已核金额')
  assert.equal(document.querySelectorAll('.lb-group').length,0)
  await act(async()=>document.querySelector('button[aria-label^="'+day+' ·"]').click())
  assert.match(section.textContent,/2026-12-16/)
@@ -125,11 +132,11 @@ test('distinguishes missing, double, invalid and available account sources witho
   [{state:'duplicate'},/千川账户日报，来源重复/],
   [{state:'invalid'},/账户日报未通过读取或校验/],
   [{state:'out_of_range'},/当前报告范围没有账户记录/],
-  [{state:'ready',last:'2026-12-16'},/已取得，但所选周未报/],
+  [{state:'ready',last:'2026-12-16'},/已同步，但所选周未同步/],
  ]){
   fixture.account_source=source
   await act(async()=>root.render(React.createElement(mod.exports.default,{key:source.state})))
   assert.match(document.querySelector('.local-brand').textContent,expected)
-  assert.equal(document.querySelector('.lb-metrics strong').textContent,'¥56.00')
+  assert.equal(document.querySelector('.lb-verified strong').textContent,'¥56.00')
  }
 })

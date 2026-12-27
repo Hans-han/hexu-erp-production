@@ -1,5 +1,7 @@
 """Read-only verification summary and drill-down over a local Jackyun sales snapshot."""
 from contextlib import closing
+from copy import deepcopy
+from functools import lru_cache
 import datetime as dt
 import hashlib
 import json
@@ -152,7 +154,8 @@ def _scan_snapshot(db, group, scope, term, offset, detail, cutoff):
         raise ValueError('排除订单数无效')
     if type(expected_size) is not int or not 0 <= expected_size <= snapshot.MAX_LINES:
         raise ValueError('快照行数无效')
-    _, end_dt = snapshot._window(start, end_str, observed_at)
+    snapshot._window(start, end_str, observed_at)
+    freshness = snapshot.coverage_info(db, dict(start=start, end=end_str, observed_at=observed_at))
 
     summary = _Bucket()
     completed = _Bucket()
@@ -217,7 +220,8 @@ def _scan_snapshot(db, group, scope, term, offset, detail, cutoff):
             rows.append(dict(entry, id=_group_id(group,key), **groups[key].to_dict()))
 
     return {
-        'state': 'stale' if snapshot._now() - end_dt > snapshot.STALE_AFTER else 'ready',
+        **freshness,
+        'state': 'stale' if snapshot.is_stale(freshness) else 'ready',
         'start': start,
         'end': end_str,
         'observed_at': observed_at,
@@ -231,6 +235,26 @@ def _scan_snapshot(db, group, scope, term, offset, detail, cutoff):
         'next_offset': offset + PAGE_SIZE if offset + PAGE_SIZE < total else None,
     }
 
+
+def _file_revision(target):
+    file=target.stat()
+    return (file.st_dev,file.st_ino,file.st_size,file.st_mtime_ns,file.st_ctime_ns)
+
+
+def _read_snapshot(target, group, scope, term, offset, detail, cutoff):
+    with closing(sqlite3.connect(target.as_uri()+'?mode=ro&immutable=1',uri=True)) as db:
+        db.execute('PRAGMA trusted_schema=OFF')
+        return _scan_snapshot(db, group, scope, term, offset, detail, cutoff)
+
+
+@lru_cache(maxsize=8)
+def _status_rollup(target, revision, cutoff, validation_limits):
+    # Cache only a verified, unscoped status aggregation of the immutable source.
+    # No order rows, customer names or financial-ledger data are cached here.
+    result=_read_snapshot(target,'status','all','',0,None,cutoff)
+    if _file_revision(target)!=revision:
+        raise ValueError('统计期间原单快照已更新')
+    return result
 
 def read(path, query):
     """Read and aggregate verified Jackyun sales evidence from a local immutable sqlite3 snapshot."""
@@ -261,10 +285,18 @@ def read(path, query):
             return out
         if not target.is_file():
             raise ValueError('快照路径不是文件')
-        uri = target.absolute().as_uri() + '?mode=ro&immutable=1'
-        with closing(sqlite3.connect(uri, uri=True)) as db:
-            db.execute('PRAGMA trusted_schema=OFF')
-            out.update(_scan_snapshot(db, group, scope, term, offset, detail, cutoff))
+        target=target.absolute()
+        if (group,scope,term,offset,detail)==('status','all','',0,None):
+            revision=_file_revision(target)
+            totals=deepcopy(_status_rollup(target,revision,cutoff,
+                (snapshot.MAX_ORDERS,snapshot.MAX_LINES,snapshot.LOCAL_EXPORT_END)))
+            if target.is_symlink() or _file_revision(target)!=revision:
+                raise ValueError('统计期间原单快照已更新')
+            snapshot._window(totals['start'],totals['end'],totals['observed_at'])
+            totals['state']='stale' if snapshot.is_stale(totals) else 'ready'
+            out.update(totals)
+        else:
+            out.update(_read_snapshot(target,group,scope,term,offset,detail,cutoff))
     except (sqlite3.Error, OSError, ValueError, TypeError, OverflowError):
         out['state'] = 'error'
     return out

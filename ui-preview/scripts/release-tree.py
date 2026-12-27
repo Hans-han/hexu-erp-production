@@ -10,6 +10,16 @@ def git(*args):
     return subprocess.check_output(['git', *args], cwd=ROOT)
 
 
+def forbid_private(path):
+    # Git ignores are advisory. Refuse even a force-added local build or observations.
+    name = path.casefold()
+    if (name.startswith(('ui-preview/web-acceptance/', 'data/'))
+            or name in ('qa/receipt_observations.py','qa/verified_channels.py','test_verified_channels.py')
+            or Path(name).name in ('verified-channels.json','quote-console-audit.json')
+            or Path(name).name in ('receipt-api-review.json', 'receipt-observations.json', 'purchase-invoice-probe.json')):
+        raise SystemExit('正式版本禁止纳入本机抽查文件、验收构建或私有数据')
+
+
 def manifest():
     tree = git('write-tree').decode().strip()
     files = {}
@@ -18,6 +28,7 @@ def manifest():
             continue
         meta, name = row.split(b'\t', 1)
         mode, kind, oid = meta.split()
+        forbid_private(name.decode())
         file = ROOT / name.decode()
         if kind != b'blob' or mode not in (b'100644', b'100755') or file.is_symlink():
             raise SystemExit(f'不支持的文件类型 {file}')

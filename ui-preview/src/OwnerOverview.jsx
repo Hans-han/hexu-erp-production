@@ -1,11 +1,13 @@
 import React from 'react'
-import {IconArrowUpRight,IconChartBar,IconWallet,IconSpeakerphone,IconPackages,IconCircleFilled} from '@tabler/icons-react'
+import {IconArrowUpRight,IconChartBar,IconWallet,IconChartLine,IconAlertTriangle,IconPackages,IconCircleFilled} from '@tabler/icons-react'
 import {Button,money,number} from './ui.jsx'
 import {orderStatus} from './OrderSource.jsx'
 import {coverage,overviewCost} from './liveModel.js'
 import {dates} from './liveReporting.js'
-import {adsEvidence,financeEvidence,financeRowCoverage,safeAmount} from './ownerBoardData.js'
+import {useRead} from './liveApi.js'
+import {adsEvidence,financeEvidence,financeRowCoverage,safeAmount,grossProfitEvidence,sumVerified} from './ownerBoardData.js'
 import './ownerOverview.css'
+const OwnerCockpit=React.lazy(()=>import('./OwnerCockpit.jsx'))
 
 const display=v=>safeAmount(v)===null?'待核实':money(v)
 const stamp=(value)=>value?.slice(0,10)
@@ -15,10 +17,13 @@ const billLabel=g=>[Number.isSafeInteger(g.known)&&Number.isSafeInteger(g.count)
 const salesStatus=(p)=>p.loading?'读取中':p.error?'读取失败':p.data?.state==='stale'?'历史快照':p.data?.state==='ready'?'已核快照':'无有效快照'
 const financeStatus=s=>({ready:'吉客云财务快照已接入',stale:'吉客云财务快照过期',error:'吉客云财务读取失败',restricted:'仅内部应收来源',unconfigured:'未接入吉客云财务快照'})[s]||'吉客云财务来源未确认'
 
-function KPI({label,value,detail,icon:Icon,tint,click}) {
- return <button type="button" className={'ob-kpi ob-'+tint} onClick={click}>
-  <span className="ob-kpi-label"><span className="ob-icon"><Icon size={18}/></span>{label}<IconArrowUpRight size={14} className="ob-arrow"/></span>
-  <strong>{display(value)}</strong><small>{detail}</small>
+function KPI({id,label,value,detail,icon:Icon,tint,action,click,fallback='待核实'}) {
+ return <button type="button" className={'ob-kpi ob-'+tint} onClick={click}
+   aria-labelledby={id+'-label'} aria-describedby={id+'-value '+id+'-detail '+id+'-action'}>
+  <span className="ob-kpi-label" id={id+'-label'}><span className="ob-icon"><Icon size={18} aria-hidden="true"/></span>{label}</span>
+  <strong id={id+'-value'} className={safeAmount(value)===null?'ob-wait':undefined}>{safeAmount(value)===null?fallback:money(value)}</strong>
+  <small id={id+'-detail'}>{detail}</small>
+  <span className="ob-kpi-action" id={id+'-action'}>{action}<IconArrowUpRight size={14} aria-hidden="true"/></span>
  </button>
 }
 
@@ -60,8 +65,8 @@ function StatusChart({evidence}) {
  </section>
 }
 
-export default function OwnerOverview({session,day,adsDay=day,evidence,pool,go,openDesk}) {
- if(session.role!=='admin')return null
+export default function OwnerOverview({memory,session,day,adsDay=day,evidence,pool,invoices,go,openDesk}) {
+ const allowed=session.role==='admin'&&!session.ad_scoped
  const adsAllowed=session.agent_feed===true
  const datesShown=dates(adsDay,7)
  const ad=datesShown.map(d=>({day:d,...(adsAllowed?adsEvidence(overviewCost(d),coverage(d)):adsEvidence(null,null))}))
@@ -69,45 +74,73 @@ export default function OwnerOverview({session,day,adsDay=day,evidence,pool,go,o
  const orders=evidence.data?.summary
  const complete=evidence.data?.completed
  const start=stamp(evidence.data?.start), end=stamp(evidence.data?.end), captured=stamp(evidence.data?.observed_at)
- const window=start&&end?start+' 至 '+[day,end].sort()[0]:'未取得快照区间'
+ const through=start&&end&&day?[day,end].sort()[0]:''
+ const window=through&&through>=start?start+' 至 '+through:'未取得快照区间'
+ const profitPath=allowed&&session.localContext==='acceptance'&&through&&through>=start
+    ?'/api/local-stats?'+new URLSearchParams({view:'attribution',summary:'profit',from:start,to:through}):''
+ const profitRead=useRead(profitPath)
+ const profit=grossProfitEvidence(profitRead.data)
+ const profitDetail=profitRead.loading?'正在核对订单成本':profitRead.error?'成本凭证未能读取':
+   profit.amount===null?(profit.lines?'缺可比出库成本 · '+number(profit.lines)+' 行待核':'暂无可核成本明细'):
+   number(profit.known)+' / '+number(profit.lines)+' 行成本可核'+(profit.partial?' · 仅小计':'')
+ const completedValue=complete?.unknown_sales>0?null:complete?.sale_cents
+ const completedDetail=evidence.loading?'正在读取吉客云订单':evidence.error?'吉客云订单暂未读取':
+   complete?.unknown_sales>0?'已有完单但 '+number(complete.unknown_sales)+' 行缺金额':
+   complete?number(complete.orders)+' 单 · '+window:'未取得完单快照'
+ if(!allowed)return null
  const groups=Array.isArray(pool.data?.groups)?pool.data.groups:[]
- const rec=financeEvidence(groups,'received'), bal=financeEvidence(groups,'balance')
+ const rec=financeEvidence(groups,'received'), late=financeEvidence(groups,'late_amount')
+ const lateCount=sumVerified(groups.map(g=>g.late_count))
  const arCoverage=financeRowCoverage(groups)
- const amountDetail=(metric)=>[billLabel(arCoverage)||coverageLabel(metric.coverage,metric.total),financeWhen].join(' · ')
  const asof=stamp(pool.data?.today)
  const financeNote=financeStatus(pool.data?.source?.state)
  const financeWhen=asof?'截至 '+asof:'时点待核'
- const goOrder=()=>go({page:'trade',view:'orders'}), goCash=()=>go({page:'suite',view:'ledger'}), goDue=()=>openDesk('collection-desk',{initial:'unpaid'}),goAds=()=>go({page:'ads',view:'accounts'},adsDay)
+ const goOrder=()=>go({page:'trade',view:'orders'}), goCost=()=>go({page:'trade',view:'pricing'}),
+   goCash=()=>go({page:'suite',view:'ledger'}),goDue=()=>openDesk('collection-desk',{initial:'late'}),
+   goAds=()=>go({page:'ads',view:'accounts'},adsDay)
+ const financeMissing=pool.loading?'正在核对应收池':pool.error?'应收池暂未读取':arCoverage.pending>0
+   ?number(arCoverage.pending)+' 笔待确认或复核':'暂无已核凭证'
+
  const adState=selectedAd.amount===null?'无可核金额':selectedAd.full?'本日可见账户均已报':'部分已报，非全盘'
  const adFoot=adsAllowed&&selectedAd.accounts?number(selectedAd.received)+' / '+number(selectedAd.accounts)+' 户已报':'尚无账户日报'
  const controlRows=[
   {name:'商品销售金额',metric:orders?.sale_cents,when:window,source:'吉客云销售原单',state:salesStatus(evidence),note:'含未完成订单，不等于回款'},
-  {name:'已完成销售金额',metric:complete?.sale_cents,when:window,source:'吉客云完成状态',state:salesStatus(evidence),note:'仅状态为已完成的订单行，不等于回款'},
+  {name:'已完成销售金额',metric:completedValue,when:window,source:'吉客云完成状态',state:salesStatus(evidence),note:'仅状态为已完成的订单行，不等于回款'},
+  {name:'可计算毛利',metric:profit.amount,when:window,source:'已完成原单、可比出库成本',state:profitDetail,note:'同一税务口径下销售额减出库成本，未扣其他费用；不代表完整利润'},
   ...groups.flatMap(g=>[
    {name:'已登记净回款',metric:g.received,when:financeWhen,source:g.origin,state:billLabel(g)||coverageLabel(safeAmount(g.received)===null?0:1,1),note:'已登记收款减已登记退款；非银行总入账'},
    {name:'可催未收',metric:g.balance,when:financeWhen,source:g.origin,state:billLabel(g)||coverageLabel(safeAmount(g.balance)===null?0:1,1),note:safeAmount(g.late_amount)!==null?'其中逾期 '+money(g.late_amount):'逾期金额待核'},
+   {name:'已确认逾期应收',metric:g.late_amount,when:financeWhen,source:g.origin,state:billLabel(g)||financeMissing,note:'仅统计可核已逾期应收，待复核单不计入'},
   ]),
   ...(!groups.length?[{name:'应收与回款',metric:null,when:financeWhen,source:'应收池',state:pool.loading?'读取中':pool.error?'读取失败':'没有已登记金额',note:financeNote}]:[]),
   {name:'千川已报消耗',metric:selectedAd.amount,when:adsDay,source:'千川账户日报',state:adState,note:adFoot},
  ]
  return <section className="ob-main" aria-label="经营总盘">
   <div className="ob-hero"><div>
-   <div className="ob-eyebrow"><IconChartBar size={18}/> 管理员 · 经营概览</div>
+   
    <h1>经营总盘</h1>
-   <p>在同一页看订单、回款和广告。每项金额保留自己的来源和截止日。</p>
+   <p>{captured?'订单快照 · '+captured:'订单快照待核'}　各项按来源日期统计</p>
   </div><div className="ob-hero-links">
+   <Button kind="link" onClick={()=>document.getElementById('ob-sheet')?.focus()}>核对来源</Button>
    <Button kind="soft" onClick={()=>go({page:'finance'})}>财务总览</Button>
    <Button kind="primary" onClick={goOrder}>查看销售单 <IconArrowUpRight size={15}/></Button>
   </div></div>
+  {profitPath&&<React.Suspense fallback={<small>正在加载经营驾驶舱…</small>}>
+    <OwnerCockpit {...{memory,through,invoices,go,openDesk,lateCount,adsAllowed}}/>
+    <h2 className="oc-archive">累计与时点 · 各来源独立统计</h2>
+  </React.Suspense>}
   <div className="ob-kpis">
-   <KPI label="已完成销售" value={complete?.sale_cents} detail={complete?number(complete.orders)+' 单 · '+salesStatus(evidence):salesStatus(evidence)} icon={IconPackages} tint="sale" click={goOrder}/>
-   <KPI label="已登记净回款" value={rec.amount} detail={amountDetail(rec)} icon={IconWallet} tint="cash" click={goCash}/>
-   <KPI label="可催未收" value={bal.amount} detail={amountDetail(bal)} icon={IconWallet} tint="due" click={goDue}/>
-   {adsAllowed?<KPI label="千川当日已报消耗" value={selectedAd.amount} detail={adsDay+' · '+adFoot} icon={IconSpeakerphone} tint="ads" click={goAds}/>:null}
+   <KPI id="ob-sales" label="已完成销售" value={completedValue} detail={completedDetail} icon={IconPackages} tint="sale" action="核对销售单" click={goOrder}/>
+   <KPI id="ob-profit" label="可计算毛利" value={profit.amount} detail={profitDetail} icon={IconChartLine} tint="profit" action="核对成本" click={goCost} fallback="暂不可算"/>
+   <KPI id="ob-cash" label="已登记净回款" value={rec.amount} detail={rec.amount==null?financeMissing:'已登收款减退款 · '+(arCoverage.pending>0?number(arCoverage.pending)+' 笔待复核':financeWhen)} icon={IconWallet} tint="cash" action="查回款流水" click={goCash}/>
+   <KPI id="ob-late" label="已确认逾期应收" value={late.amount} detail={late.amount==null?financeMissing:(lateCount===null?'已核逾期余额':number(lateCount)+' 笔逾期')+(arCoverage.pending>0?' · '+number(arCoverage.pending)+' 笔待复核':' · '+financeWhen)} icon={IconAlertTriangle} tint={late.amount>0?'due':'neutral'} action="查逾期账单" click={goDue}/>
   </div>
-  <div className="ob-charts"><StatusChart evidence={evidence}/><BarChart {...{go}} rows={ad} day={adsDay} enabled={adsAllowed}/></div>
+  <div className="ob-charts"><StatusChart evidence={evidence}/><div className="ob-ad-area">
+   {adsAllowed&&<button className="ob-ad-summary" type="button" onClick={goAds}><span>千川当日已报消耗</span><strong>{display(selectedAd.amount)}</strong><small>{adsDay} · {adFoot}</small><IconArrowUpRight size={16} aria-hidden="true"/></button>}
+   <BarChart {...{go}} rows={ad} day={adsDay} enabled={adsAllowed}/>
+  </div></div>
   <section className="panel ob-table" aria-labelledby="ob-sheet">
-   <header><div><h3 id="ob-sheet">经营一盘表</h3><p>{captured?'订单快照采集 '+captured+' · ':''}{financeNote}。各口径不可相加推算利润。</p></div><span className="ob-pill">来源可追溯</span></header>
+   <header><div><h3 id="ob-sheet" tabIndex={-1}>经营一盘表</h3><p>{captured?'订单快照采集 '+captured+' · ':''}{financeNote}。各口径不可相加推算利润。</p></div><span className="ob-pill">来源可追溯</span></header>
    <div className="table-wrap"><table aria-label="销售、资金与广告来源及覆盖">
     <thead><tr><th>经营指标</th><th className="num">金额</th><th>统计范围 / 时点</th><th>数据来源</th><th>核对说明</th></tr></thead>
     <tbody>{controlRows.map((r,i)=><tr key={i}><th scope="row">{r.name}</th><td className="num ob-amount">{display(r.metric)}</td><td>{r.when}</td><td>{r.source}</td><td><strong>{r.state}</strong><small>{r.note}</small></td></tr>)}</tbody>

@@ -873,7 +873,7 @@ export async function renderTrade(page,ui) {
   async function ruleHistory(g,item) {
     const history=await getRows('/rules?'+new URLSearchParams({group_code:g.code,sku:item.sku}));
     const dlg=modal(item.name+' · 机制版本', '<p>'+h(g.name)+' · '+h(item.sku)+'</p>'+
-      title('版本记录',readonly?'':button('publish','发布新版本',true))+
+      title('版本记录',!canOperate?'':button('publish','发布新版本',true))+
       table(['版本','生效时间（北京时间）','规则与费用承担'],history.map(r=>['V'+h(r.version),h(localStamp(r.effective_at)),h(r.summary)])),{large:true});
     dlg.querySelector('[data-action=publish]')?.addEventListener('click',()=>{dlg.close();editRule(g,item,history[0]);});
   }
@@ -989,7 +989,7 @@ export async function renderTrade(page,ui) {
         '历史未留存':'系统升级前的订单保留原有成交记录。','未配置':'登记订单时没有可匹配的 SKU 机制。',
         '团期外':'下单时间在团期以外。','赠品行':q.trigger_id?'本行已关联触发订单行 '+q.trigger_id:'本行按赠品出库，可从触发商品的订单机制中关联。'};
       const dlg=modal('订单商品机制',context+'<p>'+h(q.state)+' · '+h(notes[q.state]||'')+'</p>'+
-        (!readonly&&q.state==='待补下单时分'?button('order-time','补下单时刻',true):''));
+        (canOperate&&q.state==='待补下单时分'?button('order-time','补下单时刻',true):''));
       dlg.querySelector('[data-action=order-time]')?.addEventListener('click',()=>{dlg.close();
         modal('补录原单时刻','<p>'+h(o.ordered_on)+' · 北京时间</p>'+field('下单钟点',input('time','','time','step="1" required')),{onSubmit:async v=>{
           await post('/order-time',{order_id:o.id,ordered_at:o.ordered_on+'T'+v.time});await saved('下单时刻已补录');
@@ -999,7 +999,7 @@ export async function renderTrade(page,ui) {
     const rule=q.offer.rules;
     const shipping=q.free_shipping===null?(rule.free_ship_qty||rule.free_ship_cents?'门槛待核':'无包邮规则'):(q.free_shipping?'已达包邮门槛':'未达包邮门槛');
     const delta=q.actual==null||q.quoted==null?null:q.actual-q.quoted;
-    const gifts=rule.buy_qty?title('赠品履约',!readonly&&q.gift_remaining>0&&!q.unresolved_lines?button('link-gift','关联来源赠品')+button('issue-gift','登记赠品出库',true):'')+
+    const gifts=rule.buy_qty?title('赠品履约',canOperate&&q.gift_remaining>0&&!q.unresolved_lines?button('link-gift','关联来源赠品')+button('issue-gift','登记赠品出库',true):'')+
       '<p>应赠 '+h(q.gift_expected)+' 件，已关联 '+h(q.gift_linked)+' 件，待核销 '+h(q.gift_remaining)+' 件。赠品 SKU '+h(rule.gift_sku)+'</p>'+(q.gift_excess?'<p>已发赠品超出当前可赠数量 '+h(q.gift_excess)+' 件，请核对取消订单和售后。</p>':'')+
       table(['赠品来源行','SKU','发货 / 已退','仓库','状态'],q.gifts.map(g=>[h(g.source_id),h(g.sku),h(g.qty+' / '+g.refunded_qty),h(g.warehouse),statusBadge(g.status)])):'';
     const dlg=modal('订单商品机制 · V'+q.offer.version,context+'<p>'+h(q.offer.summary)+'</p>'+

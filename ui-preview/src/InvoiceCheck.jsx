@@ -1,3 +1,4 @@
+import InvoicePath from './InvoicePath.jsx'
 import React, {useState} from 'react'
 import {Button, Tag, money} from './ui.jsx'
 import {NameSummary} from './FourNames.jsx'
@@ -117,7 +118,8 @@ export default function InvoiceCheck({data,row,save,readOnly=false,value,openInc
    !row.goods_name?'原单缺少品名，请先核实。':last?.reversed&&!totals.net?'':totals.net<=0||!line.invoice_qty?'本行无可开票的净额或数量。':''
  const canAct=!readOnly&&!!save&&!locked&&!line.hold&&!totals.pending
  const reissue=last?.reversed&&totals.net>0
- const edit=canAct&&!notNeeded&&(!issued||reissue)&&!block&&(!last?.handoff||actual||reissue)
+ const awaitingHandoff=actual&&!last.handoff
+ const edit=canAct&&!awaitingHandoff&&!notNeeded&&(!issued||reissue)&&!block&&(!last?.handoff||actual||reissue)
  const filling=edit&&titles.length>0
  const selected=titles.find(t=>t.id===Number(p.title_id))
  const change=patch=>set({...p,confirmed:false,...patch})
@@ -145,6 +147,7 @@ export default function InvoiceCheck({data,row,save,readOnly=false,value,openInc
  }
  return <section className="ic-check" aria-label="进销发票核对">
   <div className="between"><h3>进销发票核对</h3><Tag>{notNeeded?'无需开票':requested?'待财务审核':line.invoice_status}</Tag></div>
+  {!notNeeded&&<InvoicePath compact status={recheck||reissue?'blocked':issued?'issued':actual?(last.handoff?'handoff':'ready'):requested?'pending':request?.status||'none'}/>}
   {request&&<div className="sd-hint"><strong>{requested?'销售申请':'已退回'} · {request.kind} · {request.title}</strong>
     <div>{request.actor} · {request.day}{request.note&&' · '+request.note}</div>
     {request.reason&&<div>退回原因 · {request.reason}</div>}
@@ -177,6 +180,7 @@ export default function InvoiceCheck({data,row,save,readOnly=false,value,openInc
       actual&&edit&&<div>收到下游实票后，请按票面独立录入并核对。</div>}
     {recheck&&!issued&&edit&&<div>原进票 {last.in_no||'无票号'} · {last.incoming||'无品名'} · {pieces(last.in_qty)} · {money(last.in_amount)}</div>}
   </div>}
+  {awaitingHandoff&&<p className="sd-hint">待开票 · 交给财务时登记交接流水号和依据，收到实票后再回录。导出文件不会自动交接。</p>}
   <InvoiceEvents {...{line,totals,canAct,save,value}}/>
   {edit&&!actual&&!line.closed&&<details open={!titles.length||needsTax}>
    <summary>{needsTax?'专票需补充税号':'新增客户抬头'}</summary>

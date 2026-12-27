@@ -14,12 +14,34 @@ import {accountRunway,clientRunway,comparisonWindow,completeSum,formatDays,monit
 import {prioritizeDirectory} from './adPriority.js'
 import AdPriorityButton from './AdPriorityButton.jsx'
 import AdBoard from './AdBoard.jsx'
+import LocalBrandSpend from './LocalBrandSpend.jsx'
 import {balanceDirectoryStatus} from './adDirectoryBalance.js'
 import './ads.css'
 
+// Keep the directory and its tabs mounted in one module. Brand data is still fetched
+// only when the user chooses it; switching is not another lazy loading waterfall.
+export function AdReports(props){
+ const {session,route,go,openDesk,day,localReport}=props
+ if(!localReport||route.client)return <Ads {...props}/>
+ const brands=route.view==='brands'
+ return <div className="stack">
+  <div className="between">
+   <Tabs label="客户与广告视图" options={[['clients','客户清单'],['accounts','投放账户'],['brands','品牌日耗']]}
+     value={brands?'brands':route.view==='accounts'?'accounts':'clients'}
+     onChange={view=>{if(view!==(brands?'brands':route.view==='accounts'?'accounts':'clients'))go({page:'ads',view})}}/>
+   {session.desk_access?.includes('/api/ad-monitor')&&<div className="row">
+     <Button kind="soft" onClick={()=>openDesk('ad-monitor',{reportKind:'day',through:day})}>日报</Button>
+     <Button kind="soft" onClick={()=>openDesk('ad-monitor',{reportKind:'week_current'})}>本周周报</Button>
+     <Button kind="soft" onClick={()=>openDesk('ad-monitor')}>今日余额预警</Button>
+   </div>}
+  </div>
+  {brands?<><div className="page-heading"><h1>客户与广告</h1></div><LocalBrandSpend/></>:<Ads {...props} directoryTabsInHeader/>}
+ </div>
+}
+
 const views=[['daily','日耗明细'],['rebate','返点试算'],['month','月度核对']]
 const displayDay=d=>shortDate(d)+' · '+['周日','周一','周二','周三','周四','周五','周六'][new Date(d+'T00:00Z').getUTCDay()]
-const valueLabel=r=>r.missing?'未取得':r.zeroBase?'两种试算':money(r.bonus)
+const valueLabel=r=>r.missing?'未取得':r.policyPending?'待核规则':money(r.bonus)
 
 function Difference({amount,base}){
  const delta=spendDifference(amount,base)
@@ -105,6 +127,12 @@ function AdDirectory({monitor,canCompare,today,day,setDay,go,route,directory,upd
  const [closed,setClosed]=useState({key:'',ids:[]})
  const closedIds=closed.key===filterKey?closed.ids:[]
  const hasPartial=!accounts&&companies.some(c=>c.matches.length<c.accounts.length)
+ const pageSize=30, pageCount=Math.ceil(rows.length/pageSize)
+ const {accountPage}=directory
+ const pageKey=filterKey+'|'+Boolean(adPriority)
+ const page=Math.min(accountPage?.key===pageKey?accountPage.index:0,Math.max(0,pageCount-1))
+ const start=page*pageSize
+ const changePage=index=>update({accountPage:{key:pageKey,index}})
 
  function detail(c,view,id=''){go({...clientRoute(c,view,id),origin:accounts?'accounts':'clients',scroll:window.scrollY})}
  function clientActions(c){return <div className="action-pair"><Button kind="link" onClick={()=>detail(c,'daily','')}>客户日耗</Button><Button kind="link" onClick={()=>detail(c,'rebate','')}>客户返点</Button></div>}
@@ -203,7 +231,12 @@ function AdDirectory({monitor,canCompare,today,day,setDay,go,route,directory,upd
     <th className="num">近 7 日日均</th>
     {watch&&<><th className="num">{accounts?'单户余额':'单户余额合计'}<small>{shortDate(observation)}</small></th><th className="num">可用天数<small>预警</small></th></>}
     <th className="num">本月累计</th><th className="num">操作</th></tr></thead>
-   <tbody>{accounts?rows.map(a=>accountRow(a)):companies.map(clientRow)}</tbody></table></div>:<div className="empty">未找到符合条件的账户。<Button kind="link" onClick={clear}>重置筛选</Button></div>}
+   <tbody>{accounts?rows.slice(start,start+pageSize).map(a=>accountRow(a)):companies.map(clientRow)}</tbody></table>
+    {accounts&&pageCount>1&&<nav className="ax-pages row" aria-label="投放账户分页">
+     <small role="status">{start+1}–{Math.min(start+pageSize,rows.length)} / {rows.length} 户</small>
+     <Button kind="soft" disabled={page===0} onClick={()=>changePage(page-1)}>上一页</Button>
+     <Button kind="soft" disabled={page+1===pageCount} onClick={()=>changePage(page+1)}>下一页</Button>
+    </nav>}</div>:<div className="empty">未找到符合条件的账户。<Button kind="link" onClick={clear}>重置筛选</Button></div>}
   </section></div>
 }
 
@@ -223,7 +256,7 @@ function Daily({day,setDay,trialIds,c,goView,account,monthly,fixed,range}){
   <div><span>{monthly?'本月累计消耗':'当日全域消耗'}</span><strong>{money(total)}</strong></div>
   <div><span>{monthly?'已覆盖日期':'消耗差额 / 环比'}</span><strong>{monthly?complete+' / '+n+' 天':<Difference amount={total} base={cost(ids,shift(day,-1))}/>}</strong></div>
   <div><span>{monthly?'日均消耗':'本月累计消耗'}</span><strong>{money(monthly?(total==null?null:Math.round(total/days.length)):mtd(ids,day))}</strong></div>
-  <div><span>{range?shortDate(range.start)+' – '+shortDate(range.end)+' 返点':'近 7 天返点试算'}{fixed&&' · 固定账户'}</span><strong>{valueLabel(report)}</strong>{report.dailyOwnership&&!report.missing&&<small className="sub">按每日归属 · 不含素材</small>}</div>
+  <div><span>{range?shortDate(range.start)+' – '+shortDate(range.end)+' 返点小计':'近 7 天返点小计'}{fixed&&' · 固定账户'}</span><strong>{valueLabel(report)}</strong>{!report.missing&&<small className="sub">{report.dailyOwnership?'按每日归属 · ':''}仅增速与增量</small>}</div>
   <Button kind="primary" onClick={()=>goView('rebate',day)}><IconCalculator size={16}/>试算返点</Button>
  </div>
  {!monthly&&<Trend ids={ids} day={day} onDate={setDay}/>}

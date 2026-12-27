@@ -17,8 +17,9 @@ HISTORY = 'finance-history.json'
 LINKS = 'finance-links.json'
 SETTLEMENTS = 'settlements-month.json'
 CONFIG = 'finance-config.json'
-# Verified sources of this installation, also used by the scheduled collectors.
-SOURCES = dict(sales='18', payable='2,11,12,13,21,22')
+# Local defaults only. 7 = 采购应付结算单, 17 = 采购应付结算单冲预付.
+_OLD_PAYABLE = '2,11,12,13,21,22'
+SOURCES = dict(sales='18', payable='2,7,11,12,13,17,21,22')
 
 
 def _private(path):
@@ -26,19 +27,26 @@ def _private(path):
                  and path.stat().st_uid == os.geteuid() and not path.stat().st_mode & 0o077)
 
 
-def _scope(folder, fetch):
+def _scope(folder, fetch, prior=None):
     path = folder / CONFIG
     if path.exists() or path.is_symlink():
         _private(path)
         scope = fin._read_json(path)
         fin._current(scope, fin._now())
         scope['companyId'] = fin._id(scope['companyId'])
+        fin._require(not prior or prior.get('scope') == scope)
         return scope
     payload = fetch(api.COMPANIES, dict(pageIndex=0, pageSize=20))
     rows, total, _ = fin._batch(payload, 0, 20)
     if total != 1 or len(rows) != 1:
         raise ValueError('无法唯一确定财务主体，请先核实本机财务配置')
-    return dict(companyId=fin._id(rows[0].get('companyId')), **SOURCES)
+    scope = dict(companyId=fin._id(rows[0].get('companyId')), **SOURCES)
+    if prior and prior.get('scope') != scope:
+        # Only the previous automatic, empty snapshot can be replaced. A
+        # changed company, custom scope or any existing rows require review.
+        fin._require(prior.get('scope') == dict(scope, payable=_OLD_PAYABLE)
+                     and not any(source['rows'] for source in prior['sources'].values()))
+    return scope
 
 
 def _reference(value):
@@ -150,8 +158,8 @@ def collect(app, folder, start, end):
 
     def build(old):
         prior = fin._load(old) if old else None
-        scope = _scope(folder, fetch)
-        fin._require(not prior or prior.get('scope') == scope)
+        scope = _scope(folder, fetch, prior)
+        upgrading = prior is not None and prior['scope'] != scope
         options = {k: dict(start=start[:7], end=end[:7]) if k in fin.DIMENSIONS else
                    dict(start=start, end=end, billSource=scope[k]) for k in fin.METHODS}
         company, plans = fin._requests(dict(companyId=scope['companyId'], sources=options), fin._now())
@@ -198,6 +206,10 @@ def collect(app, folder, start, end):
                     trace=trace.tb_next
                 diagnostics[key]=locations
                 failures[key] = 'validation'
+        # Abort before atomic publication. Never mark an old empty response
+        # as covering the new codes, or lose a previously successful source.
+        if upgrading and ('payable' in failures or failures.keys() - prior['failures'].keys()):
+            raise ValueError('应付范围升级未完成，已保留原财务快照，请重试')
         return fin._validate(dict(format=fin.LIVE, scope=scope, sources=sources, attempts=attempts,
                                   attempted_at=fin._now().strftime(fin.TIME), failures=failures))
 

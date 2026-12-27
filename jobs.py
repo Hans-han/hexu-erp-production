@@ -656,6 +656,7 @@ def generate(db, kind, start, end, key=None, balance_cutoff=None, party=None, *,
     if existing:
         start, end = existing["start_day"], existing["end_day"]
     issue = key[4:] if kind=="ads" and key and re.fullmatch(r"ads:\d{4}-\d{2}-\d{2}",key) else None
+    generation=db.execute('PRAGMA data_version').fetchone()[0] if start_write else None
     error = None
     try:
         blob,count = report_data(db,kind,start,end,balance_cutoff,party)
@@ -667,6 +668,15 @@ def generate(db, kind, start, end, key=None, balance_cutoff=None, party=None, *,
         existing = existing_report()
         if existing and existing["state"] == "完成":
             return existing["id"]
+        if not issue and db.execute('PRAGMA data_version').fetchone()[0]!=generation:
+            # A concurrent writer committed between snapshots. Regenerate
+            # once under the acquired write lock before persisting the file.
+            try:
+                blob,count=report_data(db,kind,start,end,balance_cutoff,party)
+                error=None
+                digest=None
+            except Exception as err:
+                error=str(err)[:300]
     if existing:
         report_id = existing["id"]
         db.execute("UPDATE job_reports SET key=COALESCE(key,?),attempts=attempts+1,stamp=? WHERE id=?",

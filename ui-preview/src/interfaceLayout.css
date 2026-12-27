@@ -1,0 +1,45 @@
+/* Shared workbench layout. Keep the dense financial tables and role rules in their own modules. */
+.erp-frame {
+ --erp-toolbar-height: 63px;
+ --erp-content-gap: clamp(14px, 2vw, 22px);
+ --erp-focus: #08795f;
+}
+.erp-frame > .bar {
+ min-height: var(--erp-toolbar-height);
+}
+.erp-frame .page-heading { column-gap: var(--erp-content-gap); row-gap: 10px }
+.erp-frame .workspace-head { column-gap: var(--erp-content-gap) }
+.erp-frame .workspace-head > div:not(.workspace-tools) { min-inline-size: min(100%, 130px); flex: 1 1 220px }
+.erp-frame .workspace-head > .workspace-tools { max-inline-size: 100%; justify-content: flex-end }
+.erp-frame .workspace-head h1 { overflow-wrap: anywhere }
+.erp-section-tabs > button { flex: none }
+.erp-section-tabs > button:focus-visible { outline-offset: -3px }
+.erp-frame :is(a[href],button,input,select,textarea,summary):focus-visible {
+ outline: 2px solid var(--erp-focus);
+ outline-offset: 2px;
+}
+.erp-frame .erp-section-tabs > button:focus-visible { outline-offset: -3px }
+.erp-frame > main:focus-visible { outline: 2px solid var(--erp-focus); outline-offset: -2px }
+.erp-frame > main :focus-visible { scroll-margin-block: calc(var(--erp-toolbar-height) + 10px) 72px }
+.erp-skip {
+ position: fixed; z-index: 30; inset-block-start: 8px;
+ inset-inline-start: calc(var(--nav) + var(--pad));
+ padding: 10px 14px; border-radius: 8px;
+ text-decoration: none; background: var(--surface); color: var(--pine);
+ clip-path: inset(50%); white-space: nowrap;
+}
+.erp-skip:focus-visible { clip-path: none; outline: 2px solid #08795f; outline-offset: 2px }
+@media (max-width: 800px) {
+ .erp-frame { --erp-toolbar-height: 56px }
+ .erp-frame .bar :is(.finder,.mobile-menu,.only-mobile,.mode-info) { min-height: 44px }
+ .erp-frame .bar .only-mobile { min-width: 44px }
+ .erp-frame .workspace-head > .workspace-tools { flex: 1 0 100%; margin-inline-start: 0; justify-content: flex-start }
+ .erp-section-tabs > button { min-height: 44px }
+}
+@media (prefers-reduced-motion: reduce) {
+ .erp-frame *, .nav-mobile *, dialog[open], dialog[open] * {
+  animation-duration: .001ms !important;
+  transition-duration: .001ms !important;
+  scroll-behavior: auto !important;
+ }
+}

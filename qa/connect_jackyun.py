@@ -155,7 +155,7 @@ def window_refresh(app):
                     group_read=False,require_rows=True)
 
 
-def pipe_refresh(*, window=False, month=False, brands=False):
+def pipe_refresh(*, window=False, month=False, brands=False, invoices=False):
     # The native app passes credentials once through an anonymous pipe, never argv or a file.
     if not stat.S_ISFIFO(os.fstat(0).st_mode):
         raise ValueError('仅接受本机连接窗口的授权')
@@ -164,6 +164,19 @@ def pipe_refresh(*, window=False, month=False, brands=False):
         raise ValueError('凭证长度异常')
     app=json.loads(raw,object_pairs_hook=audit.api._unique)
     try:
+        if invoices:
+            from qa import purchase_invoice_probe, jky_budget
+            if type(app) is not dict or set(app)!={'app_key','app_secret'}:
+                raise ValueError('本机应用未授权')
+            try:
+                ok=purchase_invoice_probe.run(ROOT,app)
+            except jky_budget.Exhausted:
+                ok=False
+            if ok:
+                print('采购发票首页抽查已完成。仅保存汇总，未核定成本或登记进项。',flush=True)
+            else:
+                print('采购发票抽查未能核实。请检查应用订阅、查询权限、预算及响应格式。',flush=True)
+            return ok
         if brands:
             import jky_goods_brand as brands_worker
             if not isinstance(app,dict) or set(app)!={'app_key','app_secret'}:
@@ -195,6 +208,7 @@ def main():
     mode.add_argument('--check-network',action='store_true')
     mode.add_argument('--check-window',action='store_true',help=argparse.SUPPRESS)
     mode.add_argument('--orders-month',action='store_true',help=argparse.SUPPRESS)
+    mode.add_argument('--purchase-invoices',action='store_true',help=argparse.SUPPRESS)
     mode.add_argument('--goods-brands',action='store_true',help=argparse.SUPPRESS)
     mode.add_argument('--orders-window',action='store_true',help=argparse.SUPPRESS)
     args=parser.parse_args()
@@ -217,6 +231,8 @@ def main():
                 return 3
             print('本机样本可读，吉客云网关 HTTPS 连接正常。')
             return 0
+        if args.purchase_invoices:
+            return 0 if pipe_refresh(invoices=True) else 7
         if args.goods_brands:
             return 0 if pipe_refresh(brands=True) else 7
         if args.orders_month:

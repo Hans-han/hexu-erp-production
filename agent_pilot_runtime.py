@@ -2,6 +2,7 @@
 The adapter accepts no provider URL, credentials, paths or tool names from a browser.
 """
 import json
+from contextvars import ContextVar
 import os
 from pathlib import Path
 import re
@@ -17,7 +18,8 @@ from agent_pilot import TOOLS, SOURCE_TOOLS
 ERP_VIEW_TOOL = "authorize_read_view"
 MODEL_ID = "deepseek-flash"
 MODEL_VERSION = "DeepSeek-V4.1-Flash-1214"
-ERP_VIEWS = frozenset(("orders", "stock", "shipping", "cost", "summary", "ads_daily"))
+ERP_VIEWS = frozenset(("orders", "stock", "shipping", "cost", "summary", "ads_daily", "pricing_preview", "invoice_preview",
+                       "invoice_review", "quote_review", "refund_review"))
 CATALOG={**TOOLS,**SOURCE_TOOLS,ERP_VIEW_TOOL:("确认指定的只读查询类型；数据由 ERP 执行并且不传给模型","view")}
 
 DSH = Path("/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh")
@@ -26,6 +28,7 @@ PREFIX = "mcp__erp__"
 DENY = ("tool-", "web-", "agent-team", "subagent", "ptc-runtime", "workflow-ptc",
         "llm-deepseek-account", "llm-pi-ai", "session-telemetry-otel", "session-title-llm", "mcp-resources", "plugin-package-inventory-deepseek")
 _slots = threading.BoundedSemaphore(2)
+account = ContextVar("agent_account",default=None)
 
 
 def patch_tree(default, port):
@@ -54,7 +57,7 @@ def tool_schema(name):
              "annotations":{"readOnlyHint":True,"destructiveHint":False,"openWorldHint":False}}
 
 
-def handler(permitted, query, build, seen, authorize, live_key=None, proxy=""):
+def handler(permitted, query, build, seen, authorize, live_key=None, proxy="",uid=None):
     name, value = query
     expected = {PREFIX+k for k in permitted}
     actual_args = {CATALOG[name][1]:value}
@@ -181,16 +184,19 @@ def handler(permitted, query, build, seen, authorize, live_key=None, proxy=""):
             else:
                 conn=http.client.HTTPSConnection(target,timeout=9)
             try:
-                conn.request("POST","/anthropic/v1/messages",json.dumps(body,ensure_ascii=False).encode(),
-                             {"Content-Type":"application/json","x-api-key":live_key,
-                              "anthropic-version":"2023-06-01","Accept":"text/event-stream"})
-                result=conn.getresponse()
-                out=result.read(250_001)
-                if result.status!=200 or len(out)>250_000 or "text/event-stream" not in (result.getheader("Content-Type") or ""):
-                    seen["rejected"]=True
-                    return self.send(502,{"error":{"message":"Official test provider did not complete"}})
+                import ai_usage
+                with ai_usage.agent_request(uid,'harness',MODEL_ID) as record:
+                    conn.request("POST","/anthropic/v1/messages",json.dumps(body,ensure_ascii=False).encode(),
+                                 {"Content-Type":"application/json","x-api-key":live_key,
+                                  "anthropic-version":"2023-06-01","Accept":"text/event-stream"})
+                    result=conn.getresponse()
+                    out=result.read(250_001)
+                    if result.status!=200 or len(out)>250_000 or "text/event-stream" not in (result.getheader("Content-Type") or ""):
+                        seen["rejected"]=True
+                        return self.send(502,{"error":{"message":"Official test provider did not complete"}})
+                    record(ai_usage.stream_usage(out))
                 return self.send(200,out,"text/event-stream")
-            except OSError:
+            except (OSError,ValueError):
                 seen["rejected"]=True
                 return self.send(502,{"error":{"message":"Official test provider unavailable"}})
             finally:
@@ -240,7 +246,7 @@ def _run(permitted, query, build, authorize, live=False, proxy=""):
         if not live_key:
             raise RuntimeError("missing or disabled local model credential")
     with tempfile.TemporaryDirectory(prefix="hexu-agent-") as d, \
-            ThreadingHTTPServer(("127.0.0.1",0),handler(permitted,query,build,seen,authorize,live_key,proxy)) as http:
+            ThreadingHTTPServer(("127.0.0.1",0),handler(permitted,query,build,seen,authorize,live_key,proxy,account.get())) as http:
         root=Path(d)
         (root/"workspace").mkdir()
         (root/"home").mkdir()

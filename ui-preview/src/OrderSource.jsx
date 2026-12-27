@@ -10,7 +10,7 @@ export function orderStatus(row){
 
 // The order, audit and logistics statuses come from three distinct source fields.
 export function AuditTag({value}){
-  const tone=value==='待审核'?'amber':value==='审核中'?'blue':value==='已审核'?'green':'gray'
+  const tone=value==='待审核'?'amber':value==='审核中'?'info':value==='已审核'?'green':'gray'
   return <Tag tone={tone}>{value||'未提供'}</Tag>
 }
 

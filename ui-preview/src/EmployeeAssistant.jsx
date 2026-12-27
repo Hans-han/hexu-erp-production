@@ -1,4 +1,4 @@
-import AgentPilot from './AgentPilot.jsx'
+const AgentPilot=React.lazy(()=>import('./AgentPilot.jsx'))
 import {canUseFinance,hasModule,sharedAdmin} from './moduleAccess.js'
 import React,{useEffect,useRef,useState} from 'react'
 import {IconSend,IconSparkles} from '@tabler/icons-react'
@@ -296,7 +296,7 @@ export function EmployeeAssistant({initial,session,day,last,close,children,onSec
       apply={(provider,value)=>{secret.current=value;setModel(provider)}}/>}
     {tab==='model'&&!offline&&options.data&&<AIUsage/>}
     {tab==='quick'&&children}
-    {tab==='agent-pilot'&&(session.agent_pilot||session.realAgent)&&<AgentPilot session={session} real={session.realAgent} scoped={session.ad_scoped} role={session.role} live={session.realAgent||session.agent_pilot_live}/>}
+    {tab==='agent-pilot'&&(session.agent_pilot||session.realAgent)&&<React.Suspense fallback={<p>正在打开助手…</p>}><AgentPilot session={session} real={session.realAgent} scoped={session.ad_scoped} role={session.role} live={session.realAgent||session.agent_pilot_live}/></React.Suspense>}
     {options.data&&<div hidden={tab!=='helper'}><Conversation {...{session,day,last,secret,model,link,intake,mappingGuard}} options={options.data} switchTab={select}/></div>}
   </Drawer>
 }

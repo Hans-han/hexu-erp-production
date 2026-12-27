@@ -172,7 +172,14 @@ function InvoiceOrderRows({data,q,day,client,pricing,scope,offset,audit,openDesk
   const entries=data.rows.map(source=>orderInvoiceEntry(source,byId.get(source.line_id)))
   const byStage=entries.filter(e=>filter==='all'||(filter==='eligible'?e.eligible:filter===e.stage))
   const byFacet=entries.filter(e=>matchesInvoiceFilter(e,facet))
-  const shown=meta?byStage.filter(e=>matchesInvoiceFilter(e,facet)):entries
+  const [sortMode,setSortMode]=useEntry(memory,'orderSort','')
+  const [compact,setCompact]=useEntry(memory,'orderCompact',false)
+  const filtered=meta?byStage.filter(e=>matchesInvoiceFilter(e,facet)):entries
+  const shown=!pricing&&sortMode?[...filtered].sort((a,b)=>{
+    const x=a.row[sortMode],y=b.row[sortMode]
+    if(x==null||y==null)return Number(x==null)-Number(y==null)
+    return sortMode==='ordered_at'?String(y).localeCompare(String(x)):y-x
+  }):filtered
   const batchRows=pricing?shown.filter(e=>e.item&&!e.priced&&!e.item.need_lock&&!e.source.suggestion?.batch_block):[]
   const individual=pricing?shown.filter(e=>e.item&&!e.priced&&!e.item.need_lock&&e.source.suggestion?.batch_block).length:0
   const needsPricing=pricing?batchRows.length:byFacet.filter(e=>e.stage==='unpriced').length
@@ -259,6 +266,10 @@ function InvoiceOrderRows({data,q,day,client,pricing,scope,offset,audit,openDesk
           <span role="status" className="sub">正在核对开票进度…</span>}
       </div>
       <div className="row">
+        {!pricing&&<><select aria-label="本页排序" value={sortMode} onChange={e=>setSortMode(e.target.value)}>
+          <option value="">本页 · 原始顺序</option><option value="ordered_at">本页 · 最新下单</option>
+          <option value="sale_cents">本页 · 销售金额从高到低</option><option value="qty">本页 · 数量从多到少</option>
+        </select><Button kind={compact?'soft':'plain'} aria-pressed={compact} onClick={()=>setCompact(!compact)}>紧凑</Button></>}
         <Button kind={configure?'soft':'plain'} className="ow-columns" aria-expanded={configure}
           onClick={()=>configureColumns(!configure)}>显示列</Button>
         {selected.length>0&&<Button kind="link" onClick={()=>pick([])}>清除选择</Button>}
@@ -278,7 +289,7 @@ function InvoiceOrderRows({data,q,day,client,pricing,scope,offset,audit,openDesk
     {problem&&<div className="between lt-tools ow-error" role="alert">{problem}<Button kind="link" onClick={()=>fail('')}>关闭提示</Button></div>}
     {notice&&<div className="between lt-tools ow-receipt" role="status">{notice}<Button kind="link" onClick={()=>notify('')}>知道了</Button></div>}
     {!shown.length?<div className="empty">本页没有符合该状态的商品。<Button kind="link" onClick={clearFilters}>查看本页全部</Button></div>:
-    <div className="table-wrap ow-wrap" data-hidden={hidden.join(' ')}>
+    <div className="table-wrap ow-wrap" data-dense={compact} data-hidden={hidden.join(' ')}>
       <table aria-label="吉客云销售单商品明细">
         <thead><tr>
           <th><label className="ow-select"><input type="checkbox" aria-label="选择本页可申请商品" checked={allSelected}
@@ -339,13 +350,14 @@ function InvoiceOrderRows({data,q,day,client,pricing,scope,offset,audit,openDesk
                 onChange={need=>changeNeed(entry,need)}/>:meta?
                 <PendingOrderEvidence label="原单待核对" row={source} open={reviewEvidence}/>:
                 <Button kind="link" onClick={()=>setDetail(source)}>销售明细</Button>}
+              {item?.status==='pending'&&<small className="sub">{item.timeline?.some(t=>t.label==='财务签收')?'财务已签收':'等待财务签收'}</small>}
               {item&&<OrderProgress downstream {...{entry,finance,run}} saving={!!saving}/>}
             </td>
           </tr>
         })}</tbody>
       </table>
     </div>}
-    {drawer&&<InvoiceRequest {...drawer} close={()=>show(null)} onSaved={()=>{notify(drawer.items.length+' 行申请已提交，等待财务审核。');window.dispatchEvent(new Event('invoice-changed'))}}/>}
+    {drawer&&<InvoiceRequest {...drawer} close={()=>show(null)} onSaved={result=>{notify(drawer.items.length+' 行已进入财务待审核'+(result?.batch?' · '+result.batch:'')+'，可在「查看进度」跟踪签收。');window.dispatchEvent(new Event('invoice-changed'))}}/>}
   </>
 }
 

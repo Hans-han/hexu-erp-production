@@ -50,6 +50,7 @@ class InvoiceMonth(unittest.TestCase):
         self.assertEqual(self.pool()['month_issued']['total'],7800)
         info = dict(title_id=1,kind='专票',name='商品1',amount=6300)
         f.sale('invoice',incoming='商品1',in_no='IN-001',in_qty=3,in_amount=4800,out_qty=3,**info)
+        f.sale('invoice_handoff',reference='TEST-H-X',confirmed=True,evidence='交接凭据')
         f.sale('invoice_issued',out_no='OUT-002',qty=3,confirmed=True,**info)
         month = self.pool()['month_issued']
         self.assertEqual((month['count'],month['total'],month['lines']), (2,14100,2))
@@ -65,12 +66,13 @@ class InvoiceMonth(unittest.TestCase):
         self.assertEqual(api['month_issued'], summary['month_issued'])
         self.assertNotIn('rows',api)
         f.ops.call(SALES+'?view=invoice_summary',expected=403)
-        self.assertEqual(set(summary), {'counts','month_issued'})
+        self.assertEqual(set(summary), {'counts','month_issued','awaiting_receipt'})
         self.assertEqual(summary['month_issued'],dict(month='2026-12',count=1,lines=1,total=7800))
         self.assertEqual(summary['counts']['issued'],dict(count=1,total=7800))
         endpoint = SALES+'?view=invoice_summary'
         via_http = f.fin.call(endpoint)
-        self.assertEqual(set(via_http), {'rights','version','counts','month_issued'})
+        self.assertEqual(set(via_http), {'rights','version','counts','month_issued','awaiting_receipt'})
+        self.assertEqual(via_http['awaiting_receipt'],0)
         self.assertEqual(via_http['month_issued'], summary['month_issued'])
         f.ops.call(endpoint, expected=403)
         f.preview.call(endpoint, expected=403)

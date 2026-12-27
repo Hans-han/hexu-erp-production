@@ -127,7 +127,10 @@ test('四方品名保留现有进项，隐藏其他供方的预填项，实际�
  assert.match(html,/供方和进项品名取自已登记的进项发票/)
  assert.doesNotMatch(html,/其他供方|其他品名|错误销项/)
  const invoice={...saved,title:data.titles[0],kind:'普票',name:row.goods_name,out_qty:3,amount:4500}
- assert.match(render(InvoiceCheck,{...normal,invoice}),/下游发票号码<input[^>]*value=""/)
+ const approved=render(InvoiceCheck,{...normal,invoice})
+ assert.doesNotMatch(approved,/下游发票号码<input/)
+ assert.match(approved,/交接流水号/)
+ assert.match(render(InvoiceCheck,{...normal,invoice:{...invoice,handoff:{reference:'R1'}}}),/下游发票号码<input[^>]*value=""/)
  assert.match(render(IncomingInvoice,{invoice_need:'normal',invoice}),/001-A/)
 })
 

@@ -29,7 +29,7 @@
 .ab-follow{display:flex;gap:6px}
 .ab-follow input{flex:1;min-width:0}
 .ab select{max-width:100%}
-.ab .ab-quote{text-align:left;padding:10px 12px;background:#f2f6ff;color:#2c5186}
+.ab .ab-quote{text-align:left;padding:10px 12px;background:var(--erp-green-surface);color:var(--erp-green-chart)}
 .ab .ab-compare{padding:9px;margin-top:7px;border-radius:8px;background:#fff4e1;color:#7c4514}
 .ab .ab-list{grid-template-columns:minmax(0,1fr)}
 .ab article label>div:first-of-type{flex:1;min-width:0}

@@ -347,7 +347,7 @@ def spec():
     for name in ("ads/profit-preview","ads/profits"):
         paths["/api/"+name]["post"]["description"]=(
             "按产品 product 和账户组合 account_ids 限定范围。未复核差额禁止保存。"
-            "参照期消耗确认为 0 时 policy_pending 为真，scenarios 提供两种七折试算，"
+            "未达到已确认的增速条件或遇到未确认的负增量时 policy_pending 为真，"
             "正式利润及版本为空，政策确认前不可保存。")
     paths["/api/ads/profit-preview"]["post"]["description"] += (
         "传入 algorithm=auto_2026、client、product、account_id（可为空）和 as_of 即可自动试算。"

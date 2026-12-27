@@ -378,6 +378,8 @@ def session_info(row, db=None):
                      preference_scope=fingerprint('stock-filter:' + row['csrf'])[:32])
         if os.getenv('ERP_LOCAL_CONTEXT') in ('sample', 'reports', 'acceptance'):
             prefs['local_context'] = os.environ['ERP_LOCAL_CONTEXT']
+            if prefs['local_context']=='acceptance' and os.getenv('ERP_FINANCE_REHEARSAL')=='1':
+                prefs['finance_rehearsal']=True
             if prefs['local_context']=='acceptance' and os.getenv('ERP_LOCAL_CALENDAR')=='1':
                 prefs['order_calendar']=True
         prefs.update(can_read_products=products.compact_allowed(row,'/api/products/list','GET'),
@@ -824,6 +826,9 @@ def route(environ):
             if environ.get("hexu.real_agent"):
                 from qa import jky_assistant
                 value["real_agent"]=jky_assistant.allowed(db,who)
+                if value["real_agent"] and jky_assistant.full_runtime.automation():
+                    value["report_automation"]=True
+                if jky_assistant.local_rules(): value["local_rules"]=True
             value["local_demo"] = local_demo_allowed(environ)
             if value["local_demo"] and who and os.getenv("ERP_AGENT_PILOT")=="1":
                 import agent_pilot

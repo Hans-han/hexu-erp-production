@@ -141,7 +141,7 @@ export function LiveIndicators({ day, go, inventory, session }) {
       <Metric
         label="销售订单"
         icon={IconShoppingBag}
-        tone="sand"
+        tone="mist"
         value={orderValue}
         note={validDay ? `下单截至 ${validDay} · ${orderNote}` : orderNote}
         onClick={orderClick}
@@ -150,7 +150,7 @@ export function LiveIndicators({ day, go, inventory, session }) {
         <Metric
           label="库存总表"
           icon={IconBox}
-          tone="purple"
+          tone="pine"
           value={stock?.value || '—'}
           note={stockNote}
           onClick={inventory.error ? inventory.retry : ()=>openStock('total')}

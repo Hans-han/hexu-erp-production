@@ -27,6 +27,10 @@ class Corrections(unittest.TestCase):
     def issue(self, amount=6300, **changes):
         args = dict(title_id=1, kind='专票', name=self.case.source[0]['goods_name'], amount=amount,
                     qty=3, out_no='OUT-002', confirmed=True)
+        index=changes.get('index',0)
+        inv=self.case.line(index)['line']['invoice']
+        if inv and not inv.get('handoff'):
+            self.case.sale('invoice_handoff',index,reference='TEST-R-'+str(self.case.line(index)['version']),**self.proof)
         self.case.sale('invoice_issued', **dict(args, **changes))
 
     def test_credit_and_recalculate_sales_pool_no_duplicate_or_private_fields(self):

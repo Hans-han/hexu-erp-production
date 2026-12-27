@@ -81,7 +81,7 @@ dialog.drawer.sales-desk.sd-report{width:min(1140px,100vw)}
 
 .sd-handoff>h3{margin:0 0 .3rem}
 .sd-handoff-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem}
-.sd-handoff-grid article{border:1px solid #dbe4e9;border-radius:10px;padding:.75rem;min-width:0;overflow-wrap:anywhere}
+.sd-handoff-grid article{border:1px solid var(--erp-green-border);border-radius:10px;padding:.75rem;min-width:0;overflow-wrap:anywhere}
 .sd-handoff-grid h4{margin:0 0 .4rem}
 .sd-handoff-grid p{margin:.35rem 0}
 .sd-handoff-target{scroll-margin-top:1rem}

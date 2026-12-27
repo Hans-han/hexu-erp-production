@@ -219,7 +219,7 @@ function OrdersList({initial,scopeClient,clearClient,day,setDay,onDetails}){
     setInput('');setStatus('');setMode('until');setOffset(0)
   }
   const limit=10
-  const statusTag=s=><Tag tone={{已取消:'gray',已完成:'green',待发货:'amber',已发货:'blue'}[s]}>{s}</Tag>
+  const statusTag=s=><Tag tone={{已取消:'gray',已完成:'green',待发货:'amber',已发货:'info'}[s]}>{s}</Tag>
   return <section className="panel">
     <div className="hx-catalogue hx-bar">
       <div className="hx-actions hx-controls">

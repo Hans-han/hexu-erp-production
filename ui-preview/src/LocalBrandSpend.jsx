@@ -9,6 +9,14 @@ const stamp = day => day.slice(5).replace('-', '/')
 const percentage = (cents,total) => cents==null || !total ? '—' : (100*cents/total).toFixed(1)+'%'
 const sum = values => values.some(v=>v!=null) ? values.reduce((a,b)=>a+(b??0),0) : null
 const shownMoney = value => value == null ? '暂无已核金额' : money(value)
+function dayState(day,today,amount,account,evidence,showingAccounts) {
+  if(day>today)return '未到日期'
+  if(amount===0)return '已报零元'
+  if(amount!=null)return day===today&&showingAccounts?'今日未结':account?.unknown?'部分已报':showingAccounts?'千川账户':evidence?.source==='excel'?'Excel 已核':'账户 ID 已核'
+  if(showingAccounts&&account)return '金额待补'
+  if(!showingAccounts&&evidence?.source==='account')return '品牌待核'
+  return '未同步'
+}
 
 function breakdown(rows,index) {
   const groups = new Map()
@@ -22,7 +30,7 @@ function breakdown(rows,index) {
   })).sort(high)
 }
 
-function Report({data, today}) {
+function Report({data, today, openAccounts}) {
   const {days,totals,rows,evidence,accountDaily}=data
   const [index,select]=useState(-1)
   const [query,update]=useState('')
@@ -42,48 +50,66 @@ function Report({data, today}) {
   const visible=groups.filter(g=>g.amount!=null&&(!term||g.brand.toLowerCase().includes(term)||g.items.some(x=>x.payer.toLowerCase().includes(term))))
   const count=totals.filter(v=>v!=null).length
   const label=index===-1?'已核品牌 · '+count+' 天合计':days[index]+' 已核品牌日耗'
-  const accountDays=evidence.filter(item=>item?.source==='account')
+  const coverage=accountCount?mappedCount+' / '+accountCount+' 条账户日报':''
+  const pendingShare=adAmount>0&&accountUnassigned!=null?(100*accountUnassigned/adAmount).toFixed(1)+'%':''
+  const hasPending=accountCount>mappedCount
+  const knownCount=accountCount-missingCount
+  const decisionDate=days[index]
+  const auditDate=decisionDate||days.findLast((_,i)=>accountDaily[i]?.accounts>accountDaily[i]?.mapped)
   const estimates=new Map()
   for (const [i, ev] of evidence.entries()) {
     if (!ev?.estimates || (index>=0 && index!==i)) continue
     for (const [brand,cents] of Object.entries(ev.estimates)) estimates.set(brand,(estimates.get(brand)||0)+cents)
   }
   return <>
-    {showingAccounts&&<section className="lb-account-card" aria-label="千川账户实际日耗">
-      <div className="lb-account-summary">
-       <div><small>{missingCount?'千川账户已知消耗小计':'千川账户已报消耗'}</small><strong>{shownMoney(adAmount)}</strong>
-        <span>{index===-1?seenDays+' / '+days.length+' 天有金额':days[index]}{index>=0&&days[index]===today&&' · 今日未结'}</span></div>
-       <div><small>账户 ID 归属待核金额</small><strong>{shownMoney(accountUnassigned)}</strong>
-        <span>{mappedCount} / {accountCount} 条账户日报有已核品牌绑定</span></div>
-      </div>
-      <p>以上按千川账户原始日报独立展示。待核金额是账户已报消耗的一部分，不是额外费用；账户金额也不与下面的已核品牌金额相加。{missingCount?missingCount+' 条缺金额，未按零处理。':''}{accountScope.some(r=>r.mismatches)?'存在账户回款主体变更或重叠绑定，相关金额待核。':''}{accountScope.some(r=>r.outside_term)?'部分账户不在已核归属有效期内。':''}{accountScope.some(r=>r.mapping_state==='legacy_unverified')?'旧绑定缺生效日期与凭据，不能计为已核品牌。':''}{accountScope.some(r=>r.mapping_state==='invalid')?'账户归属文件未通过校验。':''}{index===-1&&accountDaily[days.indexOf(today)]&&'含今日未结快照，最终金额以日结为准。'}</p>
-    </section>}
     <div className="lb-metrics">
-      <div aria-live="polite">
-        <small>{label}</small>
-        <strong>{shownMoney(total)}</strong>
-        <span>{index===-1?'点击日期查看当天明细':
-          <Button kind="link" onClick={()=>select(-1)}>查看全部已报日期</Button>}</span>
+      {showingAccounts&&<section className="lb-account-card" aria-label="千川账户实际日耗">
+        <div className="lb-account-summary" aria-live="polite">
+          <div className="lb-account-figure"><small>{missingCount?'千川账户消耗 · 已报小计':'千川账户消耗'}</small>
+            <strong>{adAmount==null?'暂无已报金额':money(adAmount)}</strong>
+            <span>{index===-1?seenDays+' / 7 天已报金额':decisionDate}
+              {(index===-1?accountDaily[days.indexOf(today)]!=null:days[index]===today&&accountScope.length>0)&&' · 含今日未结'}</span>
+          </div>
+          <div className="lb-account-coverage">
+            <span className="lb-account-stat">已核品牌绑定 <b>{coverage||'暂无账户日报'}</b></span>
+            <span className="lb-account-stat">待核占已报消耗 <b>{pendingShare||'不适用'}</b></span>
+            {missingCount>0&&<span>{missingCount} 条缺金额，不按零计。</span>}
+          </div>
+        </div>
+        {hasPending&&<details className="lb-account-action"><summary>核对待核账户</summary>
+          {accountUnassigned>0&&accountUnassigned!==adAmount&&<p>已报金额中 {money(accountUnassigned)} 的品牌归属待核。</p>}
+          <p>{knownCount>mappedCount?knownCount-mappedCount+' 条已报金额的账户日报未确认品牌。':''}本页没有逐户待核清单。按账户 ID 核对回款主体、品牌和绑定凭据。</p>
+          {openAccounts&&auditDate&&<Button kind="link" onClick={()=>openAccounts(auditDate)}>查看 {auditDate} 投放账户</Button>}
+          {accountScope.some(r=>r.mismatches)&&<p>包括回款主体变更或冲突的账户。</p>}
+          {accountScope.some(r=>r.outside_term)&&<p>包括不在绑定有效期内的账户。</p>}
+          {accountScope.some(r=>r.mapping_state==='legacy_unverified')&&<p>旧绑定没有生效日期和凭据，尚未计入。</p>}
+          {accountScope.some(r=>r.mapping_state==='invalid')&&<p>账户归属文件未通过校验。</p>}
+        </details>}
+      </section>}
+      <div className="lb-chart-heading"><b>{showingAccounts?'每日账户消耗':'每日已核品牌日耗'}</b>
+        {index===-1?<small>选择日期查看明细</small>:<Button kind="link" onClick={()=>select(-1)}>返回全周</Button>}
       </div>
       <div className="lb-chart" aria-label={showingAccounts?"按日期查看千川账户日耗":"按日期筛选品牌日耗"}>
         {days.map((day,i)=>{
           const amount=chartValues[i]
-          const status=day>today?'未到日期':amount==null?(showingAccounts?'暂无账户金额':'暂无已核品牌数据'):money(amount)
-          const source=showingAccounts?(amount!=null?(day===today?'今日未结':accountDaily[i]?.unknown?'千川小计':'千川账户'):''):evidence[i]?.source==='excel'?'Excel 已核':evidence[i]?.mapped?'账户 ID 已核':''
-          return <button type="button" key={day} data-missing={amount==null} aria-pressed={index===i}
-            title={day+' · '+status} aria-label={day+' · '+status} onClick={()=>select(i===index?-1:i)}>
-            {amount!=null?<i style={{height:Math.max(1,Math.round(amount/max*54))+'px'}}/>:<em>—</em>}
-            <span>{stamp(day)}</span>{source&&<small>{source}</small>}
+          const status=dayState(day,today,amount,accountDaily[i],evidence[i],showingAccounts)
+          const accessible=[day,status,...(amount!=null?[money(amount)]:[])].join(' · ')
+          return <button type="button" key={day} data-day-state={status} aria-pressed={index===i}
+            title={accessible} aria-label={accessible} onClick={()=>select(i===index?-1:i)}>
+            {amount!=null?<i aria-hidden="true" style={{height:Math.max(1,Math.round(amount/max*54))+'px'}}/>:<em aria-hidden="true">—</em>}
+            <span>{stamp(day)}</span><small>{status}</small>
           </button>
         })}
       </div>
     </div>
     <div className="lb-tools">
-      <span>{groups.length} 个品牌 · {rows.length} 个主体记录</span>
+      <div className="lb-verified" aria-live="polite">
+        <small>{label}</small><strong>{shownMoney(total)}</strong>
+      </div>
       <label><IconSearch size={16}/><input type="search" value={query} onChange={e=>update(e.target.value)}
         aria-label="查找品牌或回款主体" placeholder="查找品牌或回款主体"/></label>
     </div>
-    <div className="lb-line lb-head"><span>品牌 / 回款主体</span><span>已报消耗</span><span>占比</span></div>
+    <div className="lb-line lb-head"><span>品牌 / 回款主体</span><span>已核消耗</span><span>占比</span></div>
     {visible.map(group=><details className="lb-group" key={group.brand}>
       <summary className="lb-line">
         <span><IconChevronDown size={15}/><b>{group.brand}</b><small>{group.items.length} 家</small></span>
@@ -96,17 +122,16 @@ function Report({data, today}) {
       </div>)}
     </details>)}
     {!visible.length&&<p className="empty">{term?<>未找到匹配品牌。<Button kind="link" onClick={()=>update('')}>清空搜索</Button></>:'所选日期没有已核准的品牌日耗；空白不按零元计算。'}</p>}
-    {accountDays.length>0&&<p className="lb-caption">千川账户快照已到货，但品牌归属不一定已核。未核金额不进入上方合计。{accountDays.some(x=>x.accounts>x.mapped)&&'部分账户尚无已核的品牌映射。'}</p>}
     {estimates.size>0&&<details className="lb-estimates">
       <summary>按回款主体名称推算（待核，不计入品牌日耗）</summary>
       <p>同名不代表广告账户归属，不能作为结算依据。只列有准确同名记录的部分，其他账户不分配。</p>
       {[...estimates].sort((a,b)=>b[1]-a[1]).map(([brand, cents])=><div className="lb-estimate" key={brand}><span>{brand}</span><strong>{money(cents)}</strong></div>)}
     </details>}
-    <p className="lb-caption">占比仅按所选日期已核品牌金额计算。同一天优先用已校验的 Excel 原表，不重复计入账户快照。</p>
+    <p className="lb-caption">品牌占比按已核品牌合计计算，不叠加账户金额。同日优先用已核 Excel。</p>
   </>
 }
 
-export default function LocalBrandSpend() {
+export default function LocalBrandSpend({openAccounts}={}) {
   const {data,loading,error,retry}=useRead('/api/local-brand-spend')
   const [selected,select]=useState('')
   if (loading) return <p className="sub" role="status">正在核对品牌日耗…</p>
@@ -124,7 +149,7 @@ export default function LocalBrandSpend() {
     duplicate:'发现两份千川账户日报，来源重复。请核准后保留一份，不自动选用或相加。',
     invalid:'千川账户日报未通过读取或校验；金额暂不可确认。',
     out_of_range:'千川账户日报已取得，但当前报告范围没有账户记录。',
-    ready:weekly.accountDaily.some(Boolean)?'千川账户日报已取得。':'千川账户日报已取得，但所选周未报。'
+    ready:weekly.accountDaily.some(Boolean)?'':'千川账户日报已同步，但所选周未同步。'
   })[account.state]
   return <section className="panel local-brand" aria-label="千川品牌日耗">
     <div className="lb-title">
@@ -139,7 +164,7 @@ export default function LocalBrandSpend() {
       {verifiedWeek&&week[0]!==verifiedWeek[0]&&<Button kind="link" onClick={()=>select(verifiedWeek[0])}>跳到最近有已核品牌的一周</Button>}
     </p>}
     {data?.workbook_state==='invalid'&&<p className="lb-week-gap">品牌 Excel 未通过合计校验。已取得的千川账户金额仍独立保留。</p>}
-    <Report key={week[0]} data={weekly} today={today}/>
-    <p className="lb-caption">{report.days.length?'最新来源记录日期：'+report.days.at(-1)+'（不代表所有账户及品牌已核）。':'本机尚未导入品牌日耗。'}</p>
+    <Report key={week[0]} data={weekly} today={today} openAccounts={openAccounts}/>
+
   </section>
 }

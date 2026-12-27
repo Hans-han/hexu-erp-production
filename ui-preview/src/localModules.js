@@ -16,14 +16,13 @@ export const sections=[
   ['销售分析',[['festival','节日大屏'],['dashboard','销售看板'],['analysis','销售仪盘表'],['volume','销售销量统计'],['product-metrics','产品表现']]]]]
 ]
 export const features=sections.flatMap(([section,title,groups])=>groups.flatMap(([group,links])=>links.map(([id,label])=>({section,title,group,id,label}))))
-// Keep legacy routes and saved preferences, but don't advertise unfinished or duplicate workflows.
-const readyOperations=new Set(['catalog','platform-orders'])
+// Keep legacy URLs usable. Only canonical pages belong in the picker.
 const merged=Object.freeze({
  dashboard:'analysis',volume:'analysis','product-metrics':'analysis',festival:'analysis',
  templates:'analysis',indicators:'analysis','fund-board':'fund-report',results:'performance',
 })
 const canonical=id=>Object.hasOwn(merged,id)?merged[id]:id
-export const publishedFeatures=features.filter(f=>canonical(f.id)===f.id&&(f.section!=='operations'||readyOperations.has(f.id)))
+export const publishedFeatures=features.filter(f=>canonical(f.id)===f.id)
 const publishedIds=new Set(publishedFeatures.map(f=>f.id))
 export const isPublishedFeature=id=>publishedIds.has(id)
 export const findFeature=id=>features.find(f=>f.id===id||f.label===id)

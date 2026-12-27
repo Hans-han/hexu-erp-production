@@ -11,6 +11,9 @@ def enabled():
             and not os.getenv('ERP_LOCAL_CONTEXT') and os.getenv('ERP_UNIFIED_ADMIN')!='1'
             and os.getenv('ERP_COMPACT_ONLY')=='1')
 
+def automation():
+    return enabled() and os.environ.get('ERP_REPORT_AUTOMATION')=='1'
+
 def available():
     return enabled() or os.getenv('ERP_LOCAL_CONTEXT')=='acceptance'
 
@@ -79,6 +82,13 @@ def install(app):
     refresh()
     os.environ['ERP_JKY_ORDERS_FILE']=str(source)
     with closing(server.connect()) as db,db:local_books.initialize(db)
+    if automation():
+        from qa import assistant_history, focus, focus_worker
+        with closing(server.connect()) as db,db:
+            assistant_history.initialize(db)
+            focus.init(db)
+        threading.Thread(name='erp-reports',target=focus_worker.loop,
+                         args=(source,threading.Event()),daemon=True).start()
     mounted=acceptance_reports.mount(app,source)
     def run(env,start):
         path=env['PATH_INFO']

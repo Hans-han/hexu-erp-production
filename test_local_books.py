@@ -7,6 +7,7 @@ from pathlib import Path
 from secrets import token_urlsafe
 from tempfile import TemporaryDirectory
 from threading import Barrier
+from urllib.parse import urlencode
 import unittest
 from unittest.mock import patch
 
@@ -190,13 +191,66 @@ class LocalBooks(unittest.TestCase):
         with self.app() as client:
             for payload in [change(dict(ACTION, flag=True)), change(dict(ACTION, done=1)),
                             change(dict(ACTION, created='错误时间')), change(version=False),
-                            change(dict(material, qty=0.0001)), change(dict(material, qty=True)),
+                            change(dict(material, qty=0.0001)), change(dict(material, qty=True)),change(material),
                             change(dict(plan, day='2026-99-99')),
                             dict(book='operations', rows=[ACTION,ACTION], version=0)]:
                 self.assertEqual(post(client, payload, client.token)['status'], 400)
             self.assertEqual(client.call(OPERATIONS), EMPTY)
-            client.call(API, dict(book='operations', rows=[plan,material],version=0))
-            self.assertEqual(client.call(OPERATIONS), dict(rows=[plan,material],version=1))
+            # Legacy records may be read or removed but cannot be created without SKU evidence.
+            with closing(server.connect()) as db, db:
+                db.execute("INSERT INTO local_draft_books SELECT id,'operations',1,? FROM erp_users WHERE name=?",
+                           (json.dumps([material]),local.FULL_USER))
+            self.assertEqual(client.call(OPERATIONS),dict(rows=[material],version=1))
+            client.call(API, dict(book='operations', rows=[plan,material],version=1))
+            self.assertEqual(client.call(OPERATIONS), dict(rows=[plan,material],version=2))
+            client.call(API, dict(book='operations', rows=[plan],version=2))
+            self.assertEqual(client.call(OPERATIONS), dict(rows=[plan],version=3))
+
+    def test_material_units_must_reconcile_but_other_work_survives_changes(self):
+        source=self.snapshot.parent/'stock.json'
+        stock=[dict(ownerId='1',skuId='8',warehouseId='1',warehouseName='一仓',skuBarcode='008',
+                    goodsName='测试品',goodsNo='F3',skuName='10ml',unitName='件',useQuantity=1),
+               dict(ownerId='1',skuId='9',warehouseId='2',warehouseName='二仓',skuBarcode='009',
+                    goodsName='测试辅料',goodsNo='F4',skuName='20ml',unitName='袋',useQuantity=0)]
+        def publish():
+            source.write_text(json.dumps(dict(end=str(snap._now()),rows=stock)))
+            source.chmod(0o600)
+        publish()
+        feature='绑定产品辅料管理'
+        url='/api/local-operations?'+urlencode(dict(feature=feature))
+        with self.app() as c:
+            current=lambda:c.call(url+'&material_refs=1')['refs']
+            refs=current()
+            self.assertEqual(set(refs),{'8','9'})
+            self.assertEqual({r['key']:r['binding_ref'] for r in c.call(url)['rows']},refs)
+            old=dict(feature=feature,action='辅料',id='pair',code='8',material='9',
+                     material_name='测试辅料 · F4 · 20ml',goods_name='测试品',sku='F3',qty=0.001,
+                     unit='件',material_unit='袋',material_ref=refs['9'],source_ref=refs['8'])
+            for invalid in [dict(old,material_unit='箱'),dict(old,unit='个'),dict(old,code='999'),
+                            dict(old,source_ref='x'),dict(old,material_ref='x'),dict(old,material='999')]:
+                self.assertEqual(post(c,change(invalid),c.token)['status'],400)
+            c.call(API,change(old))
+            stock[0]['useQuantity']=500
+            publish()
+            self.assertEqual(current(),refs)
+            stock[1]['unitName']='箱'
+            publish()
+            self.assertNotEqual(current()['9'],refs['9'])
+            self.assertEqual(post(c,change(dict(old,qty=2),1),c.token)['status'],400)
+            plan=dict(id='plan',feature='运营计划',code='own',action='检查库存',
+                      title='查看商品',day='2026-12-25',priority='常规')
+            c.call(API,dict(book='operations',version=1,rows=[old,plan]))
+            new=dict(old,qty=2,material_unit='箱',material_ref=current()['9'])
+            c.call(API,dict(book='operations',version=2,rows=[new,plan]))
+            stock[0]['skuBarcode']='010'
+            publish()
+            self.assertNotEqual(current()['8'],refs['8'])
+            self.assertEqual(post(c,change(dict(new,qty=3),3),c.token)['status'],400)
+            stock.pop()
+            publish()
+            self.assertNotIn('9',current())
+            self.assertEqual(post(c,change(dict(new,source_ref=current()['8']),3),c.token)['status'],400)
+            self.assertEqual(c.call(OPERATIONS),dict(rows=[new,plan],version=3))
 
     def test_book_is_per_user_and_finance_login_has_no_access(self):
         with self.app() as admin:

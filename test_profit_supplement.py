@@ -58,17 +58,18 @@ class SupplementTest(unittest.TestCase):
                          (4900, 4900, 4900))
         self.assertEqual(summary, before["material_summary"])
         self.assertEqual((result["material"], result["growth"], result["increment"], result["total"]),
-                         (245, 733_333, 150_000, 883_578))
-        self.assertEqual((result["customer"], result["profit"]), (1_100_000, -216_422))
+                         (245, None, 150_000, None))
+        self.assertEqual((result["customer"], result["profit"]), (1_100_000, None))
         self.assertIn("试算", result["customer_source"])
         self.assertIsNone(result["version"])
         self.assertIsNone(self.preview()["customer"])
         self.assertEqual(self.db.total_changes, changes)
 
     def test_active_contract_overrides_supplement_including_zero(self):
+        self.feed["days"][BASE["ref_start"]][0]["cost_cents"] = 95_000_000
         self.create_contract()
         original = self.preview()
-        self.assertEqual((original["material"], original["profit"]), (245, -216_422))
+        self.assertEqual((original["material"], original["profit"]), (245, 225_245))
         for rate in (0, 300):
             with self.subTest(rate=rate):
                 result = self.preview(supplement_customer_bps=rate)
@@ -113,17 +114,38 @@ class SupplementTest(unittest.TestCase):
         self.assertTrue(zero["policy_pending"])
         self.assertIsNone(zero["profit"])
         self.assertIsNone(zero["total"])
-        self.assertEqual([s["profit"] for s in zero["scenarios"]], [55_172, 825_172])
+        self.assertEqual((zero["material"], zero["growth"], zero["increment"], zero["customer"]),
+                         (245, None, 1_650_000, 1_100_000))
+        self.assertIsNone(zero["version"])
+        self.assertNotIn("scenarios", zero)
 
     def test_integer_basis_points_including_zero_only(self):
+        self.feed["days"][BASE["ref_start"]][0]["cost_cents"] = 95_000_000
         for rate in (0, 1, 10_000):
             with self.subTest(rate=rate):
                 result = self.preview(supplement_customer_bps=rate)
                 self.assertEqual(result["customer"], rate * 11_000)
-                self.assertEqual(result["profit"], 883_578 - rate * 11_000)
+                self.assertEqual(result["profit"], 1_325_245 - rate * 11_000)
         for rate in (None, False, True, -1, 10_001, 50_000, 0.5, 100.0, "100", [], {}):
             with self.subTest(rate=rate), self.assertRaisesRegex(ValueError, "整数基点"):
                 self.preview(supplement_customer_bps=rate)
+
+    def test_two_part_is_not_full_profit_even_with_contract_or_materials(self):
+        self.create_contract()
+        before = self.preview(rebate_basis="growth_increment")
+        self.assertEqual((before["customer"], before["growth"], before["increment"]),
+                         (1_100_000, None, 150_000))
+        self.assertTrue(before["policy_pending"])
+        self.assertIsNone(before["total"])
+        self.feed["days"][BASE["ref_start"]][0]["cost_cents"] = 95_000_000
+        result = self.preview(rebate_basis="growth_increment")
+        self.assertEqual((result["customer"], result["growth"], result["increment"], result["total"]),
+                         (1_100_000, 1_100_000, 225_000, 1_325_000))
+        self.assertFalse(result["policy_pending"])
+        for key in ("material", "profit", "version"):
+            self.assertIsNone(result[key])
+        self.assertNotIn("material_summary", result)
+        self.assertNotIn("scenarios", result)
 
     def test_cannot_mix_manual_fields_or_save(self):
         for field in ("quality_bps", "first_bps", "customer_bps", "customer_amount", "material_rows",

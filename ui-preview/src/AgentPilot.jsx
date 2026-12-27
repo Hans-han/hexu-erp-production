@@ -1,3 +1,5 @@
+import {dayGroup,displayTime} from './historyDays.js'
+import './employeeAssistant.css'
 import AgentBrand from './AgentBrand.jsx'
 import React,{useEffect,useRef,useState} from 'react'
 import {Button,Tag} from './ui.jsx'
@@ -6,6 +8,8 @@ import AgentResult from './AgentResult.jsx'
 import AgentKeyPanel from './AgentKeyPanel.jsx'
 import {IconPaperclip,IconSparkles,IconX} from '@tabler/icons-react'
 
+const AgentUsage=React.lazy(()=>import('./AgentUsage.jsx'))
+const Brief=React.memo(React.lazy(()=>import('./Brief.jsx')))
 const fileLimit=2*1024*1024
 const fileTypes=/\.(xlsx|png|jpe?g)$/i
 const imageTypes=new Set(['image/png','image/jpeg'])
@@ -29,10 +33,18 @@ function AttachmentPreview({image}){
 
 const examples=['本周演示品牌A每天广告消耗','哪几天没同步？','查订单 DEMO-1001','查库存 DEMO-SKU','查 DEMO-SKU 的成本价']
 
-export default function AgentPilot({session,real=false,scoped=false,role,live=false}){
+export default function AgentPilot({session,previewDesk,docked=false,real=false,scoped=false,role,live=false}){
+ const multi=real&&(session.localContext==='acceptance'||session.reportAutomation===true)
+ const attachments=multi&&session.localContext!=='acceptance'?false:multi?role==='admin'||session.modules?.includes('materials'):!docked&&!session?.full_suite&&!(real&&role==='sales')
+ const [history,showHistory]=useState(null), [search,setSearch]=useState('')
+ const [usage,setUsage]=useState(false)
  const [work,setWork]=useState(null)
  const [question,setQuestion]=useState(''),[turns,setTurns]=useState([]),[error,setError]=useState(''),[busy,setBusy]=useState(false)
  const [file,setFile]=useState(null)
+ const thread=useRef(null)
+ useEffect(()=>{
+  if(docked&&thread.current)thread.current.scrollTop=thread.current.lastElementChild?.offsetTop||0
+ },[turns,busy,error,docked])
  const context=useRef(null), request=useRef(null),fileInput=useRef(null)
  function removeFile(){setFile(null);if(fileInput.current)fileInput.current.value=''}
  function pickFile(event){
@@ -61,17 +73,66 @@ export default function AgentPilot({session,real=false,scoped=false,role,live=fa
    setError(e.message)
   }finally{if(request.current===ticket){request.current=null;setBusy(false)}}
  }
+ async function recall(brief,ref='',options={}){
+  if(request.current)return
+  const ticket=new AbortController();request.current=ticket;setBusy(true);setError('')
+  try{
+   const data=await post('/api/agent/chat',{brief,ref,...options},{signal:ticket.signal})
+   if(ticket.signal.aborted)return
+   if(brief==='restore'){
+    context.current=null;setTurns(old=>[...old.slice(-7),{text:data.question,result:data}]);showHistory(null)
+   }else if(brief==='star'||brief==='delete'){
+    if(brief==='delete')setTurns(old=>old.filter(turn=>turn.result.ref!==ref))
+    showHistory(old=>old&&({...old,history:old.history.flatMap(h=>h.id!==ref?[h]:brief==='delete'||old.stars?[]:[{...h,star:!h.star}])}))
+   }else{
+    if(brief==='clear'){setTurns([]);context.current=null;setSearch('')}
+    showHistory({...data,stars:!!options.stars,search:options.search||'',history:options.before?[...history.history,...data.history]:data.history})
+   }
+  }catch(e){if(!ticket.signal.aborted){if([403,401].includes(e.status)){clear();showHistory(null)}setError(e.message)}}
+  finally{if(request.current===ticket){request.current=null;setBusy(false)}}
+ }
  async function ask(text){
   if(request.current||!text.trim())return
-  if(real&&/开票|核对|检验|按品牌|档案差异|品牌异常|核价转办/.test(text)&&!/成本|利润|毛利|供货价|底价|进价|改价|库存|物流|cost/i.test(text)){
+  const direct=real&&docked&&/^(?:请|帮我|请帮我)?(?:打开|跳转到?|进入|去|查看)?(?:批量核价|核价|批量开票)(?:页面|模块|预览|工作台)?[。！]?$/.test(text.trim())
+  const daily=multi&&text.trim().match(/^每天\s*(早上|上午|下午|晚上)?\s*([01]?\d|2[0-3])(?:[:：]([0-5]\d)|点(半|[0-5]?\d分?)?)\s*[,，]?\s*/)
+  let suggestedTime=''
+  if(daily){
+   const hour=Number(daily[2]),minute=daily[3]||(daily[4]==='半'?30:parseInt(daily[4])||0)
+   if(daily[1]&&(hour>12||hour===0)){setError('请用 24 小时制填写时间，例如每天 14:30。');return}
+   const h=daily[1]?hour%12+(['下午','晚上'].includes(daily[1])?12:0):hour
+   suggestedTime=[h,minute].map(n=>String(n).padStart(2,'0')).join(':')
+  }
+  const prev=turns.at(-1)?.result?.ref
+  const follow=prev&&/这批|这些|上面|刚才|继续|改成|改为|换成|只看|再|按|导出|做成|生成|画|报告|下载|开票资料|开票信息|饼图|柱状图|折线图|热力图|表格|摘要|PDF|Excel/i.test(text)
+  const topic=text.normalize('NFKC').replace(/[\s?。,，!、]+/g,'')
+  const finance=real&&session?.localContext==='acceptance'&&(
+   /财务待审|待审核?(?:的)?(?:工单|开票|发票)|(?:开票|发票)(?:申请)?(?:的)?待审|财务审核|开票预检|财务校对|开票前校对|送审|推给财务|推送到?财务|报价差异|客户报价|客户专属价|价格档案|报价匹配|报价和退款|报价与退款|退款差异|退款初筛|退款校对|退款成功|退款匹配|退款和报价|退款与报价|售后差异/.test(topic)||
+   (!/订单|销售单|吉客云/.test(topic)&&/待审核?(?:为什么|为何|怎么|是|为|有|数量)/.test(topic)))
+  const brief=multi&&!direct&&!finance&&!/核价|转办|档案差异|品牌异常|物流|广告|千川|库存|成本|核对|检验|开票申请/.test(text)&&
+    (follow||/订单|销售额|销售金额|经营|品牌|业绩|开票信息|开票资料|开票明细|销量|单量/.test(text))
+  if(real&&docked&&/^(?:把)?(?:这批|这组|这些订单|刚才的订单)(?:订单)?(?:去|跳转|批量)?核价$/.test(text.trim())){
+   const ids=turns.at(-1)?.result?.pricing_lines
+   if(role!=='admin'||!ids?.length){setError(role==='sales'?'请在品牌工作台转管理员核价。':'请先筛选订单明细。');return}
+   previewDesk('batch',ids);setQuestion('');return
+  }
+  if(real&&!brief&&!direct&&!finance&&/这批|这组|这些订单/.test(text)&&/开票/.test(text)){
+   setError('当前明细尚未核验开票条件。请按品牌选择可申请行，财务批量开票仅处理已审核申请。');return
+  }
+  if(real&&!direct&&!finance&&/开票|核价/.test(text)&&/直接开|提交|确认|修改|删除|写入|自动/.test(text)){
+   setError('只能打开预览，不能通过对话提交或修改。');return
+  }
+  if(real&&!brief&&!direct&&!finance&&/开票|核对|检验|按品牌|档案差异|品牌异常|核价转办/.test(text)&&!/成本|利润|毛利|供货价|底价|进价|改价|库存|物流|cost/i.test(text)){
    setWork({text});setQuestion('');return
   }
   const ticket=new AbortController();request.current=ticket
   setBusy(true);setError('')
   try{
-   const result=await post('/api/agent/chat',{message:text.trim(),...(context.current?{context:context.current}:{})},{signal:ticket.signal})
+   const result=await post('/api/agent/chat',brief?{brief:'ask',message:daily?text.trim().slice(daily[0].length).replace('报表','报告'):text.trim(),ref:follow&&!daily?prev:''}:{message:text.trim(),...(!finance&&context.current?{context:context.current}:{})},{signal:ticket.signal})
    if(ticket.signal.aborted)return
-   if(result.context)context.current=result.context
+   if(brief&&suggestedTime&&result.card)result.suggestedTime=suggestedTime
+   showHistory(null);context.current=result.context||null
+   if(direct&&role==='admin'&&['pricing_preview','invoice_preview'].includes(result.preview))
+    previewDesk(result.preview==='pricing_preview'?'batch':'bulk')
    setTurns(old=>[...old.slice(-7),{text,result}]);setQuestion('')
   }catch(e){
    if(ticket.signal.aborted)return
@@ -82,30 +143,59 @@ export default function AgentPilot({session,real=false,scoped=false,role,live=fa
  const detail='把订单 DEMO-1001 的明细列成表'
  const latest=turns.at(-1)?.result?.card
  const salesOnly=real&&role==='sales'
- const suggestions=salesOnly?['我的订单','把订单状态做成图表','待审核订单','审核中订单']:real?['最近10行销售单明细','画订单审核状态分布图','画千川广告日耗趋势','发货在途物流','查商品库存','最新订单成本']:role==='sales'?[detail,examples[2]]:[...examples.slice(0,scoped?1:5).filter(text=>text!==examples[1]),...(!scoped?[detail]:[]),
+ const suggestions=salesOnly?['订单明细','把订单状态做成图表','待审核订单','审核中订单']:real?[...(session?.localContext==='acceptance'&&role==='admin'?['财务待审核有多少行','客户报价差异','退款差异怎么处理']:[]),'最近10行销售单明细','画订单审核状态分布图','画千川广告日耗趋势','发货在途物流','查商品库存','最新订单成本']:role==='sales'?[detail,examples[2]]:[...examples.slice(0,scoped?1:5).filter(text=>text!==examples[1]),...(!scoped?[detail]:[]),
   ...(live&&role==='admin'?['用吉客云本地快照列出一笔订单','核验吉客云 CLI 连接','核验千川 MCP 连接']:[])]
  if(real&&work)return <AgentBrand session={session} text={work.text} close={()=>setWork(null)}/>
  return <section className="stack ea-conversation agent-chat" aria-label="Agent 对话试点">
   <div className="agent-top">
-   <div className="between"><div className="agent-identity"><span className="agent-sparkle"><IconSparkles size={17} aria-hidden="true"/></span><strong>Agent 对话</strong> <Tag tone="blue">只读</Tag></div>
-    {turns.length>0&&<Button kind="link" onClick={clear}>清空对话</Button>}</div>
-   <small>{session?.full_suite?'ERP 数据查询 · 按当前账号权限读取，支持品牌筛选和核价转办。':real?'DeepSeek V4.1 Flash · 只读。仅发送受控查询类别，单号、金额和结果留在本机。':live?'真实 DeepSeek API · 测试账套。标明来源的 ERP 快照只在本机处理。':'本机 Harness · 模拟账套。'} {real?'请勿在对话中输入密钥。':'请勿输入真实业务数据或密钥。'}</small>
+   <div className="between"><div className="agent-identity"><span className="agent-sparkle"><IconSparkles size={17} aria-hidden="true"/></span><strong>{docked?'按账号权限查询':'Agent 对话'}</strong> <Tag tone="info">只读</Tag></div>
+    {turns.length>0&&<Button kind="link" onClick={clear}>{multi?'清屏':'清空对话'}</Button>}</div>
+   <small>{session?.localRules?'本地规则查询 · 吉客云历史数据，未调用外部模型。':session?.full_suite?'ERP 数据查询 · 按当前账号权限读取，支持品牌筛选和核价转办。':real?'DeepSeek · 仅传查询类别与展示关键词。订单、金额和附件留在本机。':live?'真实 DeepSeek API · 测试账套。标明来源的 ERP 快照只在本机处理。':'本机 Harness · 模拟账套。'} {real?'请勿在对话中输入密钥。':'请勿输入真实业务数据或密钥。'}</small>
   </div>
-  {real&&<button className="ab-entry" disabled={busy} onClick={()=>setWork({text:''})}>品牌与核价工作台 <span>看差异 · 转办 · 开票 →</span></button>}
-  {!session?.full_suite&&live&&role==='admin'&&<AgentKeyPanel/>}
-  {!turns.length&&<div className="agent-start">
+  {multi&&session.localContext==='acceptance'&&usage&&<React.Suspense fallback={<small>加载用量…</small>}><AgentUsage close={()=>setUsage(false)}/></React.Suspense>}
+  {multi&&<div className="br-history">
+   <button disabled={busy} onClick={()=>history?showHistory(null):(setSearch(''),recall('list'))}>{history?'收起历史':'历史与收藏'}</button>
+   <button disabled={busy} onClick={()=>{clear();setQuestion('');showHistory(null)}}>新对话</button>
+   {session.localContext==='acceptance'&&<button disabled={busy} onClick={()=>setUsage(true)}>用量与费用</button>}
+   {history&&<>
+    <small>仅自己可见 · 打开报表自动更新，固定日期不变</small>
+    <form onSubmit={e=>{e.preventDefault();recall('list','',{stars:history.stars,search})}}>
+     <input aria-label="搜索历史" placeholder="搜索历史问题" maxLength={160} value={search} onChange={e=>setSearch(e.target.value)}/>
+     <button disabled={busy}>搜索</button>
+     <button type="button" disabled={busy} aria-pressed={history.stars} onClick={()=>recall('list','',{stars:!history.stars,search})}>{history.stars?'看全部':'只看收藏'}</button>
+    </form>
+    {!history.history.length&&!history.before&&<small>{history.search?'没有匹配记录':history.stars?'暂无收藏':'暂无记录'}</small>}
+    {history.history.map((h,i)=><React.Fragment key={h.id}>
+     {(!i||dayGroup(h.created)!==dayGroup(history.history[i-1].created))&&<strong className="br-day">{dayGroup(h.created)}</strong>}
+     <div>
+     <button aria-label={h.star?'取消收藏':'收藏'} disabled={busy} onClick={()=>recall('star',h.id)}>{h.star?'★':'☆'}</button>
+     <button disabled={busy} onClick={()=>recall('restore',h.id)}>{h.text}<small>{displayTime.format(new Date(h.created))}</small></button>
+     <button aria-label="删除此条历史" disabled={busy} onClick={()=>window.confirm('删除这条记录及其收藏？已存入资料空间的文件会保留。')&&recall('delete',h.id)}>×</button>
+    </div></React.Fragment>)}
+    {!!history.before&&<button disabled={busy} onClick={()=>recall('list','',{before:history.before,stars:history.stars,search:history.search})}>加载更早记录</button>}
+    {!history.stars&&!history.search&&!!history.history.length&&<button disabled={busy} onClick={()=>window.confirm('删除本账号当前权限范围的全部未收藏记录？收藏和资料空间会保留。')&&recall('clear')}>清除未收藏记录</button>}
+   </>}
+  </div>}
+  {real&&(!multi||!turns.length)&&<button className="ab-entry"  disabled={busy} onClick={()=>setWork({text:''})}>品牌与核价工作台 <span>看差异 · 转办 · 开票 →</span></button>}
+  {!docked&&!session?.localRules&&!session?.full_suite&&live&&role==='admin'&&<AgentKeyPanel/>}
+  {multi&&<div className="br-tabs">{(turns.at(-1)?.result?.ref?['换成柱状图','给我这批订单明细表格','生成经营报告',...(salesOnly?[]:['整理这批开票资料'])]:['待审核订单按品牌销售额做饼图','近30天订单数趋势','整理订单摘要']).map(cmd=><button key={cmd} disabled={busy} onClick={()=>ask(cmd)}>{cmd}</button>)}</div>}
+  {real&&docked&&(!multi||!turns.length)&&<div className="row ea-examples">{(salesOnly?['筛选待审核订单','审核中订单']:['筛选待审核订单','打开核价',...(role==='admin'&&session?.localContext==='acceptance'?['开票预检']:[]),'打开批量开票']).map(cmd=><Button key={cmd} kind="soft" disabled={busy} onClick={()=>ask(cmd)}>{cmd}</Button>)}</div>}
+  {!turns.length&&!(multi&&docked)&&<div className="agent-start">
    <h3>{salesOnly?'查询授权范围内的订单':real?'查询吉客云订单、物流和库存':'在对话里查数、看表、继续追问'}</h3>
-   <p>{salesOnly?'可按单号、网店单号或「商品名称」查明细，也可把本人订单状态画成图。只显示已授权订单。':real?'可以直接说想看什么表或什么图，例如「画订单审核状态分布图」。订单明细默认显示前 10 行。':role==='sales'?'查看你负责的订单明细，再按状态筛选或按数量排序。':'可查订单、广告日耗与已授权数据。金额和合计由 ERP 计算。'}</p>
+   <p>{salesOnly?'可按单号、网店单号或「商品名称」查明细，也可画状态图。结果按本人或共享订单池的授权范围显示。':real?'可以直接说想看什么表或什么图，例如「画订单审核状态分布图」。订单明细默认显示前 10 行。':role==='sales'?'查看你负责的订单明细，再按状态筛选或按数量排序。':'可查订单、广告日耗与已授权数据。金额和合计由 ERP 计算。'}</p>
    <div className="row ea-examples">{suggestions.map(text=><Button key={text} kind="soft" disabled={busy} onClick={()=>ask(text)}>{text}</Button>)}</div>
   </div>}
-  <div className="agent-thread" aria-live="polite">
+  <div className="agent-thread" ref={thread} style={docked?{position:"relative"}:undefined} aria-live="polite">
    {turns.map(({text,result},index)=><article className="ea-turn stack" key={index}>
     <p className="ea-question">{text}</p><p className="ea-answer">{result.answer}</p>
+    {previewDesk&&role==='admin'&&result.pricing_lines?.length>0&&<Button kind="soft" disabled={busy} onClick={()=>previewDesk('batch',result.pricing_lines)}>核价这 {result.pricing_lines.length} 行</Button>}
+    {previewDesk&&role==='admin'&&result.finance_review&&<Button kind="soft" disabled={busy} onClick={()=>previewDesk('pool')}>查看财务待审核</Button>}
     {result.image&&<AttachmentPreview image={result.image}/>}
-    {result.card&&<AgentResult card={result.card} preferChart={/画.*图|图表|趋势|折线|柱状|柱形|分布图/.test(text)}/>}
+    {result.card?.kind==='brief'&&<React.Suspense fallback={<small>正在排版…</small>}><Brief result={result} session={session}/></React.Suspense>}
+    {result.card&&result.card.kind!=='brief'&&<AgentResult card={result.card} preferChart={/画.*图|图表|趋势|折线|柱状|柱形|分布图/.test(text)}/>}
     {real&&result.runtime==='harness-real'&&result.model_version==='DeepSeek-V4.1-Flash-1214'&&<small className="agent-file-note">DeepSeek V4.1 Flash · Harness · ERP 本机数据</small>}
    </article>)}
-   {busy&&<p role="status" className="agent-working">正在核对权限并读取数据…</p>}
+   {busy&&<p role="status" className="agent-working">{history?'正在读取本机记录…':real&&!session.localRules&&!session.full_suite?'正在通过 DeepSeek 核对查询类型…':'正在核对权限并读取数据…'}<button type="button" onClick={()=>{request.current?.abort();request.current=null;setBusy(false)}}>取消</button></p>}
    {error&&<p className="ea-alert" role="alert">{error}</p>}
   </div>
   <div className="agent-compose">
@@ -114,13 +204,13 @@ export default function AgentPilot({session,real=false,scoped=false,role,live=fa
    <div className={'agent-compose-glow'+(busy?' is-busy':'')}>
     <form className="ea-entry" onSubmit={e=>{e.preventDefault();file?upload(file):ask(question)}}>
      <input ref={fileInput} type="file" hidden accept=".xlsx,.png,.jpg,.jpeg" aria-label="选择附件文件" onChange={pickFile}/>
-     {!session?.full_suite&&!salesOnly&&<Button kind="soft" className="agent-attach" aria-label="添加附件" title="添加 Excel 或图片" disabled={busy} onClick={()=>fileInput.current?.click()}><IconPaperclip size={18} aria-hidden="true"/></Button>}
-     <input autoComplete="off" aria-label="Agent 问题" value={question} maxLength={160} onChange={e=>setQuestion(e.target.value)} disabled={!!file} placeholder={file?'附件处理完成后可继续查数':salesOnly?'查本人订单，或让助手画状态图':real?'例如：画千川广告日耗趋势':'输入查询，或接着追问'}/>
+     {attachments&&<Button kind="soft" className="agent-attach" aria-label="添加附件" title="添加 Excel 或图片" disabled={busy} onClick={()=>fileInput.current?.click()}><IconPaperclip size={18} aria-hidden="true"/></Button>}
+     <input autoComplete="off" aria-label="Agent 问题" value={question} maxLength={160} onChange={e=>setQuestion(e.target.value)} disabled={!!file||busy} placeholder={file?'附件处理完成后可继续查数':multi?'问订单、画图或生成报告…':salesOnly?'查授权订单，或让助手画状态图':real?'例如：画千川广告日耗趋势':'输入查询，或接着追问'}/>
      <Button kind="primary" type="submit" disabled={busy||(!file&&!question.trim())}>{busy?'查询中…':file?'处理附件':'查询'}</Button>
     </form>
     {file&&<div className="agent-file-chip"><span>{file.name}</span><Button kind="link" aria-label="移除附件" disabled={busy} onClick={removeFile}><IconX size={15} aria-hidden="true"/></Button></div>}
    </div>
-   {!session?.full_suite&&!salesOnly&&<small className="agent-file-note">Excel（.xlsx）、PNG、JPEG · 每次 1 个，最大 2 MiB · 本机预览与汇总，不发给模型。图片可预览，若本机识别可用则补充文字。</small>}
+   {attachments&&<small className="agent-file-note">Excel（.xlsx）、PNG、JPEG · 每次 1 个，最大 2 MiB · 本机预览与汇总，不发给模型。图片可预览，若本机识别可用则补充文字。</small>}
   </div>
  </section>
 }

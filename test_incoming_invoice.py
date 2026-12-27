@@ -152,6 +152,7 @@ class IncomingInvoices(unittest.TestCase):
         f.sale('invoice',1,title_id=1,kind='专票',name='商品2',amount=7800,out_qty=3,
                in_no='OTHER', in_qty=3,in_amount=4800,incoming='商品2')
         params = dict(title_id=1,kind='专票',name='商品2',amount=7800,qty=3,confirmed=True)
+        f.sale('invoice_handoff',1,reference='TEST-H-X',confirmed=True,evidence='交接凭据')
         f.sale('invoice_issued',1,expected=400,out_no='out-1',**params)
         f.sale('invoice_issued',1,out_no='OUT-2',**params)
         self.save(expected=400,in_no='OUT-2',correction_reason='与实票冲突')

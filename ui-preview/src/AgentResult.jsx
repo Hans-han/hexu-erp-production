@@ -42,7 +42,7 @@ export default function AgentResult({card,preferChart=false}){
    </div>}
   </div>
   {card.metrics?.length>0&&<dl className="agent-metrics">{card.metrics.map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}
-  {card.filter&&<p className="agent-filter"><Tag tone="blue">{card.filter}</Tag></p>}
+  {card.filter&&<p className="agent-filter"><Tag tone="info">{card.filter}</Tag></p>}
   {showChart?(chart?<AgentChart chart={chart}/>:<SpendChart rows={card.rows}/>):<div className="agent-table-scroll">
    <table aria-label={card.title}>
     <thead><tr>{card.columns.map(key=><th key={key} scope="col">{key}</th>)}</tr></thead>

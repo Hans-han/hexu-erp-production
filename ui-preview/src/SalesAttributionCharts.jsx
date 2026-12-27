@@ -1,4 +1,5 @@
 import React from 'react'
+import {recentCollectedWindow} from './salesTrendWindow.mjs'
 import {money} from './ui.jsx'
 import './salesAttributionViz.css'
 
@@ -92,7 +93,7 @@ export function timeline(days,first,last,explicit=false){
  }
  return {points:[...buckets.values()].map(r=>({...r,partial:r.value!=null&&(r.partial||r.known<r.expected)})),weekly}
 }
-function Trend({days,first,last,explicit}){
+function Trend({days,first,last,explicit,recent}){
  const {points,weekly}=timeline(days,first,last,explicit)
  const values=points.filter(r=>r.value!=null)
  if(!values.length)return <p className="ls-note">没有可核的下单日金额，暂不绘制走势。</p>
@@ -123,14 +124,15 @@ function Trend({days,first,last,explicit}){
    </svg>
    <div className="sav-dates"><time>{points[0].day}</time><time>{points.at(-1).through}</time></div>
   </div>
-  <p className="ls-note">{!explicit?'仅走势图取最近 30 天，不改变公司合计口径。':''}{weekly?'橙点是覆盖不全的已知小计，不连入完整折线；周内缺失不补零。':'橙点是覆盖不全的已知小计，不连入完整折线；无可核明细不补零。'}</p>
+  <p className="ls-note">{recent?'默认显示最近连续已采区间（最多 30 天），不改变汇总口径。':!explicit?'暂无已验证的连续采集区间；走势图最多显示最近 30 天。':''}{weekly?'橙点是覆盖不全的已知小计，不连入完整折线；周内缺失不补零。':'橙点是覆盖不全的已知小计，不连入完整折线；无可核明细不补零。'}</p>
  </div>
 }
 export default function SalesAttributionCharts({data,from,to,owner}){
  const partial=!!data.total?.sale_missing||!!data.undated?.lines||data.coverage_window?.state!=='covered'||!data.coverage_window?.archive
+ const recent=!(from||to)?recentCollectedWindow(data.coverage_window?.collected_dates):null
  return <section className="sav-grid" aria-label="销售归因图表">
   <Box id="sa-pie" title="完成销售归属"><Pie rows={data.rows} total={data.total} owner={owner} partial={partial}/></Box>
-  <Box id="sa-trend" title="完成销售走势（仅走势窗口）"><Trend days={data.days} first={from||data.first} last={to||data.last} explicit={!!(from||to)}/></Box>
+  <Box id="sa-trend" title="完成销售走势（仅走势窗口）"><Trend days={data.days} first={recent?.first||from||data.first} last={recent?.last||to||data.last} explicit={!!(recent||from||to)} recent={recent}/></Box>
   <Box id="sa-rank" title="品牌销售贡献排行"><Ranking rows={data.rows} partial={partial}/></Box>
   <section className="ls-viz-card sav-heat-card" aria-labelledby="sales-brand-heat-title"><h3 id="sales-brand-heat-title">销售 × 品牌热力图</h3><Heat rows={data.rows} partial={partial}/></section>
  </section>

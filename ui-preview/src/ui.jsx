@@ -13,7 +13,17 @@ export function Button({kind='plain',className='',...rest}){
 }
 export function Tag({tone='gray',children,className=''}){return <span className={'tag tag-'+tone+' '+className}>{children}</span>}
 export function Tabs({options,value,onChange,label='切换视图'}) {
- return <nav className="tabs" aria-label={label}>{options.map(([key,name])=><button type="button" key={key} aria-current={key===value?'page':undefined} className={key===value?'active':''} onClick={()=>onChange(key)}>{name}</button>)}</nav>
+ const nav=useRef(null)
+ React.useLayoutEffect(()=>{
+  const rail=nav.current
+  const active=rail?.querySelector('[aria-current="page"]')
+  if(!active)return
+  const outer=rail.getBoundingClientRect(), inner=active.getBoundingClientRect()
+  // Scroll only the horizontal strip. Never jump the page to a tab on load.
+  if(inner.left<outer.left)rail.scrollLeft+=inner.left-outer.left-4
+  else if(inner.right>outer.right)rail.scrollLeft+=inner.right-outer.right+4
+ },[value])
+ return <nav ref={nav} className="tabs erp-section-tabs" aria-label={label}>{options.map(([key,name])=><button type="button" key={key} aria-current={key===value?'page':undefined} className={key===value?'active':''} onClick={()=>onChange(key)}>{name}</button>)}</nav>
 }
 export function Modal({children,onClose,drawer=false,title,className=''}){
  const ref=useRef(null);

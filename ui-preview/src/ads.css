@@ -106,7 +106,7 @@
 .ab-breakdown{display:grid;align-content:center;gap:16px;flex:1;min-height:144px;font-size:13px}
 .ab-track{height:9px;border-radius:6px;background:#eef4f1;margin-top:3px;overflow:hidden}
 .ab-track i{display:block;height:100%;background:#237f69;border-radius:inherit}
-.ab-breakdown>div+div i{background:#608fbd}
+.ab-breakdown>div+div i{background:var(--erp-green-mid)}
 .ab-list-head{padding:14px 20px 0}
 .ab-list-head .tabs{border:0}
 .ab-list-head .btn{margin-bottom:9px}
@@ -167,3 +167,6 @@
 .ab-metrics button:only-child{max-width:16rem}
 .ab-verified-components{display:flex;flex-wrap:wrap;gap:.35rem 1rem;padding:0 20px .45rem;color:#476259;font-size:.78rem}
 .ab-verified-components small{color:var(--muted)}
+
+.ax-pages{justify-content:flex-end;flex-wrap:wrap;padding:10px 12px;border-top:1px solid var(--line)}
+.ax-pages small{color:var(--muted);margin-inline-end:auto}

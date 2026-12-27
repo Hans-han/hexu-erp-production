@@ -77,6 +77,16 @@ class PlatformFees(unittest.TestCase):
         self.preview([dict(second, ref='pf-0')], expected=400)
         self.assertEqual(self.read()['summary']['pending'], 1)
 
+    def test_corrected_reference_frees_old_number_only(self):
+        self.price(1)
+        first,second=self.entries
+        self.f.fin.call(SALES,self.preview([first]))
+        row=self.read(q='PF-0')['rows'][0]
+        correction=dict(first,line_id=row['line_id'],prior_id=row['fee']['id'],ref='PF-NEW',reason='原流水号有误')
+        self.f.fin.call(SALES,self.preview([correction]))
+        self.preview([dict(second,ref='pf-new')],expected=400)
+        self.f.fin.call(SALES,self.preview([dict(second,ref='pf-0')]))
+
     def test_append_only_revision_and_drift(self):
         first = self.entries[0]
         self.f.fin.call(SALES, self.preview([first]))

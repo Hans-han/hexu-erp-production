@@ -33,14 +33,18 @@ test('缺日报或账户时不补零，重复 ID 只汇总一次',()=>{
   }
   assert.equal(cost([a,a],LAST_DAY),4929282)
   assert.equal(mtd([a,a],LAST_DAY),73500000)
-  assert.equal(period([a,a],LAST_DAY).bonus,309167)
+  assert.deepEqual(period([a,a],LAST_DAY),period([a],LAST_DAY))
+  assert.equal(period([a,a],LAST_DAY).incrementBonus,52500)
 })
 
 test('对客扣点不改变平台合计，客户合计先合并消耗再封顶',()=>{
   const ids=idsOf(clients[0])
-  assert.equal(period(ids,LAST_DAY,null,'0.5').bonus,655892)
+  const combined=period(ids,LAST_DAY,null,'0.5')
+  assert.equal(combined.incrementBonus,108861)
+  assert.equal(combined.bonus,null) // Aggregate is below 15%, though a single account qualifies.
+  assert.equal(combined.bonus,period(ids,LAST_DAY).bonus)
   assert.equal(period(ids,LAST_DAY,null,'500').profit,null)
-  assert.notEqual(period(ids,LAST_DAY).bonus,ids.reduce((s,id)=>s+period([id],LAST_DAY).bonus,0))
+  assert.ok(ids.some(id=>period([id],LAST_DAY).bonus>0))
 })
 
 test('天数无效或两期重叠不能计算',()=>{

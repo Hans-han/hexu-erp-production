@@ -1,12 +1,14 @@
 import React,{useState} from 'react'
 import {IconArrowRight,IconArrowUpRight,IconBasket,IconChevronRight,IconFileInvoice,IconReceipt,IconListCheck,IconCoins,IconChecks,IconBox,IconTags,IconChartBar,IconFileText} from '@tabler/icons-react'
 import {Button,money,number} from './ui.jsx'
+import {canVisit} from './moduleAccess.js'
 import {useRead} from './liveApi.js'
 import {completedSales} from './liveFinance.js'
 import {orderStatus} from './OrderSource.jsx'
 import {invoiceStages,orderInvoiceEntry} from './SalesInvoiceStatus.jsx'
 import OwnerOverview from './OwnerOverview.jsx'
 import './salesWorkbench.css'
+const FinanceCheck=React.lazy(()=>import('./CustomerPriceBook.jsx'))
 
 const sales='/api/sales-desk?view='
 const financeStages=[['pending','待审核'],['ready','待开票'],['handoff','待回录'],['blocked','异常申请']]
@@ -92,7 +94,7 @@ function InvoiceProgress({invoices,openDesk}){
 
 // Snapshot totals cover every page. The order list below is only a work preview.
 // Never add customer funds, original sales and confirmed receivables together.
-export default function SalesWorkbench({go,openDesk,day,adsDay,balances,session,finance=false}){
+export default function SalesWorkbench({memory,go,openDesk,day,adsDay,balances,session,finance=false}){
  const [revision,refresh]=useState(0)
  React.useEffect(()=>{
    const changed=()=>refresh(n=>n+1)
@@ -121,19 +123,27 @@ export default function SalesWorkbench({go,openDesk,day,adsDay,balances,session,
  const quick=finance?
   [[IconChecks,'应收确认',()=>collection('candidates')],[IconCoins,'未核销账单',()=>collection('unpaid')],[IconFileText,'销售对账表',()=>salesDesk('report')],[IconFileInvoice,'开票品名对应',()=>trade('alignment')]]:
   [[IconTags,'开票品名对应',()=>trade('alignment')],[IconBox,'商品与库存',()=>trade('stock')],[IconChartBar,'销售业绩',()=>trade('performance')],[IconCoins,'回款核销',()=>collection('unpaid')]]
+ const shortcuts=<nav className="wb-links" aria-label="常用功能">{quick.map(([Icon,label,click])=>
+     <button key={label} onClick={click}><Icon size={17}/>{label}<IconChevronRight size={14}/></button>)}</nav>
  return <div className={'wb stack'+(finance?' wb-finance':'')}>
-   {showOwner&&<OwnerOverview {...{session,day,adsDay,evidence,pool,go,openDesk}}/>}
+   {showOwner&&<OwnerOverview {...{memory,session,day,adsDay,evidence,pool,invoices,go,openDesk}}/>}
    {!finance&&session.role!=='admin'&&<header className="page-heading">
      <div><h1>经营工作台</h1><p className="sub">吉客云订单快照{observed?' · '+observed:''}　原单只读{day!==session.today&&' · 下单截至 '+day}</p></div>
      <div className="row"><Button onClick={()=>go({page:'finance'})}>财务总览</Button>
       <Button kind="primary" onClick={()=>trade('orders')}>销售单 <IconArrowRight size={16}/></Button></div>
    </header>}
+   {finance&&shortcuts}
+   {finance&&session.role==='admin'&&session.localContext==='acceptance'&&!session.ad_scoped&&session.modules==null&&
+     <React.Suspense fallback={null}><FinanceCheck go={canVisit(session,{page:'structure'})?go:null} observedAt={observed} cutoff={evidence.data?.coverage_end?.slice(0,16)}
+       stale={evidence.data?.state==='stale'||evidence.data?.stale} start={evidence.data?.start?.slice(0,10)}
+       end={evidence.data?.end&&[day,(evidence.data.coverage_end||evidence.data.end).slice(0,10)].sort()[0]}
+       pending={invoices.data?.counts?.pending?.count} rehearsal={session.financeRehearsal} {...{openDesk,revision}}/></React.Suspense>}
    <div className="panel wb-metrics" role="group" aria-label={showOwner?'待办概览':'业务概览'}>
     {!showOwner&&<Metric icon={IconBasket} label="商品销售金额" value={money(summary?.sale_cents)}
       note={summary?count(summary.orders,'单')+' · '+count(summary.lines,'行')+' · 含未完成订单':'吉客云原单'} onClick={()=>trade('orders')}/>}
     {finance?<Metric icon={IconChecks} label="应收待确认" value={candidates.data?.warning?'—':count(candidates.data?.total,'行')}
-      note={candidates.data?.warning?'原单待核对':'已核价的候选明细'} tone="blue" onClick={()=>collection('candidates')}/>:
-      !showOwner&&<Metric icon={IconChecks} label="已完成销售金额" value={money(complete?.sale_cents)} tone="blue"
+      note={candidates.data?.warning?'原单待核对':'已核价的候选明细'} tone="jade" onClick={()=>collection('candidates')}/>:
+      !showOwner&&<Metric icon={IconChecks} label="已完成销售金额" value={money(complete?.sale_cents)} tone="jade"
         note={complete?count(complete.orders,'单')+' · 不代表已收款':'按订单状态统计'} onClick={()=>go({page:'finance'})}/>}
     <Metric icon={IconListCheck} label="待复核" value={review.data?.state==='ready'?count(review.data.total,'行'):'—'}
       tone="amber" note="核价与进项" onClick={()=>trade('pricing')}/>
@@ -143,8 +153,7 @@ export default function SalesWorkbench({go,openDesk,day,adsDay,balances,session,
    {[evidence,pool,finance&&candidates,finance&&review].map((req,i)=>req?.error?<Notice key={i} request={req} label={['销售汇总','应收池','应收候选','复核清单'][i]}/>:null)}
    {outdated&&<p className="wb-note" role="status">当前展示历史金额。销售快照过期，待复核统计已暂停。</p>}
    {finance&&<p className="sub wb-tip">销售原单仅供核对。已完成的商品行核价后，可分别确认应收、申请开票或登记免票。</p>}
-   <nav className="wb-links" aria-label="常用功能">{quick.map(([Icon,label,click])=>
-     <button key={label} onClick={click}><Icon size={17}/>{label}<IconChevronRight size={14}/></button>)}</nav>
+   {!finance&&shortcuts}
    <div className="wb-grid">
      <Queue request={finance?orders:review} {...{go,openDesk,finance}} review={!finance}/>
      <InvoiceProgress {...{invoices,openDesk}}/>

@@ -90,7 +90,7 @@ export default function SalesFollow({session,go,openDesk,canArchive,back,home=fa
    <span><Icon size={17}/>{k}</span><strong>{counts[k]}</strong><small>行 <IconArrowRight size={15}/></small></button>)}</div>}
   <div className={home?'panel sf-list':'sf-list'}>
    <div className="between"><h2>{home?(tab==='订单异常'?'订单异常处理台':'我的订单与待办'):'客户订单'}</h2><span className="sub">{unique(rows)} 单 · {rows.length} 行</span></div>
-   {home&&tab==='订单异常'&&<p className="sub sf-explain">从这里回到原单处理价差、缺报价和开票退回。未维护专属价的客户单独筛查，不算优先异常。审核状态来自吉客云，本页不自动审批或放行。</p>}
+   {home&&tab==='订单异常'&&<details className="sub sf-explain"><summary>异常判定说明</summary>从这里回到原单处理价差、缺报价和开票退回。未维护专属价的客户单独筛查，不算优先异常。审核状态来自吉客云，本页不自动审批或放行。</details>}
    <div className="sf-controls">
     <input type="search" placeholder="客户、双单号、商品或跟进事项" aria-label="搜索跟进" value={q} onChange={e=>change({q:e.target.value})}/>
     <select aria-label="选择客户" value={client} onChange={e=>change({client:e.target.value})}><option value="">全部客户</option>{clients.map(c=><option key={c}>{c}</option>)}<option value="?">客户待确认</option></select>

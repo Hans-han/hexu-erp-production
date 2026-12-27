@@ -20,8 +20,8 @@ class ProfitScopeTests(unittest.TestCase):
                            start="2026-01-03", end="2026-01-03", quality_bps=1000,
                            first_bps=1000, customer_bps=100)
         for key, client, product, base, actual in [
-            ("1","甲","巨量千川",100000,110000), ("2","甲","巨量千川",100000,90000),
-            ("3","甲","巨量广告",200000,300000), ("4","乙","巨量千川",100000,100000)
+            ("1","甲","巨量千川",100000,120000), ("2","甲","巨量千川",100000,115000),
+            ("3","甲","巨量广告",200000,300000), ("4","乙","巨量千川",100000,115000)
         ]:
             ads.account(db, dict(account_id=key, client=client, product=product,
                                  wallet_id=key, start_date="2026-01-01"))
@@ -38,13 +38,14 @@ class ProfitScopeTests(unittest.TestCase):
         return ad_profit.history(self.db, {"client":"甲"})["rows"]
 
     def test_product_and_group(self):
-        self.assertEqual(self.estimate()["profit"],400000)
-        self.assertEqual(self.estimate(product="巨量千川")["profit"],-100000)
-        self.assertEqual(self.estimate(account_ids=["2","1"])["profit"],-100000)
+        self.assertEqual(self.estimate()["profit"],470000)
+        self.assertEqual(self.estimate(product="巨量千川")["profit"],170000)
+        self.assertEqual(self.estimate(account_ids=["2","1"])["profit"],170000)
         self.assertEqual(self.estimate(account_ids=["1","2"])["version"],
                          self.estimate(account_ids=["2","1"])["version"])
-        self.assertEqual(self.estimate(product="巨量千川",account_ids=["1"])["profit"],33333)
-        self.assertEqual(self.estimate(product="巨量千川",account_ids=["1"],target_bps=1000)["profit"],70000)
+        self.assertEqual(self.estimate(product="巨量千川",account_ids=["1"])["profit"],90000)
+        with self.assertRaisesRegex(ValueError, "15%"):
+            self.estimate(product="巨量千川",account_ids=["1"],target_bps=1000)
         for changes in (dict(account_ids=[]),dict(account_ids="1"),dict(account_ids=["1","1"]),
                         dict(account_ids=["1","4"]),dict(account_ids=["1"],account_id="1"),
                         dict(account_ids=["3"],product="巨量千川"),dict(product="不存在")):
@@ -79,7 +80,7 @@ class ProfitScopeTests(unittest.TestCase):
         self.assertFalse(any(r["overlap"] for r in self.history()))
         self.assertTrue(self.record(self.estimate(account_ids=["1","2"]))["overlap"])
         self.assertEqual([r["overlap"] for r in self.history()],[True,False,True,True])
-        for amount in (11000001,11000000):
+        for amount in (12000001,12000000):
             ads.spend_row(self.db,dict(account_id="1",date="2026-01-03",spend=amount,eligible=0))
         rows=self.history()
         self.assertEqual([r["stale"] for r in rows],[True,False,False,True])
@@ -89,7 +90,7 @@ class ProfitScopeTests(unittest.TestCase):
         first = self.record(self.estimate(account_id="1"))
         for n in range(4, 24):
             day = f"2026-01-{n:02d}"
-            ads.spend_row(self.db, dict(account_id="1", date=day, spend=100, eligible=0))
+            ads.spend_row(self.db, dict(account_id="1", date=day, spend=12000000, eligible=0))
             self.record(self.estimate(account_id="1", start=day, end=day))
         last = self.record(self.estimate(account_id="1", customer_bps=200))
         self.assertTrue(last["overlap"])
@@ -149,14 +150,14 @@ class ProfitScopeTests(unittest.TestCase):
     def test_materials_must_belong_to_selected_accounts(self):
         params = {k:v for k,v in self.params.items() if k not in {"quality_bps","first_bps"}}
         rows = [dict(day="2026-01-03",material_id="m",account_id=key,cost_cents=amount,
-                     quality=True,first=False) for key,amount in [("1",11000000),("2",9000000)]]
+                     quality=True,first=False) for key,amount in [("1",12000000),("2",11500000)]]
         params.update(product="巨量千川",account_ids=["1","2"],material_rows=rows)
-        self.assertEqual(ad_profit.preview(self.db,params)["material"],500000)
+        self.assertEqual(ad_profit.preview(self.db,params)["material"],587500)
         rows[0]["account_id"]="3"
         with self.assertRaisesRegex(ValueError,"超出"):
             ad_profit.preview(self.db,params)
 
-    def test_legacy_snapshots_do_not_block_or_overlap_prorated_v3(self):
+    def test_legacy_snapshots_do_not_block_or_overlap_explicit_v4(self):
         import json
         current = self.estimate(product="巨量千川", account_ids=["1"])
         for idx, rule in enumerate(("threshold_v2", "proportional_v1", None), 1):

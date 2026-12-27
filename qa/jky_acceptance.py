@@ -24,7 +24,7 @@ WRITE = {
     '/api/staff', '/api/staff/credentials', '/api/staff/status', '/api/staff/modules',
     '/api/staff/ad-scope', '/api/local-archive', '/api/products/list', '/api/products/notes',
     '/api/products/links', '/api/products/assets', '/api/products/drafts', '/api/assistant',
-    '/api/rebate-contracts',
+    '/api/rebate-contracts', '/api/ads/profit-preview',
 }
 # Includes local finance approval, invoice handoff and recording. No remote price queue,
 # AI matching, messaging, real issuing, posting to Jackyun, or spend synchronization.
@@ -32,7 +32,7 @@ SALES_EDITS = {
     'my_products','crosscheck','sales_follow','adjustment_decide', 'adjustment_submit', 'after', 'attribution',
     'group_decide', 'group_release', 'group_submit', 'invoice', 'invoice_batch', 'invoice_correct',
     'invoice_handoff', 'invoice_handoff_batch', 'invoice_issued', 'invoice_issued_batch',
-    'invoice_kind', 'invoice_request', 'invoice_return', 'invoice_review', 'invoice_total',
+    'invoice_kind', 'invoice_request', 'invoice_ack', 'invoice_return', 'invoice_review', 'invoice_total',
     'invoice_withdraw', 'receipt_return', 'receivable', 'recheck', 'retail',
     'return_decide', 'return_submit', 'title', 'tax_arrange', 'tax_export', 'bank_check',
     'price_sheet_preview', 'price_sheet_template', 'issued_preview', 'issued_template',

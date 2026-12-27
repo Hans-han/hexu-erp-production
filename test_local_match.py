@@ -53,6 +53,46 @@ class OrderMatchTest(unittest.TestCase):
         for filename, obj in ((local.SETTLEMENTS, archive), (local.HISTORY, source), (local.LINKS, links)):
             fin._write(self.root / filename, lambda _: obj, mode=0o600)
 
+    def test_history_subset_checks_all_lines_and_web_ids(self):
+        old=self.root/'orders-export.sqlite3'
+        old.write_bytes(self.path.read_bytes())
+        old.chmod(0o600)
+        path=self.root/'orders-partial.sqlite3'
+        with closing(sqlite3.connect(self.path)) as db,db:
+            self.assertEqual(match._historic_due(db,path,{'JK1'}),{'JK1':1000})
+            db.execute("UPDATE lines SET web_order_no='0004' WHERE web_order_no='002'")
+            self.assertEqual(match._historic_due(db,path,{'JK1'}),{})
+            self.assertEqual(match._historic_due(db,path),{'JK2':600})
+
+    def test_history_due_does_not_carry_across_reassigned_customer_or_company(self):
+        old=self.root/'orders-export.sqlite3'
+        old.write_bytes(self.path.read_bytes())
+        old.chmod(0o600)
+        path=self.root/'orders-partial.sqlite3'
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE lines SET source_client='新客户' WHERE order_no='JK1'")
+            db.execute("UPDATE delivery SET company='新公司' WHERE order_no='JK2'")
+            self.assertEqual(match._historic_due(db,path),{})
+            self.assertEqual(match._historic_due(db,path,{'JK1','JK2'}),{})
+            db.execute("UPDATE lines SET source_client=''")
+            db.execute("UPDATE delivery SET company=''")
+            self.assertEqual(match._historic_due(db,path),{'JK1':1000,'JK2':600})
+
+    def test_no_documents_is_a_source_gap_not_an_order_level_mismatch(self):
+        self.assertEqual('未取得结算单原始数据',self.row()['reason'])
+        self.docs.clear()
+        self.publish()
+        self.assertEqual('结算快照为空，请核对采集范围',self.row()['reason'])
+        self.assertEqual('missing',self.row()['status'])
+        self.docs.append(dict(settle_no='XSJS01', order_nos=['JK1'], status='已审核', amount_cents=1000,
+                              created_at=END, settled_at=None, audited_at=None, document_at=None))
+        self.ar.clear()
+        self.links.clear()
+        self.publish()
+        self.assertEqual('销售财务单快照为空，请核对采集范围',self.row()['reason'])
+        self.assertIsNone(self.row()['receivable_cents'])
+        self.assertEqual('缺少对应结算单',match.read(self.path,{'keyword':'JK2'})['rows'][0]['reason'])
+
     def row(self):
         return match.read(self.path, dict(keyword='JK1'))['rows'][0]
 

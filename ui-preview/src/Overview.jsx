@@ -49,7 +49,7 @@ export const clientRoute=(c,view='daily',account='')=>({page:'ads',client:c.id,a
 export function SummaryTable({day,go,list=clients,compact=false}){
  const ranked=list.map(c=>({c,ids:idsOf(c),today:cost(idsOf(c),day),previous:cost(idsOf(c),shift(day,-1)),week:period(idsOf(c),day)})).sort((a,b)=>b.today-a.today)
  return <div className="table-wrap summary-table"><table><thead><tr><th>客户名称</th><th className="optional">账户数</th><th className="num">当日消耗</th><th className="num">较前日</th><th className="num optional">本月累计</th><th className="num secondary-col">近 7 天返点试算</th><th className="num">操作</th></tr></thead>
- <tbody>{ranked.slice(0,compact?5:undefined).map(({c,ids,today,previous,week})=><tr key={c.id}><td><ClientName client={c} onClick={()=>go(clientRoute(c))}/></td><td className="optional muted">{ids.length} 户</td><td className="num"><b>{money(today)}</b></td><td className="num"><Change value={growth(today,previous)}/></td><td className="num optional">{money(mtd(ids,day))}</td><td className="num secondary-col">{week.missing?'缺少日报':week.zeroBase?'两种试算':money(week.bonus)}</td>
+ <tbody>{ranked.slice(0,compact?5:undefined).map(({c,ids,today,previous,week})=><tr key={c.id}><td><ClientName client={c} onClick={()=>go(clientRoute(c))}/></td><td className="optional muted">{ids.length} 户</td><td className="num"><b>{money(today)}</b></td><td className="num"><Change value={growth(today,previous)}/></td><td className="num optional">{money(mtd(ids,day))}</td><td className="num secondary-col">{week.missing?'缺少日报':week.policyPending?'待核规则':money(week.bonus)}</td>
  <td className="num"><span className="action-pair"><Button kind="link" onClick={()=>go(clientRoute(c))}>日耗</Button><Button kind="link" onClick={()=>go({...clientRoute(c,'rebate'),rebatePeriod:'weekly'})}>返点</Button></span></td></tr>)}</tbody></table>
  {!ranked.length&&<p className="empty">未找到客户，请换个关键词。</p>}</div>
 }
@@ -64,7 +64,7 @@ function ResumeClient({last,day,go}){
  return <div className="resume-client">
   <strong>{client.name} · {last.account?'尾号 '+last.account.slice(-4):'全部账户'}</strong>
   <Button kind="link" onClick={()=>go({...last,view:'daily'})}>日耗 {money(cost(ids,day))}</Button>
-  <Button kind="link" onClick={()=>go({...last,view:'rebate',rebatePeriod:'weekly'})}>七天返点 {report.missing?'缺少日报':report.zeroBase?'两种试算':money(report.bonus)}</Button>
+  <Button kind="link" onClick={()=>go({...last,view:'rebate',rebatePeriod:'weekly'})}>七天返点 {report.missing?'缺少日报':report.policyPending?'待核规则':money(report.bonus)}</Button>
   {known&&<Button kind="link" onClick={()=>go({page:'trade',view:'orders'})}>客户订单</Button>}
   <Button kind="link" onClick={()=>go({page:'finance',view:'receive'})}>客户应收 <IconArrowRight size={15}/></Button>
  </div>
@@ -87,9 +87,9 @@ export function Overview({day,setDay,go,last}){
  {last&&<ResumeClient {...{last,day,go}}/>}
  <div className="panel metrics" aria-label="全部客户汇总">
   <Metric icon={IconChartLine} tone="green" label={last?"全部客户消耗":"当日全域消耗"} value={money(amount)} note={<>较前日 <Change value={growth(amount,before)}/></>} onClick={()=>go({page:'ads',view:'accounts'})}/>
-  <Metric icon={IconUsers} tone="blue" label="投放客户" value={<>{clients.length}<small> 家</small></>} note={<>{allIds.length-paused.length} / {allIds.length} 户有消耗</>} onClick={()=>go({page:'ads'})}/>
-  <Metric icon={IconShoppingBag} tone="sand" label={last?"订单总数（全部）":"订单总数"} value={listed.length||'—'} note={listed.length?'含取消 · 有效 '+valid.length+' 单':'无订单样例'} onClick={()=>go({page:'trade',view:'orders',q:''})}/>
-  <Metric icon={IconBox} tone="purple" label="当前可用库存" value={<>{number(products.reduce((a,b)=>a+b.available,0))}<small> 件</small></>} note={<>共 {products.length} 种商品 · {new Set(products.flatMap(p=>p.warehouses.map(w=>w.name))).size} 仓</>} onClick={()=>go({page:'trade',view:'stock'})}/>
+  <Metric icon={IconUsers} tone="jade" label="投放客户" value={<>{clients.length}<small> 家</small></>} note={<>{allIds.length-paused.length} / {allIds.length} 户有消耗</>} onClick={()=>go({page:'ads'})}/>
+  <Metric icon={IconShoppingBag} tone="mist" label={last?"订单总数（全部）":"订单总数"} value={listed.length||'—'} note={listed.length?'含取消 · 有效 '+valid.length+' 单':'无订单样例'} onClick={()=>go({page:'trade',view:'orders',q:''})}/>
+  <Metric icon={IconBox} tone="pine" label="当前可用库存" value={<>{number(products.reduce((a,b)=>a+b.available,0))}<small> 件</small></>} note={<>共 {products.length} 种商品 · {new Set(products.flatMap(p=>p.warehouses.map(w=>w.name))).size} 仓</>} onClick={()=>go({page:'trade',view:'stock'})}/>
  </div>
  <div className="dash-layout"><Trend day={day} ids={allIds} onDate={d=>go({page:'ads'},d)}/>
  <section className="panel todos"><div className="panel-head"><h2>待办事项 <span className="count">{tasks.length}</span></h2><span className="sub">{shortDate(day)}</span></div>

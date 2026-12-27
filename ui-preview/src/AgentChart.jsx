@@ -17,7 +17,7 @@ function Bars({chart,uid}){
  return <svg role="img" aria-label={label+'柱状图'} aria-describedby={uid+'-summary'}
              className="agent-viz-svg" viewBox={`0 0 ${width} ${height}`}>
   <desc id={uid+'-summary'}>{summaryText(label,points)}</desc>
-  <defs><linearGradient id={uid+'-bar'}><stop offset="0" stopColor="#5659c5"/><stop offset="100%" stopColor="#39967e"/></linearGradient></defs>
+  <defs><linearGradient id={uid+'-bar'}><stop offset="0" stopColor="var(--erp-green-action)"/><stop offset="100%" stopColor="var(--erp-green-chart)"/></linearGradient></defs>
   {ticks.map(tick=><g key={tick}>
    <line className={tick===0?'agent-viz-zero':'agent-viz-grid'} x1={x(tick)} x2={x(tick)} y1={top} y2={baseline}/>
    <text className="agent-viz-tick" textAnchor="middle" x={x(tick)} y={baseline+18}>{axisUnits.format(tick)}</text>

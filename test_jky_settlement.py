@@ -138,6 +138,20 @@ class SettlementTests(Local):
         with self.assertRaises(ValueError):
             settle.refresh(self.file,dict(CONFIG,companyId=2),listen(response([])))
 
+    def test_incomplete_or_restricted_page_cannot_publish_zero_documents(self):
+        for page in (response([], hasNext=True),
+                     response([], pageInfo={'hasMore':'1'}),
+                     response([], pageInfo={'total':1}),
+                     response([], noPrivilegeItem=['tradeNo']),
+                     response([document()], desensitizationItem=['tradeNo']),
+                     response([document()], hasMore=True, total=1, scrollId='1'),
+                     response([document()], hasNext=True)):
+            with self.subTest(keys=list(page['result']['data'])):
+                self.assertEqual(self.update(page),'validation')
+                self.assertIsNone(self.read()['total'])
+        self.assertEqual(self.update(response([document()],hasNext=True,scrollId='1'),
+                                     response([document('S2')],hasNext=False)),2)
+
     def test_call_budget_expiry_and_unavailable(self):
         fetch=listen(response([]))
         self.assertEqual(settle.refresh(self.file,CONFIG,fetch,max_calls=4),'budget')

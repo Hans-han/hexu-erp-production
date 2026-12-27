@@ -82,6 +82,19 @@ class ReconciliationTest(unittest.TestCase):
         history=self.get('/bill',id=before['bills'][0]['id'])
         self.assertEqual((len(history['history']),len(history['lines']),history['active']),(3,2,False))
 
+    def test_late_revision_breaks_only_inherited_links(self):
+        def put(v,order='unknown'):
+            supplier.put_doc(self.db,bill(revision=v,order=order),'测试')
+            return self.db.execute('SELECT id FROM sp_docs WHERE revision=?',(v,)).fetchone()[0]
+        def link(doc):
+            supplier.link(self.db,dict(doc_id=doc,line_id='L1',order_id=self.oid,note='人工确认'))
+        link(put(1))
+        third=put(3)
+        link(put(4))
+        put(5)
+        put(2,'changed')
+        self.assertEqual([r[0] for r in self.db.execute('SELECT revision FROM sp_docs JOIN sp_links ON id=doc_id ORDER BY revision')],[1,4,5])
+
     def test_atomic_conflicts_ambiguous_and_manual_binding(self):
         self.db.commit()
         supplier.put_doc(self.db,bill(),'测试')

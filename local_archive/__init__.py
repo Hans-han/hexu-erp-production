@@ -17,11 +17,11 @@ import zipfile
 import zlib
 
 MAX_FILE = 12 * 1024 * 1024
-_MAX_FIELDS = {'title': 180, 'kind': 40, 'party': 180, 'batch': 120, 'note': 3000}
+_MAX_FIELDS = {'brand':180, 'month':7, 'title': 180, 'kind': 40, 'party': 180, 'batch': 120, 'note': 3000}
 _FIELDS = set(_MAX_FIELDS) | {'orders', 'invoices'}
 _ACTIONS = {
     'list': {'q'}, 'bundle': {'items'}, 'detail': {'id'}, 'read': {'id', 'version', 'purpose'},
-    'save': _FIELDS | {'id', 'file', 'expected'}, 'archive': {'id', 'archived', 'expected'}
+    'save': _FIELDS | {'id', 'file', 'expected','fromReport'}, 'archive': {'id', 'archived', 'expected'}
 }
 _MIME = {
     'pdf': 'application/pdf', 'png': 'image/png', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg',
@@ -41,6 +41,8 @@ CREATE TABLE IF NOT EXISTS documents (
     version INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS docs_actor ON documents(actor,updated);
 CREATE INDEX IF NOT EXISTS docs_batch ON documents(actor,batch);
+CREATE TABLE IF NOT EXISTS document_labels (
+    document INTEGER PRIMARY KEY REFERENCES documents(id), brand TEXT NOT NULL, month TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS objects (
     digest TEXT PRIMARY KEY, body BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS versions (
@@ -53,8 +55,8 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS events_document ON events(document,id);
 """
 _SELECT = """
-SELECT d.*, COALESCE(v.filename,'') AS filename, COALESCE(v.size,0) AS size
-FROM documents d LEFT JOIN versions v ON v.document=d.id AND v.version=d.version
+SELECT d.*, l.brand,l.month,COALESCE(v.filename,'') AS filename, COALESCE(v.size,0) AS size
+FROM documents d LEFT JOIN document_labels l ON l.document=d.id LEFT JOIN versions v ON v.document=d.id AND v.version=d.version
 WHERE d.actor=?
 """
 
@@ -237,8 +239,27 @@ def _preview_xlsx(raw):
         return []
 
 
+def classify(meta,filename,stamp):
+    name=meta['title']+' '+filename.rsplit('.',1)[0]
+    for field,label in [('brand','品牌'),('party','客户|供应商')]:
+        values=set(re.findall(r'(?:^|[ _，,;；【])(?:'+label+r')[:：=]([^ _，,;；】]{1,180})(?=$|[ _，,;；】])',name))
+        if not meta.get(field):
+            meta[field]=values.pop() if len(values)==1 else ''
+    if not meta.get('month'):
+        months={y+'-'+m.zfill(2) for y,m in re.findall(r'(?<!\d)(20\d{2})[-年./_]?(1[0-2]|0?[1-9])(?!\d)',name)}
+        meta['month']=months.pop() if len(months)==1 else stamp[:7]
+    if meta.get('kind') in ('其他','自动识别'):
+        kinds={k for k,pat in [('进项发票','进项票|进项发票'),('销项发票','销项票|销项发票'),
+            ('开票资料','开票核对稿|开票资料'),('合同','合同|协议书'),('回款凭证','回款凭证|银行回单'),
+            ('物流单据','物流单|运单|快递单'),('商品资料','商品资料|商品档案'),
+            ('系统生成报表','经营报告|销售订单 · 按|订单趋势')] if re.search(pat,name)}
+        meta['kind']=kinds.pop() if len(kinds)==1 else '其他'
+
+
 def _item(row):
     result = dict(row)
+    if result['month'] is None:
+        classify(result,result['filename'],result['updated'])
     for field in ('orders', 'invoices'):
         result[field] = json.loads(result[field])
     result['archived'] = bool(result['archived'])
@@ -260,6 +281,8 @@ def _log(db, key, actor, action, when):
 def _metadata(payload, previous):
     meta = {k: _text(payload.get(k, previous.get(k, '')), limit, multiline=k == 'note')
             for k, limit in _MAX_FIELDS.items()}
+    if meta['month'] and not re.fullmatch(r'20[0-9]{2}-(0[1-9]|1[0-2])',meta['month']):
+        raise ValueError('月份格式应为 YYYY-MM')
     if not meta['title'] or not meta['kind']:
         raise ValueError('请填写资料名称和分类')
     for key in ('orders', 'invoices'):
@@ -267,8 +290,15 @@ def _metadata(payload, previous):
     return meta
 
 
-def _save(db, actor, old, meta, upload):
+def _save(db, actor, old, meta, upload,from_report=False):
     previous = old or {}
+    if not old:
+        manual=meta['kind']=='其他'
+        if from_report:
+            meta['month']=meta['month'] or _stamp()[:7]
+        else:classify(meta,upload[0] if upload else '',_stamp())
+        if manual:meta['kind']='其他'
+    elif not meta['month']:meta['month']=old['month']
     changed = any(previous.get(k) != v for k, v in meta.items())
     version = previous.get('version', 0)
     if upload and version:
@@ -291,6 +321,8 @@ def _save(db, actor, old, meta, upload):
         key = db.execute('''INSERT INTO documents
             (title,kind,party,orders,invoices,batch,note,updated,version,actor)
             VALUES(?,?,?,?,?,?,?,?,?,?)''', (*data, actor)).lastrowid
+    db.execute('INSERT OR REPLACE INTO document_labels(document,brand,month) VALUES(?,?,?)',
+               (key,meta['brand'],meta['month']))
     if changed:
         _log(db, key, actor, '修改资料' if old else '新建资料', when)
     if upload:
@@ -341,7 +373,7 @@ def _run(db, actor, action, payload, upload):
     if action == 'save' and 'id' not in payload:
         if 'expected' in payload and payload['expected'] is not None:
             raise ValueError('请确认要修改的资料')
-        return {'item': _save(db, actor, None, _metadata(payload, {}), upload)}
+        return {'item': _save(db, actor, None, _metadata(payload, {}), upload,payload.get('fromReport') is True)}
     key = payload.get('id')
     doc = _get(db, actor, key)
     if action in ('save', 'archive'):

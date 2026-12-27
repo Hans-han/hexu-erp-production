@@ -6,7 +6,7 @@
 .four-names select,.four-names input:not([type=checkbox]){width:100%;min-width:0;max-width:100%}
 .four-names label.four-confirm{display:flex;align-items:center;gap:8px;font-weight:500}
 .four-names [role=alert]{color:#a13d2d}
-.four-badge{display:grid;gap:3px;border-left:3px solid #5185cb;background:#eff5ff;color:#224e85;border-radius:6px;padding:8px;margin-top:5px;font-size:12px;white-space:normal;overflow-wrap:anywhere}
+.four-badge{display:grid;gap:3px;border-left:3px solid var(--erp-green-mid);background:var(--erp-green-surface);color:var(--erp-green-chart);border-radius:6px;padding:8px;margin-top:5px;font-size:12px;white-space:normal;overflow-wrap:anywhere}
 .four-badge.same{background:#e4f6ee;color:#126549;border-color:#339e7e}
 .four-names .four-badge{grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr));gap:8px}
 .four-names .four-badge strong{grid-column:1/-1}

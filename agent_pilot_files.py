@@ -115,6 +115,20 @@ def pixels(raw,extension):
     raise ValueError("图片内容与文件扩展名不符，或不是受支持的 PNG/JPEG")
 
 
+def offline_text(raw):
+    import shutil,subprocess
+    from pathlib import Path
+    script=Path(__file__).resolve().parent/'ui-preview'/'scripts'/'agent-ocr.cjs'
+    node=shutil.which('node')
+    if not node or os.getenv('ERP_LOCAL_CONTEXT')!='acceptance':
+        return []
+    try:
+        response=subprocess.run([node,'--max-old-space-size=160',str(script)],input=raw,
+            env={'PATH':'/usr/bin:/bin'},stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=15,check=True)
+        return response.stdout.decode().strip().splitlines()
+    except (OSError,subprocess.SubprocessError,UnicodeError):
+        return []
+
 def inspect(filename,encoded,role):
     if not isinstance(filename,str) or len(filename)>180 or not isinstance(encoded,str):
         raise ValueError("请选择受支持的本机文件")
@@ -139,12 +153,16 @@ def inspect(filename,encoded,role):
         raise ValueError("图片尺寸过大，请缩小后再试")
     result=dict(answer="已在本机预览图片，没有发给模型。",image=dict(mime=mime,base64=encoded,width=w,height=h))
     import wechat_intake
+    source='本机 Apple Vision'
     try:
         lines=wechat_intake._ocr([f"data:{mime};base64,{encoded}"]).splitlines()
     except ValueError:
+        lines=offline_text(raw)
+        source='本机 Tesseract'
+    if not lines:
         return {**result,"answer":"已本机预览，未识别到文字或本机 OCR 尚不可用。没有发给模型。"}
     result["answer"]="已在本机识别图片文字，请核对识别结果；未发送给模型。"
-    result["card"]=dict(title="图片文字识别",source="本机 Apple Vision",kind="attachment",
+    result["card"]=dict(title="图片文字识别",source=source,kind="attachment",
                         columns=["行号","识别文字"],rows=[[i+1,s[:260]] for i,s in enumerate(lines[:25])])
     return result
 
@@ -163,4 +181,9 @@ def request(environ,method):
     finally:
         SLOTS.release()
     agent_pilot.access(environ,method,auth)
+    if environ.get('hexu.real_agent') and os.getenv('ERP_LOCAL_CONTEXT')=='acceptance':
+        from qa.assistant_history import history
+        preview={k:result[k] for k in ('answer','card') if k in result}
+        preview['answer']='历史解析结果，未保存附件原件。'
+        history(auth,'save',entry=dict(text='附件：'+data['filename'],attachment=True,result=preview))
     return 200,server.json_bytes(result),"application/json",[("Cache-Control","private, no-store")]

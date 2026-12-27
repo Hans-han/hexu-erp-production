@@ -85,7 +85,7 @@ class DemoAutoProfitTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             auto_profit.preview(self.db, data, demo=True, role="customer")
 
-    def test_explicit_10pct_growth(self):
+    def test_10pct_is_pending_and_keeps_known_components(self):
         _fill(self.db, "A1", "2026-11-28", [120000] * 7 + [132000] * 7)
         res = auto_profit.preview(self.db, dict(
             algorithm="auto_2026", as_of="2026-12-15", client="山野研究所",
@@ -99,12 +99,11 @@ class DemoAutoProfitTests(unittest.TestCase):
         self.assertEqual(res["reference"], {"accounts": 1, "spend": 840000, "days": 7, "average": 120000, "missing": 0})
         self.assertEqual(res["period"], {"accounts": 1, "spend": 924000, "days": 7, "average": 132000, "missing": 0})
         self.assertAlmostEqual(res["growth_pct"], 10.0, places=2)
-        self.assertAlmostEqual(res["growth_rate_pct"], 2 / 3, places=2)
-        self.assertEqual(res["growth"], 6160)
-        self.assertEqual(res["customer"], 2310)
-        self.assertEqual(res["total"], res["material"] + res["growth"] + res["increment"])
-        self.assertEqual(res["known_platform_cents"], res["total"])
-        self.assertEqual(res["profit"], res["total"] - res["customer"])
+        self.assertTrue(res["policy_pending"])
+        self.assertEqual((res["material"], res["increment"], res["customer"]), (8085, 1260, 2310))
+        for field in ("growth", "growth_rate_pct", "known_platform_cents", "total", "profit", "version"):
+            self.assertIsNone(res[field])
+        self.assertNotIn("scenarios", res)
         self.assertEqual(self._snapshots(), 0)
         no_roll = auto_profit.preview(self.db, dict(
             algorithm="auto_2026", as_of="2026-12-15", client="山野研究所",
@@ -140,9 +139,12 @@ class DemoAutoProfitTests(unittest.TestCase):
         self.assertEqual(zero["reference"], {"accounts": 1, "spend": 0, "days": 7, "average": 0, "missing": 0})
         self.assertTrue(zero["policy_pending"])
         self.assertIsNone(zero["profit"])
-        self.assertEqual([case["profit"] for case in zero["scenarios"]], [-3780, 1120])
+        self.assertEqual((zero["material"], zero["increment"], zero["customer"]), (2100, 10500, 12600))
+        self.assertIsNone(zero["growth"])
+        self.assertIsNone(zero["version"])
+        self.assertNotIn("scenarios", zero)
 
-        _fill(self.db, "A3", "2025-12-25", [100000] * 14)
+        _fill(self.db, "A3", "2025-12-25", [100000] * 7 + [115000] * 7)
         cross = auto_profit.preview(self.db, dict(
             algorithm="auto_2026", as_of="2026-01-07", client="有间好物",
             product="巨量千川", account_id="A3",
@@ -180,7 +182,7 @@ class ProductionAutoProfitTests(unittest.TestCase):
         with db:
             ads.account(db, dict(client="甲", account_id="111", wallet_id="111",
                                  product="巨量千川", start_date="2026-01-01"))
-        _fill(db, "111", "2026-01-01", [1000000,1100000,500000,0,100000000])
+        _fill(db, "111", "2026-01-01", [1000000,1100000,500000,0,100000000,115000000,115000000])
         def calc(day):
             start = f"2026-01-{day:02d}"
             ref = f"2026-01-{day-1:02d}"
@@ -191,14 +193,22 @@ class ProductionAutoProfitTests(unittest.TestCase):
                 self.assertIsNone(row[k])
             return row
         up = calc(2)
-        self.assertEqual((up["growth"],up["increment"],up["known_platform_cents"]),(7333,1500,8833))
-        self.assertEqual(calc(3)["known_platform_cents"],0)
+        self.assertEqual((up["growth"],up["increment"],up["known_platform_cents"]),(None,1500,None))
+        self.assertTrue(up["policy_pending"])
+        down = calc(3)
+        self.assertIsNone(down["increment"])
+        self.assertIsNone(down["known_platform_cents"])
         pending = calc(5)
-        self.assertIsNone(pending["known_platform_cents"])
-        self.assertEqual(pending["known_scenarios"], [
-            {"growth":0,"known_platform_cents":1050000},
-            {"growth":1000000,"known_platform_cents":1750000}])
-        self.assertIsNone(calc(6)["known_platform_cents"])
+        self.assertEqual((pending["growth"],pending["increment"],pending["known_platform_cents"]),
+                         (None,1500000,None))
+        self.assertNotIn("known_scenarios", pending)
+        met=calc(6)
+        self.assertEqual((met["growth"],met["increment"],met["known_platform_cents"]),
+                         (1150000,225000,1375000))
+        self.assertFalse(met["policy_pending"])
+        flat=calc(7)
+        self.assertEqual((flat["growth"],flat["increment"],flat["known_platform_cents"]), (None,0,None))
+        self.assertIsNone(calc(8)["known_platform_cents"])
 
     def test_production_pending_without_sources(self):
         db = _new_db("production")
@@ -242,7 +252,7 @@ class ProductionAutoProfitTests(unittest.TestCase):
         )
         fin = auto_profit.preview(src.db, payload, demo=False, role="finance")
         self.assertEqual((fin["material"], fin["growth"], fin["increment"],
-                          fin["customer"], fin["total"], fin["profit"]), (50, 0, 0, 20, 50, 30))
+                          fin["customer"], fin["total"], fin["profit"]), (50, 20, 5, 20, 75, 55))
         self.assertEqual(fin["inputs"]["customer_bps"], 100)
         self.assertEqual(fin["unresolved"], 0)
         self.assertFalse(fin["demo"])
@@ -282,7 +292,7 @@ class ProductionAutoProfitTests(unittest.TestCase):
                 start_date="2026-01-01", end_date="2026-12-31", mode="flat", basis="spend",
                 reference="测试", tiers=[{"min": 0, "bps": 10}, {"min": 1000, "bps": 50}]))
         one = auto_profit.preview(src.db, payload, demo=False, role="finance")
-        self.assertEqual((one["material"], one["total"]), (50, 50))
+        self.assertEqual((one["material"], one["total"]), (50, 75))
         self.assertIsNone(one["customer"])
         self.assertIsNone(one["profit"])
         src.run_job(task_id="other")

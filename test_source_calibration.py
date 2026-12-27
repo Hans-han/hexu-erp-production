@@ -1,4 +1,7 @@
 import os
+import json
+import tempfile
+from pathlib import Path
 import sqlite3
 from unittest import TestCase
 from unittest.mock import patch
@@ -103,3 +106,59 @@ class Calibration(TestCase):
         with patch('source_calibration.report_rows',return_value=evidence):
             sc.list_costs(self.db,self.admin,rows)
         self.assertEqual(rows[0]['admin_cost']['cost_cents'],1235)
+
+
+    def test_direct_purchase_requires_current_sales_identity_and_unshared_purchase_line(self):
+        link=dict(order_no='PUR-1',line_ref='a001',supplier_code='S1',unit_price='5.01',
+                  basis='CNY_tax_inclusive',unit='件',evidence_ref='PUR-REF')
+        row=dict(self.row,web_order_no='W01',web_sub_order_no='0007',goods_name='商品甲',
+                 source_sale_unit_cents=1000,sale_cents=2000)
+        proof=dict(self.seen[row['line_id']],line_key=row['line_id'],supplier_code='S1',supply='5.01',
+                   purchase_link=link,web_order_no='W01',sub_no='0007',goods_name='商品甲',
+                   sale='10.00',total='20.00',amount_checked=True,status='已完成')
+        def inspect(data):
+            return sc.project(self.db,row,admin=True,evidence={row['line_id']:data},catalog={})
+        self.assertEqual(inspect(proof)['purchase_state'],'verified')
+        for changed in [dict(web_order_no='W02'),dict(sub_no='7'),dict(goods_name='商品乙'),
+                        dict(line_key='JKY-'+'c'*64),dict(status='已取消'),dict(sale='9.99'),
+                        dict(total='19.98'),dict(amount_checked=False)]:
+            with self.subTest(changed=changed):
+                self.assertEqual(inspect(dict(proof,**changed))['purchase_state'],'conflict')
+        self.assertIsNone(inspect(dict(proof,web_order_no='W02'))['cost_cents'])
+        with tempfile.TemporaryDirectory() as work, patch.object(sc,'ROOT',Path(work)):
+            target=Path(work)/'order_audit.json'
+            another='JKY-'+'b'*64
+            duplicate=dict(proof,line_key=another,line_id=another,order_no='T-2',supplier_code='S2',
+                           purchase_link=dict(link,order_no='pur-1',line_ref='A001',supplier_code='S2'))
+            def write(records):
+                target.write_text(json.dumps(dict(source='direct',via='local-api',rows=records)))
+                target.chmod(0o600)
+            write([proof,duplicate])
+            facts=sc.project(self.db,row,admin=True,catalog={})
+            self.assertEqual(facts['purchase_state'],'conflict')
+            self.assertIsNone(facts['purchase'])
+            self.assertEqual(facts['cost_state'],'verified')
+            duplicate['purchase_link']['line_ref']='A002'
+            write([proof,duplicate])
+            self.assertEqual(sc.project(self.db,row,admin=True,catalog={})['purchase_state'],'verified')
+            write([proof,dict(duplicate,purchase_link=link),duplicate])
+            self.assertEqual(sc.project(self.db,row,admin=True,catalog={})['purchase_state'],'conflict')
+            write([dict(proof,order_no='S'+str(i),line_key='JKY-'+format(i,'064x')) for i in range(6)])
+            self.assertEqual(sc.report_rows(),{})
+            write([dict(proof,line_key='JKY-'+format(i,'064x')) for i in range(16)])
+            self.assertEqual(sc.report_rows(),{})
+
+    def test_manual_cost_does_not_cross_web_orders_or_hide_unsettled_source(self):
+        self.row.update(web_order_no='WEB1',web_sub_order_no='007',goods_name='商品')
+        with patch.object(sc,'report_rows',return_value={}):
+            sc.write(self.db,self.admin,self.cost,0)
+        def value(row):
+            return sc.project(self.db,row,admin=True,evidence={},catalog={})
+        self.assertEqual(value(self.row)['cost_state'],'manual')
+        for change in [dict(web_order_no='WEB2'),dict(web_sub_order_no='7'),dict(goods_name='其他')]:
+            stale=value(dict(self.row,**change))
+            self.assertEqual((stale['cost_state'],stale['cost_cents']),('conflict',None))
+        other=dict(self.row,line_id='JKY-'+'f'*64)
+        evidence={other['line_id']:dict(other,cost='10.00',finance_status='10')}
+        pending=sc.project(self.db,other,admin=True,evidence=evidence,catalog={})
+        self.assertEqual((pending['cost_state'],pending['cost_cents']),('unsettled',None))

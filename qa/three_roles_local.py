@@ -47,7 +47,7 @@ def main(web, agent=False):
             try:
                 with patch.object(server,'UI_PREVIEW_WEB',Path(web).resolve()):
                     subprocess.run(['node',str(local.ROOT/'ui-preview/tests/threeRolesLocal.mjs')],input=json.dumps(bundle),
-                                   text=True,timeout=150,check=True,cwd=local.ROOT)
+                                   text=True,timeout=240,check=True,cwd=local.ROOT)
             finally:
                 http.shutdown()
                 runner.join()

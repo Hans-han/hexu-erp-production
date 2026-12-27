@@ -67,22 +67,29 @@ function notifyExpired() {
 
 // Bind writes to the session which opened this tab. Never refresh the CSRF token
 // silently on a write, as another tab may have switched accounts.
+// Only concurrent reads share work. A write or session switch immediately
+// detaches old requests. No API payload survives as a browser cache.
+const pendingReads = new Map();
 let sessionToken = '';
 export function bindSession(token) {
+  pendingReads.clear();
   sessionToken = typeof token === 'string' ? token : '';
 }
 
 const personal = new Set([
-  '/api/local-archive','/api/local-book','/api/local-owner-review','/api/agent/chat','/api/agent/file','/api/agent/key',
+  '/api/local-archive','/api/local-book','/api/local-owner-review','/api/local-price-book','/api/agent/chat','/api/agent/file','/api/agent/key',
   '/api/products/list','/api/products/detail','/api/products/catalog','/api/products/asset',
   '/api/products/notes','/api/products/drafts','/api/products/links','/api/products/assets',
   '/api/agency-statements','/api/finance-control','/api/trade/stock-plan','/api/staff','/api/staff/credentials','/api/staff/status','/api/staff/modules','/api/staff/ad-scope','/api/sales-desk','/api/collection-desk','/api/ad-monitor','/api/report-delivery','/api/assistant', '/api/employee/feishu', '/api/employee/feishu/send']);
-const writes = new Set([...personal, '/api/stock-refresh', '/api/logout', '/api/rebate-contracts', '/api/trade/groups', '/api/trade/items', '/api/trade/window']);
+const writes = new Set([...personal, '/api/ads/profit-preview', '/api/stock-refresh', '/api/logout', '/api/rebate-contracts', '/api/trade/groups', '/api/trade/items', '/api/trade/window']);
 export async function post(path, body, {signal} = {}) {
   if (!writes.has(path) || !sessionToken) throw new Error('请刷新页面，重新确认账号和权限');
+  // Read-only focus queries must not invalidate unrelated in-flight dashboards.
+  if (path==='/api/agent/chat' && (body?.usage==='report'||['queue','detail','list','tick'].includes(body?.focus))) return request(path,{body,signal});
+  pendingReads.clear();
   const finish = beginWrite();
   try { return await request(path, { body, signal }); }
-  finally { finish(); }
+  finally { pendingReads.clear(); finish(); }
 }
 
 export async function api(path, { signal } = {}) {
@@ -200,6 +207,28 @@ async function request(path, { signal, body }) {
 }
 
 
+function readOnce(key, path, signal) {
+  let entry = pendingReads.get(key);
+  if (!entry) {
+    const controller = new AbortController();
+    entry = {controller, readers:0};
+    pendingReads.set(key, entry);
+    entry.promise = api(path,{signal:controller.signal}).finally(()=>{
+      if (pendingReads.get(key)===entry) pendingReads.delete(key);
+    });
+  }
+  const shared = entry.readers++ > 0;
+  const release = () => {
+    if (--entry.readers === 0) {
+      if (pendingReads.get(key)===entry) pendingReads.delete(key);
+      entry.controller.abort();
+    }
+  };
+  signal.addEventListener('abort',release,{once:true});
+  return entry.promise.then(value=>shared ? structuredClone(value) : value)
+    .finally(()=>signal.removeEventListener('abort',release));
+}
+
 export function useRead(path, {auto=false, paused=false, interval=MINUTE, revision=0, validate}={}) {
   const activePath = typeof path === 'string' && path.trim() !== '' ? path : '';
   const [nonce, setNonce] = useState(0);
@@ -215,7 +244,7 @@ export function useRead(path, {auto=false, paused=false, interval=MINUTE, revisi
 
   const read = useCallback(async (signal, current) => {
     try {
-      const raw = await api(activePath,{signal});
+      const raw = await readOnce(key,activePath,signal);
       if (signal.aborted || !current()) return;
       const data = validator.current ? validator.current(raw) : raw;
       last.current = Date.now();

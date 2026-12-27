@@ -30,3 +30,12 @@ export function financeRowCoverage(groups) {
     pending:sumVerified(groups.map(g=>g.pending)),
   }
 }
+
+export function grossProfitEvidence(report) {
+ const total=report?.total
+ const lines=Number.isSafeInteger(total?.lines)&&total.lines>=0?total.lines:0
+ const known=Number.isSafeInteger(total?.profit_lines)&&total.profit_lines>0&&total.profit_lines<=lines?total.profit_lines:0
+ const amount=known?safeAmount(total.profit_cents):null
+ const covered=report?.coverage_window?.state==='covered'&&report?.coverage_window?.archive===true&&!report?.undated?.lines
+ return {amount,known,lines,partial:amount!==null&&(!covered||known<lines)}
+}

@@ -42,7 +42,8 @@ def _source(day, today):
             src.execute('PRAGMA trusted_schema=OFF')
             src.row_factory = sqlite3.Row
             meta, = src.execute('SELECT * FROM snapshot LIMIT 2').fetchall()
-            _, end = snapshot._window(meta['start'], meta['end'], meta['observed_at'])
+            snapshot._window(meta['start'], meta['end'], meta['observed_at'])
+            freshness = snapshot.coverage_info(src, meta, day=day)
             if (not 0 <= meta['size'] <= snapshot.MAX_LINES or not 0 <= meta['excluded'] <= snapshot.MAX_ORDERS
                     or src.execute('SELECT count(*) FROM lines').fetchone()[0] != meta['size']):
                 raise ValueError
@@ -58,16 +59,12 @@ def _source(day, today):
                         and meta['end'] >= day+' 23:59:59' and meta['excluded'] == 0)
             day_reported, archive_verified = None, None
             if p.name in ('orders-six.sqlite3','orders-partial.sqlite3'):
-                coverage=src.execute('SELECT missing,archive FROM coverage').fetchall()
-                if len(coverage)!=1:
+                if freshness['coverage_state'] in ('window', 'invalid'):
                     raise ValueError('半年快照缺采集记录')
-                missing_days=json.loads(coverage[0][0])
-                if type(missing_days) is not list or any(type(d) is not str for d in missing_days):
-                    raise ValueError('日期覆盖无效')
-                day_reported=(meta['start'][:10]<=day<=meta['end'][:10] and day not in missing_days)
-                archive_verified=bool(coverage[0][1])
+                day_reported=freshness['coverage_day_reported']
+                archive_verified=bool(src.execute('SELECT archive FROM coverage').fetchone()[0])
                 complete=complete and day_reported and archive_verified
-            return rows, dict(day_reported=day_reported,archive_verified=archive_verified,state='stale' if snapshot._now()-end > snapshot.STALE_AFTER else 'ready',
+            return rows, dict(freshness,day_reported=day_reported,archive_verified=archive_verified,state='stale' if snapshot.is_stale(freshness) else 'ready',
                               start=meta['start'], end=meta['end'], observed_at=meta['observed_at'],
                               complete=complete, excluded=meta['excluded'])
     except (OSError, sqlite3.Error, ValueError, TypeError, OverflowError, IndexError):

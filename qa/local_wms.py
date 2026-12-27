@@ -1,8 +1,6 @@
 import full_runtime
 """Read-only, order-level logistics projection for the isolated loopback workspace."""
 from contextlib import contextmanager
-from datetime import date, timedelta
-import json
 import os
 from pathlib import Path
 import re
@@ -106,22 +104,7 @@ _LOGISTICS = """CASE
 def _history_coverage(db,meta,*,include_days=False):
     from qa import sales_period
     start,end=sales_period.valid(meta['start'],meta['end'],meta['observed_at'])
-    recorded,expected,since,raw,archive=db.execute('SELECT days,expected,since,missing,archive FROM coverage').fetchone()
-    all_days={str(start.date()+timedelta(days=i)) for i in range((end.date()-start.date()).days+1)}
-    missing=json.loads(raw)
-    if (type(missing)is not list or any(type(day)is not str or day not in all_days for day in missing)
-        or len(missing)!=len(set(missing)) or expected!=len(all_days) or recorded!=expected-len(missing)
-        or archive not in (0,1) or date.fromisoformat(since).isoformat()!=since):
-        raise ValueError('历史快照采集范围无效')
-    tail=end.date()+timedelta(days=1)
-    for day in sorted(all_days,reverse=True):
-        if day in missing:break
-        tail=date.fromisoformat(day)
-    if since!=str(tail):
-        raise ValueError('连续订单日期无效')
-    result=dict(days=recorded,expected=expected,since=since,archive=bool(archive))
-    if include_days:result['collected_dates']=sorted(all_days-set(missing))
-    return result
+    return snap.history_coverage(db,start,end,include_days=include_days)
 
 
 def _projection(db,*,history=False,legacy=None):
@@ -150,6 +133,9 @@ def _projection(db,*,history=False,legacy=None):
         (" WHEN r.order_no IS NOT NULL THEN r.evidence" if restored else "")+" ELSE 'not_collected' END")
     stamp=("CASE WHEN "+main_exists+" THEN m.observed_at"+
         (" ELSE coalesce(r.observed_at,'')" if restored else " ELSE ''")+" END")
+    if 'evidence_at' in available:
+        stamp="CASE WHEN d.evidence_at<>'' THEN d.evidence_at ELSE "+stamp+" END"
+        provenance="CASE WHEN d.evidence_at<>'' THEN 'historical' ELSE "+provenance+" END"
     fields=[]
     for key in _COLUMNS:
         value="''"
@@ -190,6 +176,7 @@ def _projection(db,*,history=False,legacy=None):
     audits={'待审核':0,'审核中':0}
     audits.update(db.execute('SELECT audit_status,count(*) FROM tasks GROUP BY audit_status'))
     return dict(observed_at=meta['observed_at'],start=meta['start'],end=meta['end'],coverage=coverage,
+                freshness=snap.coverage_info(db,meta),
                 audit_counts=audits,
                 tracking_known=db.execute("SELECT count(*) FROM tasks WHERE tracking_no<>''").fetchone()[0],
                 tracking_unavailable=db.execute(
@@ -260,7 +247,7 @@ def read(path,params):
                 state='partial' if order['status']=='4130' else 'unverified',
                 shipped_qty=None,pending_qty=None,restocked_qty=None)
         summary=index.summary
-        return dict(state='stale' if snap._now()-snap.date_time(summary['end'])>snap.STALE_AFTER else 'ready',
+        return dict(summary['freshness'],state='stale' if snap.is_stale(summary['freshness']) else 'ready',
                     observed_at=summary['observed_at'],start=summary['start'],end=summary['end'],
                     rows=list(orders.values()),total=total,offset=offset,limit=limit,
                     coverage=summary.get('coverage'),tracking_known=summary['tracking_known'],tracking_unavailable=summary['tracking_unavailable'],
