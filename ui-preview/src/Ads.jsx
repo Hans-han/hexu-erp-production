@@ -300,8 +300,8 @@ export function Ads({openDesk,session,route,day,setDay,go,directory,update,rates
  </section>
  const monitor=session?.desk_access?.includes('/api/ad-monitor')?context=>openDesk('ad-monitor',{through:day,...context}):null
  const canCompare=!!(monitor&&session?.role==='admin'&&!session.ad_scoped&&session.desk_access.includes('/api/sales-desk'))
- const localEvidence=session.localContext==='acceptance'&&!session.full_suite&&session.modules==null
- if(!c&&session.localContext==='acceptance'&&!accountList.length&&!pendingAccounts(day).length)return <section className="stack">
+ const localEvidence=session?.localContext==='acceptance'&&!session?.full_suite&&session?.modules==null
+ if(!c&&session?.localContext==='acceptance'&&!accountList.length&&!pendingAccounts(day).length)return <section className="stack">
    <div className="page-heading"><h1>客户与广告</h1><DayPick day={day} setDay={setDay}/></div>
    <section className="panel"><div className="panel-head"><h2>广告账户</h2></div>
      <div className="panel-body"><p>{!session.agent_feed?'这份本地账套尚未连接千川账户快照。':'所选日期没有千川账户数据。'}</p>
@@ -315,7 +315,7 @@ export function Ads({openDesk,session,route,day,setDay,go,directory,update,rates
      <StandaloneMaterials day={day} today={session.today}/>}
  </section>
  if(!c)return <>
-  {session.localContext==='acceptance'&&<p className="sub">
+  {session?.localContext==='acceptance'&&<p className="sub">
     {adCapture(day)?<>{day} · 北京时间 {adCapture(day)} · 已核标准和全域消耗，赠款拆分及余额待核。</>:
       <>千川账户快照 {FIRST_DAY} 至 {LAST_DAY} · 仅含全域消耗，未取得的分项不按零显示。</>}
     {day!==session.today&&session.today&&<Button kind="link" onClick={()=>setDay(session.today)}>回到今天</Button>}

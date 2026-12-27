@@ -1,1 +1,0 @@
-import{r as c,bj as l,j as s,B as x}from"./index-CpXqN2nG.js";import{I as p}from"./index-BYR7o-AN.js";function h({order:n,party:t,invoice:i,batch:e,kind:o,children:a="关联资料"}){const r=c.useContext(l);return r?s.jsxs(x,{kind:"link",className:"archive-link",onClick:()=>r({order:n,party:t,invoice:i,batch:e,kind:o}),children:[s.jsx(p,{size:15}),a]}):null}export{h as A};
