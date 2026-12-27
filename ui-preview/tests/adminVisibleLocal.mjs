@@ -44,8 +44,14 @@ try {
   if(label==='订单校对')assert.ok(await page.locator('.sc-grid .sc-item').count()>0,'订单校对需显示实际卡片')
 
  }
+ async function navigate(label){
+   const direct=btn(nav,label)
+   if(await direct.count())return direct.click()
+   await btn(nav,'更多功能').click()
+   await btn(page.locator('#search-results'),label).click()
+ }
  async function go(label){
-   await btn(nav,label).click()
+   await navigate(label)
    await take(label)
  }
  async function tabs(label,prefix){
@@ -83,7 +89,7 @@ try {
    for(const label of labels.map(x=>x.trim()).filter(Boolean)){
      await btn(picker,label).click()
      await take('往来：'+label)
-     await btn(nav,'全部模块').click()
+     await navigate('全部模块')
      await btn(picker,'财务').click()
    }
    await page.keyboard.press('Escape')
@@ -94,7 +100,6 @@ try {
  for(const l of cal.filter(x=>/校准|校对|维护/.test(x)))await tabs(l,'校准：')
  }
  for(const label of ['资料空间','业务助手','飞书日报','账号管理','设置']){
-  if(!await btn(nav,label).count()){console.log(JSON.stringify({label,hidden:true}));continue}
   await go(label)
   if(label==='资料空间'){
     await btn(page.locator('.frame main'),'生成报表').click()

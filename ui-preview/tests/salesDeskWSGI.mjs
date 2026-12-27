@@ -100,9 +100,11 @@ async function sales({session,reads,writes,collections}){
  assert.equal(session.role,'sales')
  await until(()=>button('SIM-0004'),'本人的销售单')
  assert.deepEqual(all('button').map(b=>b.textContent).filter(x=>x.startsWith('SIM-')).sort(),['SIM-0001','SIM-0004','SIM-0005'])
+ assert.match(button('SIM-0004').closest('td').textContent,/网店\s+003100000000000004/)
  await click('SIM-0004')
  await until(()=>button('开票申请'),'销售单')
- assert.match(body(),/网店订单号/)
+ assert.deepEqual(all('.sd-refs span').slice(0,2).map(el=>el.textContent.replace(/\s+/g,' ').trim()),
+                  ['订单编号 SIM-0004','网店订单号 003100000000000004'])
  assert.doesNotMatch(body(),/成本|毛利|进项|供货价|供货单价|试算|批量开票/)
  const handoff=()=>q('[aria-label="本单财务交接"]')
  await until(()=>handoff()?.textContent.includes('待销售提交'),'财务交接卡')

@@ -68,7 +68,7 @@ export default function TaxProducts({groups,settings,change,disabled,patch,setPa
      <strong>开票商品</strong>
      {missing?<Button kind="link" className="tx-jump" onClick={e=>focusBlank(e.currentTarget.closest('.tx-catalog'))}>
        {missing} 款待填<IconArrowDown size={14}/>
-     </Button>:<span className="tx-ready" role="status"><IconCheck size={15}/>已填齐 {groups.length} 款</span>}
+     </Button>:<span className="tx-ready" role="status"><IconCheck size={15}/>{groups.length} 款税率、单位已填</span>}
     </div>
     <div className="row">
      {!!patch.length&&<Button kind="link" onClick={undo}><IconArrowBackUp size={15}/>撤销批量填写</Button>}

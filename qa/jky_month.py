@@ -16,12 +16,12 @@ import jackyun_api as api
 import jky_channels
 import order_snapshot as snap
 from jky_local_catalog import ROOT, store
-from sales_amounts import _parse_cents
+import sales_delivery
+from sales_delivery import shipping, stamp
 
 NAME = 'orders-month.sqlite3'
 PAGE = 200
-FIELDS = ','.join(dict.fromkeys((*snap.FIELDS, 'shopCode','auditTime','stockoutNo','consignTime',
-    'logisticName','mainPostid','extraLogisticNo','pickUpTime','signingTime','companyName','payment')))
+FIELDS = ','.join(dict.fromkeys((*snap.FIELDS, 'shopCode', *sales_delivery.FIELDS)))
 TIME = snap.TIME_FORMAT
 SECOND = dt.timedelta(seconds=1)
 MAX_CALLS = 650
@@ -46,28 +46,6 @@ def month_scope():
     # Only the local isolated reader can use a 30-day file. Network calls use one day each.
     with patch.multiple(snap, _window=month_window, MAX_LINES=MAX_LINES, MAX_ORDERS=MAX_ORDERS):
         yield
-
-
-def stamp(v):
-    try:
-        d=snap.date_time(v)
-        return v if d.year>=2000 and d<=snap._now() else ''
-    except ValueError:
-        return ''
-
-
-def shipping(order):
-    text=snap._label
-    ids=[text(order.get('mainPostid'))]
-    extra=order.get('extraLogisticNo')
-    if isinstance(extra,str) and len(extra)<1500:
-        ids.extend(text(v) for v in extra.split(','))
-    return dict(order_no=snap._text(order.get('tradeNo')),carrier=text(order.get('logisticName')),
-                tracking_no=' · '.join(dict.fromkeys(v for v in ids if v and v!='0')),
-                stockout_no=text(order.get('stockoutNo')),shipped_at=stamp(order.get('consignTime')),
-                picked_at=stamp(order.get('pickUpTime')),signed_at=stamp(order.get('signingTime')),
-                audited_at=stamp(order.get('auditTime')),company=text(order.get('companyName')),
-                due_cents=_parse_cents(order.get('payment')) if order.get('chargeCurrencyCode')=='CNY' else None)
 
 
 def lines(order,ref,channels):
@@ -157,10 +135,7 @@ def publish(path,start,end,parts):
         work=Path(tmp)/NAME
         snap.publish(work,dict(start=start,end=end,observed_at=str(snap._now()),excluded_orders=excluded,rows=rows))
         with closing(sqlite3.connect(work)) as db, db:
-            db.execute('CREATE INDEX by_number ON lines(order_no)')
-            db.execute('CREATE TABLE delivery(order_no TEXT PRIMARY KEY, carrier TEXT, tracking_no TEXT, stockout_no TEXT, shipped_at TEXT, picked_at TEXT, signed_at TEXT, audited_at TEXT, company TEXT, due_cents INTEGER, source_audit TEXT, source_logistics TEXT, source_dispatch TEXT)')
-            db.executemany('INSERT INTO delivery VALUES(:order_no,:carrier,:tracking_no,:stockout_no,:shipped_at,:picked_at,:signed_at,:audited_at,:company,:due_cents,:source_audit,:source_logistics,:source_dispatch)',
-                           (dict({'source_audit':'','source_logistics':'','source_dispatch':''},**d) for d in deliveries.values()))
+            sales_delivery.write(db, deliveries.values())
         if snap.page(work)['total']!=len(rows):
             raise ValueError('重新读取失败')
         os.replace(work,path)

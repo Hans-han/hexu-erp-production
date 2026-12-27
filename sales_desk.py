@@ -319,6 +319,13 @@ def _project(line, state, rights):
         invoice['flags'] = _invoice_flags(line, totals)
         if line['hold']:
             invoice['flags'].append(line['hold'])
+        elif not (invoice.get('issued') or invoice.get('handoff') or invoice.get('withdrawn')):
+            # This is a transient projection. Do not change the ledger's hold,
+            # which would also block independent receivables and corrections.
+            platform_issue = invoice_need.platform_hold(line)
+            if platform_issue:
+                line['platform_invoice_hold'] = platform_issue
+                invoice['flags'].append(platform_issue)
         invoice['review'] = bool(invoice['flags'])
         if invoice.get('reversed') and not line['hold'] and not totals['pending'] and totals['net']:
             line['invoice_status'] = '冲销后待重开'
@@ -442,7 +449,12 @@ def _save_line(db, data, current, rights, *, actor, batch_source=None):
         bps = current['bps']
     if (client, sku, supply, sale) == tuple(current.get(k) for k in ('client','sku','supply','sale')):
         source = current['price_source']
-    if (client, sku) != (current.get('client'), current.get('sku')):
+    review = invoice_need.check_pricing(db, row, data, client, sku, sale, note,
+                                        rights['finance'] and batch_source is None)
+    relationship_changed = (current.get('distribution_review') or {}).get('token') != (review or {}).get('token')
+    if not new and relationship_changed:
+        current['reselect_title'] = True
+    if (client, sku) != (current.get('client'), current.get('sku')) or relationship_changed:
         # Even an explicit exemption belongs to this customer and product only.
         current.pop('invoice_need', None)
         current.pop('invoice_kind', None)
@@ -456,6 +468,10 @@ def _save_line(db, data, current, rights, *, actor, batch_source=None):
             values['price_source'] = '合同价'
     if not new:
         sales_pricing.record_change(db,current,values,actor)
+    if review:
+        current['distribution_review'] = review
+    else:
+        current.pop('distribution_review', None)
     current.update(**values, **costs)
     if new:
         sales_batch.verify_assignment(db,current,latest)
@@ -646,6 +662,8 @@ def _check_invoice_group(db, invoice, number):
 def _invoice(db, action, data, line, actor, today, *, face=None, live=None, inventory=None):
     inv = line['invoice']
     invoice_need.guard(line, action)
+    if action in ('invoice','invoice_handoff','invoice_issued') or (action == 'invoice_kind' and data.get('kind')):
+        invoice_need.require_current(db, line)
     invoice_totals.check_face_action(db, action, line)
     if action in invoice_corrections.ACTIONS:
         return invoice_corrections.transition(db, action, line, data, actor, today)
@@ -704,6 +722,7 @@ def _invoice(db, action, data, line, actor, today, *, face=None, live=None, inve
         if mapped:
             checked['name_map'] = mapped
         invoice_requests.approve(line, checked, totals)
+        line.pop('reselect_title', None)
         invoice_corrections.check_incoming(db, checked['in_no'])
         if inv:
             line.setdefault('invoice_history', []).append(inv)
@@ -804,6 +823,7 @@ def _read_report(db, data, rights, who, *, all_batches=False):
     held = 0
     for line in rows:
         totals = _project(line, states[line['source']['line_id']], rights)
+        line.pop('distribution_review', None)
         line.update(totals)
         if line['hold']:
             held += 1
@@ -832,6 +852,7 @@ _ALLOWED = {
     'incoming_draft': incoming_invoice.DRAFT_FIELDS,
     'incoming_draft_clear': incoming_invoice.DRAFT_KEY,
     'invoice_need': {'line_id','invoice_need','invoice_token'},
+    'distribution_rebind': {'line_id','review_key','confirmed','reason'},
     **invoice_requests.ACTIONS,
     'invoice_batch': {'entries'},
     'invoice_handoff_batch': {'entries'},
@@ -851,7 +872,7 @@ _ALLOWED = {
     'rate': {'platform', 'bps'},
     'rule': {'client', 'sku', 'starts', 'ends', 'supply', 'sale', 'note'},
     'line': {'line_id', 'client', 'sku', 'supply', 'sale', 'note', 'brand', 'platform', 'signature',
-             'prefill_signature', 'stale_ok', *COSTS, *sales_pricing.LINE_FIELDS},
+             'prefill_signature', 'stale_ok', 'distribution_token', 'confirm_distribution', *COSTS, *sales_pricing.LINE_FIELDS},
     'title': {'line_id', 'title', 'tax'},
     'after': {'line_id', 'kind', 'state', 'ticket', 'day', 'qty', 'refund', 'carrier', 'tracking', 'replacement', 'reference', 'note'},
     'adjustment_decide': sales_adjustments.DECISION,
@@ -867,6 +888,7 @@ _ALLOWED = {
 _ALLOWED['adjustment_submit'] = _ALLOWED['after']
 
 
+@invoice_need.distribution_scope
 def handle(db, who, method, data):
     who = dict(who)
     rights = _rights(who)
@@ -879,7 +901,11 @@ def handle(db, who, method, data):
         return sales_follow.handle(db,who,method,data)
     if (data.get('view') if method=='GET' else data.get('action')) in ('my_products','crosscheck'):
         from qa import sales_catalog
-        return sales_catalog.handle(db,who,method,data)
+        result=sales_catalog.handle(db,who,method,data)
+        if method=='GET' and data.get('view')=='crosscheck' and os.getenv('ERP_LOCAL_CONTEXT')=='acceptance':
+            from qa import distribution
+            distribution.decorate(db,who,result,'crosscheck')
+        return result
     limited = who['role'] == 'sales'
     if limited:
         if method == 'GET':
@@ -1094,15 +1120,24 @@ def _handle(db,who,method,data,rights,scope):
             raise ValueError('未知查询')
         if view == 'source':
             for row in out['snapshot']['rows']:
-                row['invoice_token'] = invoice_need.invoice_token(row)
+                row['invoice_token'] = invoice_need.invoice_token(row, invoice_need.agreement(db, row))
         if view == 'line':
             if out.get('live'):
-                out['live']['invoice_token'] = invoice_need.invoice_token(out['live']['row'])
+                raw_row = out['live']['row']
+                out['live']['invoice_token'] = invoice_need.invoice_token(raw_row, invoice_need.agreement(db, raw_row))
                 if source_calibration.enabled():
                     import jky_goods_brand
                     jky_goods_brand.decorate([out['live']['row']])
             original = (out.get('live') or {}).get('row') or (out.get('line') or {}).get('source')
             if original:
+                terms = invoice_need.agreement(db, original)
+                out['distribution_hold'] = invoice_need.agreement_block(terms, out.get('line'))
+                if out.get('line'):
+                    if rights['finance'] and not out['line'].get('closed') and not out['line'].get('hold'):
+                        review_key = invoice_need.review_key(db, who, out['line'], out.get('live'), terms)
+                        if review_key:
+                            out['distribution_rebind'] = review_key
+                    out['line'].pop('distribution_review', None)
                 out['display'] = sales_workspace.label(db,original)
                 out['promo_gift_note'] = sales_pricing.promotional_gift_note(original)
                 if rights['finance']:
@@ -1128,6 +1163,11 @@ def _handle(db,who,method,data,rights,scope):
             kind = 'invoice' if view == 'invoice_excel' else 'statement'
             suffix = f"_{data['start']}_{data['end']}" + ('_全部批次' if kind=='statement' else '') + '.xlsx'
             out['filename'] = sales_workspace.filename(db,kind,suffix,out['filename'])
+        if view in ('source','line') and os.getenv('ERP_LOCAL_CONTEXT')=='acceptance':
+            from qa import distribution
+            distribution.decorate(db,who,out,view)
+        if view == 'line' and out.get('distribution_hold') and not out.get('distribution'):
+            out['distribution_lock'] = bool(invoice_need.agreement(db, original))
         return out
     if not rights['edit'] or method != 'POST':
         _denied()
@@ -1193,7 +1233,7 @@ def _handle(db,who,method,data,rights,scope):
     if action == 'attribution':
         import sales_attribution
         return sales_attribution.save(db,who,data,version)
-    if action in ('incoming_invoice','adjustment_decide','retail','receivable','receipt_return','invoice_total','rule', 'rate', 'title', 'invoice', 'invoice_kind', 'invoice_issued', 'alias_review','alias_remove', 'recheck', *invoice_corrections.ACTIONS) and not rights['finance']:
+    if action in ('distribution_rebind','incoming_invoice','adjustment_decide','retail','receivable','receipt_return','invoice_total','rule', 'rate', 'title', 'invoice', 'invoice_kind', 'invoice_issued', 'alias_review','alias_remove', 'recheck', *invoice_corrections.ACTIONS) and not rights['finance']:
         _denied()
     if action in ('incoming_draft', 'incoming_draft_clear'):
         if not rights['finance']:
@@ -1239,7 +1279,7 @@ def _handle(db,who,method,data,rights,scope):
         else:
             db.execute('INSERT INTO sd_rates VALUES(?,?) ON CONFLICT(platform) DO UPDATE SET bps=excluded.bps',
                        (_text(data, 'platform', '销售平台'), _num(data, 'bps', '手续费率', 0, 10000)))
-    elif action in ('incoming_invoice','adjustment_submit', 'adjustment_decide', 'line', 'title', 'receivable', 'receipt_return', 'after', 'invoice', 'invoice_kind', 'invoice_issued', 'alias_review','alias_remove', *invoice_corrections.ACTIONS):
+    elif action in ('distribution_rebind','incoming_invoice','adjustment_submit', 'adjustment_decide', 'line', 'title', 'receivable', 'receipt_return', 'after', 'invoice', 'invoice_kind', 'invoice_issued', 'alias_review','alias_remove', *invoice_corrections.ACTIONS):
         key = _id(data)
         line = _load(db, key)
         adjustment = None
@@ -1254,6 +1294,7 @@ def _handle(db,who,method,data,rights,scope):
         elif not line:
             raise ValueError('请先核价并保存订单行')
         elif action == 'title':
+            invoice_need.require_current(db, line)
             finance_control.ensure_open_day(db, line['source']['ordered_at'][:10])
             tax = _text(data, 'tax', '税号', False, 24).upper()
             if tax and not re.fullmatch('[A-Z0-9]{8,24}', tax):
@@ -1264,6 +1305,10 @@ def _handle(db,who,method,data,rights,scope):
             except sqlite3.IntegrityError:
                 raise ValueError('该抬头已登记') from None
         else:
+            # A distribution edit need not advance the sales ledger version.
+            # Recheck in this transaction, even when reopening a previously priced line.
+            if action in ('incoming_invoice', 'receivable', 'receipt_return', 'alias_review'):
+                invoice_need.require_current(db, line)
             states, verified_sources, _ = _statuses(db, [line], rights)
             reason = states[key]['hold']
             cross_period = action in ('adjustment_submit','adjustment_decide')
@@ -1287,6 +1332,8 @@ def _handle(db,who,method,data,rights,scope):
                 raise ValueError(reason)
             elif action == 'adjustment_submit':
                 sales_adjustments.submit(db,data,line,who,today)
+            elif action == 'distribution_rebind':
+                data = invoice_need.reconfirm(db, who, line, verified_sources.get(key), data, today)
             elif action == 'incoming_invoice':
                 incoming_invoice.save(db,line,data,who['name'],today)
             elif action in ('alias_review','alias_remove'):

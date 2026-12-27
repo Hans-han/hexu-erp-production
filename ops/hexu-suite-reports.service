@@ -1,0 +1,24 @@
+[Unit]
+Description=Compute ERP reconciliation, incoming orders and WMS on private mirrors
+After=hexu-sales.service hexu-financial.service hexu-settlement.service hexu-stock.service
+
+[Service]
+Type=oneshot
+User=__USER__
+WorkingDirectory=__RELEASE__
+EnvironmentFile=__ENVIRONMENT_FILE__
+Environment=PYTHONNOUSERSITE=1
+UnsetEnvironment=PYTHONHOME ERP_ADMIN_PASSWORD ERP_IMPORT_TOKEN ERP_MCP_TOKEN ERP_LLM_SOCKET ERP_EMPLOYEE_FEISHU_APP_SECRET ERP_SUITE_SOURCE
+ExecStart=/usr/bin/python3 -B -m suite_reports
+UMask=0077
+TimeoutStartSec=4min
+LimitCORE=0
+MemoryMax=768M
+NoNewPrivileges=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=__DATA_DIR__/suite

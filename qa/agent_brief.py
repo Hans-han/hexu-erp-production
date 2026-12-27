@@ -1,5 +1,5 @@
 """Local chat reports. Model chooses presentation only. Data scope is enforced before aggregation."""
-import http.client,json,re,sqlite3,os,secrets,threading,time
+import hashlib,http.client,json,re,sqlite3,os,secrets,threading,time
 from qa.assistant_history import history
 from contextlib import closing
 from datetime import date,timedelta
@@ -97,7 +97,18 @@ def parse(text,previous,model):
         raise ValueError('该条件暂不能准确应用，请用 YYYY-MM-DD、近 N 天、订单状态或「商品名」查询。')
     if not keys and re.search('品牌为|品牌是|客户为|客户是|商品为|商品是|指定品牌',text):
         raise ValueError('请用中文引号标记查询对象，例如 品牌「名称」的订单。')
+    # An explicit follow-up replaces just the drilled dimension. Do not
+    # mutate a saved report or silently keep the former status/date constraint.
+    if states and '全部状态' in text:
+        raise ValueError('请指定一个订单状态或选择全部状态。')
     if '全部状态' in text:p.pop('status',None)
+    if 'cuts' in p:
+        cuts=dict(p['cuts'])
+        if states or '全部状态' in text:cuts.pop('状态',None)
+        if re.search(r'全部日期|昨天|昨日|今天|今日|本月|(?:近|过去)\d{1,3}天|\d{4}-\d\d-\d\d',text):
+            cuts.pop('日期',None)
+        if cuts:p['cuts']=cuts
+        else:p.pop('cuts')
     today=trade.today()
     days=re.search(r'(?:近|过去)(\d{1,3})天',text)
     dates=re.findall(r'\d{4}-\d\d-\d\d',text)
@@ -142,7 +153,7 @@ def parse(text,previous,model):
     if p['invoice']:p.update(dim='明细',mode='Excel')
     return p
 
-def report(path,auth,p,export=False,archive=False):
+def report(path,auth,p,export=False,archive=False,*,selection=None):
     who,scope=auth
     if who['role']=='sales' and scope is None:raise PermissionError
     if p['invoice'] and who['role']!='admin':raise server.ResponseError(403,'仅管理员可导出财务开票资料')
@@ -176,6 +187,11 @@ def report(path,auth,p,export=False,archive=False):
             field=DIMS['品牌'] if p.get('field')=='source_brand' else 'words'
             clauses.append('instr(lower('+field+'),lower(?))>0')
             args.append(p['q'])
+        # Drill keys are data, never query operators. Keep every parent filter.
+        cuts=p.get('cuts',{})
+        for key,value in cuts.items():
+            clauses.append(DIMS[key]+' IS ?')
+            args.append(value)
         def where():return ' WHERE '+' AND '.join(clauses) if clauses else ''
         if scope is not None:
             db.execute('create temp table visible(id text primary key)')
@@ -184,7 +200,12 @@ def report(path,auth,p,export=False,archive=False):
         tail=' FROM lines'+where()
         count,orders,cents,missing,qty=db.execute('select count(*),count(distinct order_no),sum(sale_cents),count(*)-count(sale_cents),sum(qty)'+tail,args).fetchone()
         role='管理员' if scope is None else '共享池' if scope.pooled else '本人订单'
-        source='吉客云快照 '+meta['observed_at']+' · '+role+' · '+(' 至 '.join(p['dates']) if p.get('dates') else '全部日期')+' · '+p.get('status','全部状态')+(' · '+p['q'] if p.get('q') else '')
+        source='吉客云快照 '+meta['observed_at']+' · '+role+' · '+(' 至 '.join(p['dates']) if p.get('dates') else '全部日期')+('' if '状态' in cuts else ' · '+p.get('status','全部状态'))+(' · '+p['q'] if p.get('q') else '')
+        # A salesperson may still have a saved drill after its lines were reassigned.
+        # Recompute with its original filters, but never echo inaccessible group values.
+        if cuts and scope is not None and not count:
+            cuts=dict.fromkeys(cuts,'无可见记录')
+        if cuts:source+=' · '+' / '.join(k+' '+str(v) for k,v in cuts.items())
         metrics=[['订单数',orders],['明细行',count],['商品件数',qty],['已知销售额（元）',None if cents is None else cents/100]]
         answer=f'{orders:,} 单，{count:,} 行。商品销售额按原单统计，未扣取消和售后。'
         if missing:answer+=f' 缺金额 {missing} 行。'
@@ -216,7 +237,9 @@ def report(path,auth,p,export=False,archive=False):
                     title=inv.get('title') or {}
                     row.extend([title.get('title'),title.get('tax'),inv.get('kind'),inv.get('name'),inv['amount']/100,'已审核，待财务核对'])
                 answer+=' 仅供开票核对，未审核的资料留空。请勿直接提交税局。'
-            elif scope is None and len(raw)<=50:ids=[r[0] for r in raw]
+            elif len(raw)<=50:
+                if selection is not None:selection.extend(r[0] for r in raw)
+                if scope is None:ids=[r[0] for r in raw]
         else:
             headers=[dim,'订单数','数量','销售金额（元）','缺金额行']
             idx={'订单数':1,'数量':2,'销售金额':3}[p['metric']]
@@ -278,14 +301,40 @@ def report(path,auth,p,export=False,archive=False):
             labels['note']=' · '.join(['按授权订单归类',*notes])
         if p.get('dates') and p['dates'][0][:7]==p['dates'][1][:7]:
             card['archive']['month']=p['dates'][0][:7]
+        # This digest only detects stale views. Authority always comes from the live session.
+        proof=hashlib.sha256(json.dumps([source,headers,rows,total,metrics,
+            [r[0] for r in raw[:100]] if dim=='明细' else None],ensure_ascii=False).encode()).hexdigest()
+        card.update(proof=proof,cuts=cuts,invoice=bool(p['invoice']))
         return dict(answer=answer,card=card,pricing_lines=ids)
+
+
+def require_view(data,payload):
+    if data['card']['proof']!=payload.get('proof'):
+        raise server.ResponseError(409,'原单或授权范围有变化，请重新打开报表再操作。')
+
+
+def select_view(card,view):
+    if not isinstance(view,dict) or set(view)!={'rows','columns'}:
+        raise ValueError('请重新选择表格范围')
+    def checked(key,limit):
+        v=view[key]
+        if not isinstance(v,list) or not v or not all(type(i) is int and 0<=i<limit for i in v) or len(set(v))!=len(v):
+            raise ValueError('所选列或行已变化')
+        return v
+    cols=checked('columns',len(card['columns']))
+    rows=checked('rows',len(card['rows']))
+    card['columns']=[card['columns'][i] for i in cols]
+    card['rows']=[[card['rows'][r][i] for i in cols] for r in rows]
+    card['total']=len(rows)
+    card['source']+=' · 当前视图 '+str(len(rows))+' 行'
+
 
 def respond(auth,payload,path,proxy):
     key=payload.get('ref','')
     op=payload.get('brief')
     if op in ('list','star','clear','delete'):
         return history(auth,op,key,before=payload.get('before',0),stars=payload.get('stars',False),search=payload.get('search',''))
-    if op not in ('ask','restore','excel'):raise ValueError('不支持的操作')
+    if op not in ('ask','restore','excel','drill'):raise ValueError('不支持的操作')
     # Reading a report and exporting order rows are separate staff grants.
     # Resolve grants again for saved reports, including a PDF or archived copy.
     if auth[1] is not None:
@@ -306,6 +355,14 @@ def respond(auth,payload,path,proxy):
     if op!='ask' and not saved:raise ValueError('请重新选择对话')
     if saved and 'plan' not in saved:
         if op!='restore':raise ValueError('请选择报表记录')
+        if 'auto_batch' in saved:
+            from qa import agent_review
+            result=agent_review.selection(path,auth,saved['auto_batch'],save=False)
+            return dict(result,question=saved['text'],runtime='restore')
+        if 'auto_review' in saved:
+            from qa import agent_review
+            result=agent_review.report(path,auth,saved['text'],saved['auto_review'])
+            return dict(result,question=saved['text'],runtime='restore')
         if 'finance' in saved:
             from qa import agent_finance
             result=agent_finance.report(path,auth,saved['finance'])
@@ -323,7 +380,19 @@ def respond(auth,payload,path,proxy):
     if saved:saved['plan']=refresh_window(saved)
     if not SLOTS.acquire(blocking=False):raise server.ResponseError(429,'报表生成中，请稍后重试')
     try:
-        if op=='ask':
+        if op=='drill':
+            original=report(path,auth,saved['plan'])
+            require_view(original,payload)
+            index=payload.get('index')
+            c=original['card']
+            if type(index) is not int or not 0<=index<len(c['rows']) or c['dim'] not in DIMS or c['invoice']:
+                raise ValueError('请重新选择分组')
+            label=c['rows'][index][0]
+            p=dict(saved['plan'],cuts={**c['cuts'],c['dim']:label},mode='表格',dim='明细')
+            text=('按'+c['dim']+'查看订单明细' if auth[1] is not None
+                  else (c['dim']+'「'+str(label)+'」的订单明细')[:160])
+            ok=False
+        elif op=='ask':
             text=payload.get('message')
             if not isinstance(text,str) or not 0<len(text.strip())<=160:raise ValueError('请输入 1 至 160 个字')
             if re.search('成本|利润|毛利|进价|底价|采购|供货|密钥|其他销售|别人|cost|profit|margin|sk-|密码|修改|删除|写入|付款|退款|提交|直接开票|确认开票|回写|转账',re.sub(r'[\W_]','',''.join(text)).lower()) or 'sk-' in text:
@@ -338,14 +407,21 @@ def respond(auth,payload,path,proxy):
             p=parse(text,saved.get('plan',{}),model)
         else:
             text,p,ok=saved['text'],saved['plan'],False
-        data=report(path,auth,p,op=='excel',op!='ask' and payload.get('archive') is True)
+        view=op=='excel' and 'view' in payload
+        data=report(path,auth,p,op=='excel' and not view,op!='ask' and payload.get('archive') is True)
+        if view:
+            require_view(data,payload)
+            select_view(data['card'],payload['view'])
+            data['answer']='按当前视图的顺序及可见列导出，不含其他分页。'
         if op=='excel':
             import jobs,base64
             card=data['card']
             if card['total']>5000:raise ValueError('超过 5,000 行，请缩小日期范围再下载。')
             if not card['rows']:raise ValueError('没有可下载的明细')
-            raw=jobs.xlsx(card['columns'],[*card['rows'],(),('范围',card['source']),('说明',data['answer'])])
+            notes=[('范围',card['source']),('说明',data['answer'])]
+            if len(card['columns'])==1:notes=[(' '.join(item),) for item in notes]
+            raw=jobs.xlsx(card['columns'],[*card['rows'],(),*notes])
             return dict(name=card['title']+'.xlsx',archive=card['archive'],content=base64.b64encode(raw).decode())
-        if op=='ask':key=history(auth,'save',entry=dict(text=text,plan=p))
+        if op in ('ask','drill'):key=history(auth,'save',entry=dict(text=text,plan=p))
         return dict(data,ref=key,question=text,runtime='deepseek-plan' if ok else 'restore' if op=='restore' else 'rules')
     finally:SLOTS.release()

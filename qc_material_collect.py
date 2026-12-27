@@ -30,6 +30,10 @@ MATERIAL = '/open_api/v1.0/qianchuan/uni_promotion/ad/material/get/'
 FIRST = 'FIRST_PUBLISH_MATERIAL'
 QUALITY = 'HIGH_QUALITY_MATERIAL'
 PAGE = 100
+BATCH = 50
+MAX_ACCOUNTS = 200
+BACKFILL_WINDOW_DAYS = 7
+MAX_BACKFILL = 2
 MAX_REPLY = 8 * 1024 * 1024
 MAX_FILE = 32 * 1024 * 1024
 AMOUNTS = ('full_cents', 'first_cents', 'quality_cents', 'overlap_cents')
@@ -154,23 +158,30 @@ def _account(get, aid, day, full):
                 plans=len(plans))
 
 
-def collect(cfg, day, feed, *, get=None):
-    """Collect only explicitly listed accounts, after checking the full daily control totals."""
+def _controls(cfg, day, feed):
     _check(date.fromisoformat(agent_feed._validate_day(day)) < datetime.now(CN).date(), '仅支持已结束自然日')
-    _check(isinstance(cfg,dict) and set(cfg)=={'agent_id','advertiser_ids','max_requests'}, '请核对采集配置')
+    _check(isinstance(cfg,dict) and set(cfg)-{'require_all'}=={'agent_id','advertiser_ids','max_requests'}
+           and type(cfg.get('require_all',False)) is bool, '请核对采集配置')
     agent, accounts, budget = cfg['agent_id'], cfg['advertiser_ids'], cfg['max_requests']
     _check(_id(agent)==agent and agent==_id(feed.get('agent_id',feed.get('agent')))
            and agent==os.environ.get('ERP_REBATE_AGENT_ID','').strip(), '代理商与日报归属不符')
-    _check(isinstance(accounts,list) and 1 <= len(accounts) <= 100 and all(_id(a)==a for a in accounts)
+    _check(isinstance(accounts,list) and 1 <= len(accounts) <= MAX_ACCOUNTS and all(_id(a)==a for a in accounts)
            and len(set(accounts)) == len(accounts), '请指定不重复的投放账户')
     _check(type(budget) is int and 4*len(accounts)<=budget<=2000, '请求上限无效')
-    totals = {}
+    totals, scope = {}, set(accounts)
     for row in feed['days'].get(day, []):
-        aid = row['advertiser_id']
-        if aid in accounts:
+        aid = _id(row['advertiser_id'])
+        if aid in scope:
             _check(aid not in totals and row['mismatch'] is False, '日报账户重复或归属待核')
             totals[aid] = agent_feed._require_safe_cents(row['cost_cents'], '当日全域消耗')
+        elif cfg.get('require_all'):
+            raise ValueError('素材授权清单未覆盖全部日报账户')
     _check(len(totals)==len(accounts), '指定账户缺少同日全域消耗')
+    return {aid:totals[aid] for aid in accounts if totals[aid]}
+
+
+def _meter(budget, get):
+    """One cap over all pages, batches and days, including an optional backfill."""
     calls = 0
     def limited(endpoint, params):
         nonlocal calls
@@ -179,9 +190,27 @@ def collect(cfg, day, feed, *, get=None):
             time.sleep(0.2)
         calls += 1
         return (get or _get)(endpoint, params)
-    # An independently confirmed zero cannot contribute tagged spend. It does
-    # not prove that a complete set of plans was returned, so publish no row.
-    return {aid:_account(limited, aid, day, totals[aid]) for aid in accounts if totals[aid]}
+    return limited, lambda: calls
+
+
+def _collect_batches(day, totals, limited):
+    rows = {}
+    accounts = list(totals)
+    for start in range(0,len(accounts),BATCH):
+        for aid in accounts[start:start+BATCH]:
+            row = _account(limited, aid, day, totals[aid])
+            _valid_row(row)
+            _check(row['full_cents'] == totals[aid], '采集金额与当日全域不符')
+            rows[aid] = row
+    _check(rows.keys()==totals.keys(), '采集范围不完整')
+    return rows
+
+
+def collect(cfg, day, feed, *, get=None):
+    """Collect only explicitly listed accounts. Zero spend never implies verified plans."""
+    totals = _controls(cfg, day, feed)
+    limited, _ = _meter(cfg['max_requests'], get)
+    return _collect_batches(day, totals, limited)
 
 
 def _valid_row(row):
@@ -272,32 +301,99 @@ def publish(agent, day, rows):
                 Path(tmp.name).unlink(missing_ok=True)
 
 
+def run_schedule(cfg, feed, *, day=None, backfill_from=None, enabled=False, missing_only=False, get=None):
+    """A plan is offline by default. Publish once per verified day, never per batch."""
+    _check(type(enabled) is bool and not (day and backfill_from), '指定日期与补采模式不可混用')
+    target = day if day is not None else (datetime.now(CN).date()-timedelta(days=1)).isoformat()
+    active = _controls(cfg, target, feed)
+    agent = cfg['agent_id']
+    path = _path()
+    previous = {}
+    if os.path.lexists(path):
+        saved = _read(path, _stamp(path))
+        _check(saved['agent_id']==agent, '素材快照代理商不符')
+        previous = saved['days']
+    def missing_accounts(key, controls):
+        existing = previous.get(key,{})
+        return {aid:amount for aid,amount in controls.items()
+                if existing.get(aid,{}).get('full_cents') != amount}
+    # A retry of a bounded backfill must not spend its whole budget on a
+    # successful first day again. Explicit --day still forces a fresh read.
+    selected = {target:missing_accounts(target, active) if missing_only or backfill_from else active}
+    pending, blocked = [], []
+    if backfill_from is not None:
+        first = date.fromisoformat(agent_feed._validate_day(backfill_from))
+        for offset in range(1, BACKFILL_WINDOW_DAYS):
+            prior = date.fromisoformat(target) - timedelta(days=offset)
+            if prior < first:
+                break
+            key = prior.isoformat()
+            try:
+                controls = _controls(cfg, key, feed)
+            except (ValueError, KeyError, TypeError):
+                # Upstream must first provide a trusted basis. Never guess an
+                # account's ownership or allocate from a different day.
+                blocked.append(key)
+                continue
+            missing = missing_accounts(key, controls)
+            if not missing:
+                continue
+            if len(selected) <= MAX_BACKFILL:
+                selected[key] = missing
+            else:
+                pending.append(key)
+    limited, count = _meter(cfg['max_requests'], get)
+    days = []
+    for index, (key, totals) in enumerate(selected.items()):
+        # Four plan queries plus two tag queries for at least one positive plan.
+        minimum = 6 * len(totals)
+        if enabled and index and count() + minimum > cfg['max_requests']:
+            pending = list(selected)[index:] + pending
+            break
+        info = dict(day=key, query_accounts=len(totals), batches=(len(totals)+BATCH-1)//BATCH,
+                    minimum_requests=minimum)
+        if enabled:
+            rows = _collect_batches(key, totals, limited)
+            if rows:
+                publish(agent, key, rows)
+            info['verified'] = len(rows)
+        days.append(info)
+    return dict(enabled=enabled, accounts=len(cfg['advertiser_ids']), zero_spend=len(cfg['advertiser_ids'])-len(active),
+                days=days, pending_days=pending, blocked_days=blocked, requests=count(), max_requests=cfg['max_requests'])
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description='千川全域首发与优质视频消耗采集（不用于返点结算）')
     parser.add_argument('--config',required=True, type=Path)
     parser.add_argument('--day',help='北京时间 YYYY-MM-DD，默认昨天')
-    parser.add_argument('--collect',action='store_true',help='显式执行只读联网采集并更新快照')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--collect',action='store_true',help='显式执行只读联网采集并更新快照')
+    mode.add_argument('--plan',action='store_true',help='仅本机检查覆盖与缺口，不联网不写入')
+    parser.add_argument('--backfill-from',help='补采起日 YYYY-MM-DD，近七个完整日内最多额外两天')
+    parser.add_argument('--missing-only', action='store_true', help='跳过已核过相同全域金额的账户')
     options = parser.parse_args(argv)
-    if not options.collect:
+    if not options.collect and not options.plan:
         print('未启用素材采集，不发起请求。')
         return 0
     try:
         import agent_read
-        day = options.day or (datetime.now(CN).date()-timedelta(days=1)).isoformat()
         cfg = json.loads(options.config.read_bytes(),object_pairs_hook=_unique)
         sink = _path()
         for raw in (options.config, os.getenv('ERP_AGENT_FILE'), os.getenv('ERP_MATERIAL_FILE'),
                     os.getenv('ERP_QC_STANDARD_MATERIAL_FILE'), os.getenv('ERP_QC_TOTAL_MATERIAL_FILE')):
             if raw:
                 _check(Path(raw).resolve()!=sink.resolve(), '素材快照不可覆盖其他数据源')
-        rows = collect(cfg,day,agent_read.load())
-        if rows:
-            publish(cfg['agent_id'], day, rows)
+        start = options.backfill_from
+        if start is None and not options.day and os.getenv('HEXU_QC_BACKFILL')=='1':
+            start = os.getenv('HEXU_QC_BACKFILL_FROM')
+            _check(start, '请指定素材补采起日')
+        result = run_schedule(cfg, agent_read.load(), day=options.day,
+                              backfill_from=start, enabled=options.collect, missing_only=options.missing_only)
     except (OSError, ValueError, LookupError, TypeError, OverflowError, RecursionError, http.client.HTTPException):
         # Raw errors can include provider content, account names or credentials.
-        print('素材采集失败，未发布本批次。请核对授权、全域日耗、计划分页及请求上限。')
+        print('素材采集或预检失败，未发布失败日。请核对授权、全域日耗、计划分页及请求上限。')
         return 1
-    print(f'已完成 {day} 全域视频素材采集，共 {len(rows)} 个账户。')
+    print(json.dumps(result, ensure_ascii=False))
     return 0
 
 

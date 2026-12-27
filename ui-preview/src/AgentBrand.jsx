@@ -5,7 +5,6 @@ import InvoiceRequest from './InvoiceRequest.jsx'
 import './agentBrand.css'
 
 const SalesDesk=React.lazy(()=>import('./SalesDesk.jsx'))
-const read=brand=>post('/api/agent/chat',{batch:'brand',brand})
 const id=e=>e.source.line_id
 const size=50
 function project({source,item}){
@@ -24,9 +23,10 @@ function project({source,item}){
 const labels={'@alerts':'品牌与品名待核对','@quotes':'报价待核对','@tasks':'核价转办','@exceptions':'档案差异'}
 const groupKey=s=>JSON.stringify([s.sku,s.goods_name,s.spec])
 const filters={'全部':()=>true,'需核对':e=>e.check,'需开票':e=>e.needed,'可申请':e=>e.ready}
-export default function AgentBrand({session,text,close}){
+export default function AgentBrand({session,text,close,sourceReport}){
+ const read=brand=>post('/api/agent/chat',sourceReport?{batch:'report',ref:sourceReport.ref,proof:sourceReport.card.proof}:{batch:'brand',brand})
  const [data,set]=useState(null),[error,fail]=useState(''),[busy,wait]=useState(true)
- const [filter,change]=useState(/核对|检验/.test(text)?'需核对':/开票/.test(text)?'需开票':'全部')
+ const [filter,change]=useState(sourceReport?'全部':/核对|检验/.test(text)?'需核对':/开票/.test(text)?'需开票':'全部')
  const [ids,pick]=useState([]),[page,move]=useState(0),[review,inspect]=useState(false),[form,open]=useState(null)
  const [query,type]=useState(''),[status,narrow]=useState(''),[message,notify]=useState(''),[group,pin]=useState('')
  const list=useRef(null)
@@ -60,7 +60,9 @@ export default function AgentBrand({session,text,close}){
  }
  function transfer(batch){
   run(async()=>{
-   const saved=await post('/api/agent/chat',{batch,ids,version:data.version,observed:data.observed})
+   const {fresh}=await recheck(ids)
+   if(!list.current)return
+   const saved=await post('/api/agent/chat',{batch,ids,version:fresh.version,observed:fresh.observed})
    notify((batch==='handoff'?'已转给管理员核价 ':'已结束转办 ')+saved.count+' 行')
    reset();set(await read(data.brand))
   })
@@ -73,7 +75,9 @@ export default function AgentBrand({session,text,close}){
  async function run(fn){
   wait(true);fail('')
   try{await fn()}catch(e){
-   if([401,403].includes(e.status)){set(null);reset()}
+   if([401,403].includes(e.status)||(sourceReport&&e.status===409)){
+    set(null);reset();open(null);notify('');type('');pin('');narrow('')
+   }
    fail(e.message)
   }finally{wait(false)}
  }
@@ -96,6 +100,7 @@ export default function AgentBrand({session,text,close}){
   let active=true
   run(async()=>{
    const first=await read('')
+   if(sourceReport){if(active)set(first);return}
    const names=first.brands.filter(([name])=>text.toLowerCase().includes(name.toLowerCase()))
    const next=/档案差异|品牌异常/.test(text)?await read('@exceptions'):/核价转办/.test(text)?await read('@tasks'):/报价待核对/.test(text)&&session.role==='admin'?await read('@quotes'):names.length===1&&!/昨天|今天|昨日|本月|上月|最近|客户|平台|日期|金额|无需|不需要|不含|排除|除了|专票|普票|单号/.test(text)?await read(names[0][0]):first
    if(active){set(next);if(labels[next.brand])change('全部');if(next.brand&&text.includes('已完成'))narrow('已完成')}
@@ -103,15 +108,19 @@ export default function AgentBrand({session,text,close}){
   return ()=>{active=false}
  },[])
  useEffect(()=>{if(list.current)list.current.scrollTop=0},[page,review,filter,data?.brand])
+ async function recheck(chosen){
+  const fresh=await read(data.brand)
+  const current=new Map(fresh.lines.map(r=>[r.source.line_id,r]))
+  const previous=new Map(data.lines.map(r=>[r.source.line_id,r]))
+  if(fresh.brand!==data.brand||fresh.version!==data.version||fresh.observed!==data.observed||
+   chosen.some(k=>!current.has(k)||!previous.has(k)||JSON.stringify(current.get(k))!==JSON.stringify(previous.get(k)))){
+   set(fresh);reset();notify('');throw Error('明细或账套版本有变化，请重新勾选核对。')
+  }
+  return {fresh,current}
+ }
  function handoff(kind,row){
   run(async()=>{
-   const fresh=await read(data.brand)
-   const current=new Map(fresh.lines.map(r=>[r.source.line_id,r]))
-   const chosen=row?[id(row)]:ids
-   if(chosen.some(k=>!current.has(k))||fresh.version!==data.version||fresh.observed!==data.observed||
-    data.lines.filter(r=>chosen.includes(r.source.line_id)).some(r=>JSON.stringify(current.get(r.source.line_id))!==JSON.stringify(r))){
-    set(fresh);reset();throw Error('明细或账套版本有变化，请重新勾选核对。')
-   }
+   const {fresh,current}=await recheck(row?[id(row)]:ids)
    if(kind==='request'){
     const meta=await api('/api/sales-desk?'+new URLSearchParams({view:'invoice_meta',ids:JSON.stringify(ids)}))
     const items=ids.map(k=>meta.items.find(r=>r.line_id===k))
@@ -124,11 +133,13 @@ export default function AgentBrand({session,text,close}){
  }
  function back(){open(null);load(data.brand,true)}
  return <section className="ab" aria-label="品牌订单批次">
-  <header><button onClick={close}>← 对话</button><strong>{review?'核对已选明细':'按品牌处理订单'}</strong>
-   {data?.brand&&<button disabled={busy} onClick={()=>load()}>换品牌</button>}</header>
-  {text&&<small>仅按品牌与下方状态筛选 · {text.slice(0,64)}</small>}
+  <header><button onClick={close}>← 对话</button><strong>{review?'核对已选明细':sourceReport?'处理所示订单':'按品牌处理订单'}</strong>
+   {data?.brand&&!sourceReport&&<button disabled={busy} onClick={()=>load()}>换品牌</button>}</header>
+  {data&&(sourceReport?<small>报表中显示的 {sourceReport.card.rows.length} 行 · {sourceReport.card.source}</small>:text&&<small>仅按品牌与下方状态筛选 · {text.slice(0,64)}</small>)}
   {busy&&<small role="status">正在核对吉客云快照与开票状态…</small>}
-  {error&&<div role="alert">{error} <button disabled={busy} onClick={()=>load(data?.brand)}>刷新批次</button></div>}
+  {error&&<div role="alert">{error} {sourceReport&&!data
+   ?<button disabled={busy} onClick={close}>返回对话重新查询</button>
+   :<button disabled={busy} onClick={()=>load(data?.brand)}>刷新批次</button>}</div>}
   {data&&!data.brand&&<>
    <div className="ab-stats"><div>品牌已归集<strong>{total?(brandCount*100/total).toFixed(2)+'%':'—'}</strong></div>
     <button disabled={busy||!data.missing} onClick={()=>load('@exceptions')}>档案差异<strong>{data.groups} 组</strong>{data.missing} 行</button>
@@ -136,12 +147,12 @@ export default function AgentBrand({session,text,close}){
    {data.alerted>0&&<button className="ab-quote" disabled={busy} onClick={()=>load('@alerts')}><strong>品牌与品名待核对 · {data.alerted} 行 →</strong><small>已归集行中含其他品牌词，原始档案保留</small></button>}
    {data.quoteCount!==undefined&&<button className="ab-quote" disabled={busy||!data.quoteCount} onClick={()=>load('@quotes')}><strong>客户报价 · {data.quoteCount} 行待核对</strong><small>{data.quoteSheets} 张报价单 · 同商品有效期内 {data.quoteCoverage} 行 · 已核对客户编码 {data.quoteChecks} 行</small><small>{data.referenceCount} 行可查商品参考价 · {data.priceDate}</small></button>}
    <b>选择品牌 · {data.brands.length}</b>
-   <small>{session.role==='sales'?'仅本人负责的订单':'全部授权订单'} · 按商品行统计</small>
+   <small>{session.role==='sales'?'本人或共享池授权订单':'全部授权订单'} · 按商品行统计</small>
    <div className="ab-list">{data.brands.map(([name,n])=><button className="ab-choice" disabled={busy} key={name} onClick={()=>load(name)}>{name}<span>{n} 行 →</span></button>)}</div>
    <small>{data.brands.length?'':'暂无可选品牌。'}原单快照 {data.observed} · 品牌归集不代表核价完成</small>
   </>}
   {data?.brand&&<>
-   <div><b>{labels[data.brand]||data.brand}</b> · {new Set(rows.map(e=>e.source.order_no)).size} 单 / {rows.length} 行</div>
+   <div><b>{sourceReport?'当前报表明细':labels[data.brand]||data.brand}</b> · {new Set(rows.map(e=>e.source.order_no)).size} 单 / {rows.length} 行</div>
    {message&&<small role="status">{message}</small>}
    {!review&&groups.length>0&&<select aria-label="档案差异分组" value={group} onChange={e=>{pin(e.target.value);reset()}}><option value="">全部差异 · 按货号、品名和规格分组</option>{groups.map(([k,v])=><option key={k} value={k}>{v.n} 行 · {v.title}</option>)}</select>}
    <form className="ab-follow" onSubmit={follow}><input aria-label="追问当前批次" value={query} onChange={e=>type(e.target.value)} placeholder={ids.length?'从已选中筛，例如「只看已完成」':'继续筛选，例如「只看待核价」'}/><button disabled={busy||!query.trim()}>筛选</button>{status&&<button type="button" onClick={()=>{narrow('');reset()}}>{status} ×</button>}</form>

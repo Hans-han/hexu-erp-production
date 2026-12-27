@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {initializeAds,selectAdsDay,clients,accountsOn,companyAccounts,coverage,spend,calc,manualTrial,shift,FIRST_DAY,LAST_DAY} from '../src/liveModel.js'
+import {initializeAds,selectAdsDay,clients,accountsOn,companyAccounts,coverage,spend,pendingAccounts,ownershipPending,ownedSpend,nearestAssignment,comparableOverview,calc,manualTrial,shift,FIRST_DAY,LAST_DAY} from '../src/liveModel.js'
 import {allIds,accountList,idsOf,fixedCompany,overviewCost,cost,growth,period,mtd} from '../src/liveReporting.js'
 
 const id='9007199254740993'
@@ -86,10 +86,13 @@ test('两期试算与手动输入同分，缺日报不计奖，归属有冲突�
   assert.equal(coverage(start).mismatches,1)
   assert.equal(period([id],end).bonus,null)
   assert.equal(overviewCost(start),5000000)
-  assert.equal(spend(id,start),5000000)
+  assert.equal(spend(id,start),null)
+  assert.deepEqual(pendingAccounts(start),[{id,name:'店铺 '+id,cost:5000000}])
   data[start]=[row(0,id,'5','')]
   initializeAds(feed(data))
   assert.equal(coverage(start).unmapped,1)
+  assert.equal(pendingAccounts(start)[0].cost,0)
+  assert.equal(ownedSpend(id,start,'5'),null)
   assert.equal(period([id],end).bonus,null)
 })
 test('客户全户试算不遗漏消失账户，单户可以独立核对',()=>{
@@ -255,4 +258,65 @@ test('客户日报名单变动时按逐日已核验总额算消耗返点，不�
   assert.equal(query().bonus,null);
   batches[refEnd]=[row(17948961,id,'5','甲',true)];
   assert.equal(query().bonus,null);
+})
+
+test('转户有冲突时，双方客户、固定名单、月报和返点同时待核，原始金额完整且不会错记新归属',()=>{
+  const second=shift(start,1),third=shift(start,2),fourth=shift(start,3)
+  const stable=[row(400,'2'),row(600,'3','6','乙')]
+  initializeAds(feed({
+    [start]:[...stable,row(100)],
+    [second]:[...stable,row(200,id,'6','乙',true)],
+    [third]:stable,
+    [fourth]:[...stable,row(300,id,'6','乙')]
+  }))
+  assert.equal(cost(allIds,second),1200)
+  assert.equal(mtd(allIds,fourth),4600)
+  assert.equal(comparableOverview(second,start),null)
+  assert.equal(comparableOverview(third,second),null)
+  assert.equal(comparableOverview(fourth,third),null)
+  assert.deepEqual(pendingAccounts(second),[{id,name:'店铺 '+id,cost:200}])
+  assert.equal(accountsOn(second).some(a=>a.id===id),false)
+  assert.equal(nearestAssignment(second,'6',id).day,fourth)
+  selectAdsDay(second)
+  assert.deepEqual(accountList.map(a=>a.id),['2','3'])
+  for(const client of clients){
+    const ids=idsOf(client)
+    assert.equal(ownershipPending(second,client.id),true)
+    assert.equal(cost(ids,second),null)
+    assert.equal(ownedSpend(id,second,client.id),null)
+    assert.equal(companyAccounts(client.id,[second]).length,1)
+    assert.equal(cost(fixedCompany(client.id,second).ids,start),null)
+    assert.equal(mtd(ids,second),null)
+    assert.equal(period(ids,second,{refStart:start,refEnd:start,start:second,end:second}).bonus,null)
+  }
+  selectAdsDay(fourth)
+  const [a,b]=clients.map(idsOf)
+  assert.equal(cost(a,third),null,'未确认的转户不能结束原账户缺报检查')
+  assert.equal(cost(b,third),600,'未确认的转户不能污染新客户后续日期')
+  assert.equal(cost(a,fourth),400)
+  assert.equal(cost(b,fourth),900)
+  assert.equal(ownedSpend(id,fourth,'6'),300)
+  assert.equal(ownershipPending(fourth,'6'),false)
+  assert.equal(comparableOverview(fourth,fourth),1300)
+  assert.equal(mtd([id],fourth),null)
+})
+
+test('仅有归属待核账户时不产生假客户或强行补零，修订快照后恢复月报',()=>{
+  const second=shift(start,1)
+  const days={[start]:[row(25,id,'5','甲',true)],[second]:[row(75)]}
+  initializeAds(feed(days))
+  const client=idsOf(clients[0])
+  assert.equal(mtd(client,second),null)
+  assert.equal(mtd([id],second),null)
+  assert.equal(comparableOverview(second,start),null)
+  assert.deepEqual([...companyAccounts('5',[start,second])[0].byDay],[[second,75]])
+  selectAdsDay(start)
+  assert.deepEqual(clients,[])
+  assert.equal(cost(allIds,start),25)
+  assert.equal(spend(id,second),null)
+  days[start]=[row(25)]
+  initializeAds(feed(days))
+  assert.equal(pendingAccounts(start).length,0)
+  assert.equal(comparableOverview(second,start),25)
+  assert.equal(mtd(idsOf(clients[0]),second),100)
 })

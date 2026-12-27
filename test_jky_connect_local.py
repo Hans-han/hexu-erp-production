@@ -116,6 +116,7 @@ class LocalConnect(unittest.TestCase):
             send.assert_called_once()
             self.assertEqual(self.out.read_text(),'previous')
 
+    @patch.dict('os.environ',CODEX_NETWORK_PROXY_ACTIVE='0')
     def test_native_preflight_no_business_request(self):
         self.five()
         with patch('http.client.HTTPSConnection') as conn:

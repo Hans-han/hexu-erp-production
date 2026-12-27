@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from qa import full_erp, p0_wsgi
+from qa.sales_sample import sales_snapshots
 
 
 def serve():
@@ -35,5 +36,5 @@ def serve():
 
 
 if __name__=='__main__':
-    with contextlib.redirect_stdout(sys.stderr),patch.object(sys,'argv',['full_erp.py','--p0','--check']):
+    with sales_snapshots(),contextlib.redirect_stdout(sys.stderr),patch.object(sys,'argv',['full_erp.py','--p0','--check']):
         full_erp.main(probe=serve)

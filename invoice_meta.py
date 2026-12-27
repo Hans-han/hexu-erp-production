@@ -78,6 +78,7 @@ def read(db, who, rights, data):
     # Only the stage is returned, without exposing other lines in the same invoice.
     issues, _ = invoice_export.review_candidates(db, candidates, dict(rights, finance=True), states, full_titles)
     items = []
+    lookup = invoice_need.agreements(db)
     for line in lines:
         row = line['source']
         key = row['line_id']
@@ -92,6 +93,11 @@ def read(db, who, rights, data):
                 or ('无可开票数量或金额' if qty <= 0 or totals['net'] <= 0 else '')
                 or ('原单缺少品名' if not row['goods_name'] else '')
                 or ('请联系财务补充客户抬头' if not options else ''))
+        terms = lookup(sources[key]['row'] if key in sources else row) if lookup else None
+        distribution_hold = invoice_need.agreement_block(terms, line)
+        if distribution_hold and invoice_requests.pending(line):
+            issues[key] = distribution_hold
+        hold = hold or distribution_hold
         need = invoice_need.value(line)
         need_lock = invoice_need.lock_reason(line, state, key in adjusted)
         if need == 'none':
@@ -104,7 +110,7 @@ def read(db, who, rights, data):
                                        issue=cash.get('issue') or ('待复核' if not cash else ''),
                                        status=cash.get('status', ''), owner=cash.get('owner', ''),
                                        excess=cash.get('excess', 0))
-                                  if ar else dict(can_confirm=not state['hold'] and not state['closed']
+                                  if ar else dict(can_confirm=not distribution_hold and not state['hold'] and not state['closed']
                                       and not totals['pending'] and totals['net'] > 0 and row['status']=='9090'))
         allocation = line.get('attribution') or {}
         request = line.get('invoice_request') or (line.get('invoice') or {}).get('request')
@@ -128,7 +134,8 @@ def read(db, who, rights, data):
             # selects any lines. Never use this hint as a substitute for rechecking.
             hold = ('存在跨期调整，请先复核' if key in adjusted else invoice_requests.problem(line, totals))
         items.append(dict(line_id=key, client=client, invoice_need=need, need_lock=need_lock,
-                          invoice_token=invoice_need.invoice_token(sources[key]['row']) if key in sources else None,
+                          invoice_token=invoice_need.invoice_token(sources[key]['row'], terms) if key in sources else None,
+                          distribution_hold=distribution_hold, reselect_title=bool(line.get('reselect_title')),
                           **_name_status(line, rights['finance']), **payment,
                           **(dict(name_map={k:line['name_map'][k] for k in ('incoming','product','ledger','outgoing')})
                              if rights['finance'] and line.get('name_map') else {}), net=totals['net'], sale=line['sale'],
@@ -138,6 +145,6 @@ def read(db, who, rights, data):
                           qty=qty, name=row['goods_name'], order_no=row['order_no'], sku=line['sku']))
         if (drafts and key in sources and items[-1]['incoming_status'] == '待收票'
                 and invoice_need.matches_unpriced(line, sources[key]['row'])
-                and (key, invoice_need._identity(row)) in drafts):
+                and (key, invoice_need._choice_identity(row, terms)) in drafts):
             items[-1]['incoming_status'] = '进项草稿'
     return dict(items=items, unpriced=unpriced)

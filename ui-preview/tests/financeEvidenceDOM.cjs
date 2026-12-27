@@ -20,7 +20,7 @@ const useRead=api=>{
 }
 mod.require=name=>{
  if(name==='./liveApi.js')return {useRead}
- if(name==='./ui.jsx')return {money:v=>'¥'+(v/100).toFixed(2),number:n=>Number.isFinite(n)?String(n):'—',Tabs:()=>null,Button:()=>null}
+ if(name==='./ui.jsx')return {money:v=>'¥'+(v/100).toFixed(2),number:n=>Number.isFinite(n)?String(n):'—',Tabs:()=>null,Button:({children})=>children}
  if(name.startsWith('./'))return {}
  return require(name)
 }
@@ -55,6 +55,8 @@ finance={...result,quote_source:'web',quotes:2,customer_missing:5,no_offer:17,
  pending_receipts:{state:'ready',matched:17,matched_orders:13,direct:15,restored:2,conflicts:3,ambiguous:0,unmatched:2,
   headers:20,details:23,requires_costing:20,has_unit_price:false}}
 const receipt=render('data')
+assert.ok(receipt.includes('查客户与报价缺项')&&!text.includes('查客户与报价缺项'))
+assert.ok(!calls.some(p=>p.startsWith('/api/local-receipt-review')))
 for(const label of ['客户无对应报价 17 行','已关联 17 行，涉及 13 单','信息冲突 3 行','未成本核算 20 单','剩余结算金额不能用作供货价'])assert.ok(receipt.includes(label),label)
 finance={...result,pending_receipts:{state:'invalid',matched:17}}
 assert.ok(render('data').includes('采购待结算明细校验失败'))
@@ -65,4 +67,26 @@ calls=[]
 rehearsal=true
 render('data')
 assert.ok(!calls.includes('/api/local-finance-evidence')&&!calls.includes('/api/local-transit-quotes'))
+// A short SKU from the exception list must not pull another item's price
+// merely because it occurs in the longer SKU or a contract number.
+const prices=path.join(__dirname,'../src/CustomerPriceBook.jsx')
+const book=new Module(prices,module)
+book.filename=prices
+book.paths=module.paths
+const group={client:'C-A',unit:'件',name:'正确商品',sku:'007',sale:100,lines:1,warning:'计量待核'}
+book.require=name=>{
+ if(name==='./liveApi.js')return {useRead:()=>({data:{groups:[
+  {...group,token:'long',sku:'0071',name:'其他商品',warning:''},
+  {...group,token:'contract',sku:'7',evidence:'合同007',name:'其他合同',warning:''},
+  {...group,token:'exact'}
+ ]}})}
+ if(name==='./ui.jsx')return {...mod.require(name),Drawer:({children})=>children,
+  WorkspaceContext:React.createContext(null),Tag:({children})=>children}
+ if(name.startsWith('./'))return {}
+ return require(name)
+}
+book._compile(transformSync(fs.readFileSync(prices,'utf8'),{loader:'jsx',format:'cjs'}).code,prices)
+const fromGap=renderToStaticMarkup(React.createElement(book.exports.Book,{initialQuery:'007',from:result.start,to:result.end}))
+assert.ok(fromGap.includes('正确商品')&&fromGap.includes('计量待核'))
+assert.ok(!fromGap.includes('其他商品')&&!fromGap.includes('其他合同'))
 console.log('财务资料详情、未取得、日期变化及演练隔离通过')

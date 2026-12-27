@@ -109,6 +109,18 @@ def _incomplete_price(row,doc):
     return data
 
 
+def _whole_batch(prepared,limit):
+    """Do not cut a multi-line order in half at the cap of an isolated replay."""
+    batches={}
+    for item in prepared:
+        batches.setdefault(item[0]['order_no'],[]).append(item)
+    selected=[]
+    for entries in batches.values():
+        if len(selected)+len(entries)<=limit:
+            selected.extend(entries)
+    return selected
+
+
 def _exercise(admin,prepared,rows,limit):
     fin_user=tools._user(admin,'finance')
     def pending():
@@ -147,7 +159,7 @@ def _exercise(admin,prepared,rows,limit):
                           for table in ('sd_changes','sd_lines','sd_titles'))
         require(probe_changes==0,'rejected probe was recorded as a completed change')
     sellers={}
-    for row,link,req,inv in prepared[:limit]:
+    for row,link,req,inv in _whole_batch(prepared,limit):
         req=_request_fields(req)
         require(req is not None,'invalid invoice request evidence')
         key=row['line_id']
@@ -204,6 +216,8 @@ def run(source=tools.PRIVATE/tools.ORDERS,start=None,end=None,limit=5):
                 db.execute('PRAGMA query_only=ON')
                 prices=book.report(path,db,result['start'],result['end'])
                 result['price_book']={k:prices[k] for k in (*book.SAFE,'group_count')}
+                live=sendable_review.read(path,db,result['start'],result['end'])
+                result['empty_ledger_preflight']={k:live[k] for k in ('sendable_orders','finance_ready_orders')}
             result['isolated_trial']=_exercise(admin,prepared,rows,limit)
         require(not connect.called and not dns.called,'unexpected network attempt')
     return result

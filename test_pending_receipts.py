@@ -92,6 +92,19 @@ class PendingReceipts(unittest.TestCase):
         self.refs.units[('0001','洗面奶','120g','00009','3')]={'件'}
         self.assertEqual(self.stats(dict(self.row,unit=''))['matched'],0)
 
+    def test_receipt_candidates_require_consistent_line_and_suborder(self):
+        self.publish()
+        r=dict(self.row,line_id='L1',web_sub_order_no='W1')
+        def result(line):
+            return receipts.read(self.folder,{line:r},self.refs)
+        self.assertEqual(result('L2')['conflicts'],1)
+        self.refs.lines[self.key][0]['商品行 ID']='L2'
+        self.assertEqual(result('L1')['conflicts'],1)
+        self.refs.lines[self.key][0].update({'商品行 ID':'L1','网店子订单号':'W2'})
+        self.assertEqual(result('L1')['conflicts'],1)
+        self.refs.lines[self.key][0]['网店子订单号']='W1'
+        self.assertEqual(result('L1')['matched'],1)
+
     def test_no_cross_order_or_variant_match(self):
         self.publish()
         for change in [dict(order_no='S-002'),dict(web_order_no='123456789001'),dict(sku='1'),

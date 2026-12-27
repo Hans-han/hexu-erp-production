@@ -79,6 +79,11 @@ class RealFinanceCheck(unittest.TestCase):
         for _ in range(2):
             result=self.replay()
             self.assertEqual(result['complete'],1,result)
+            self.assertEqual(result['complete_orders'],1)
+            self.assertEqual(result['empty_ledger_preflight']['sendable_orders'],0)
+            self.assertEqual(tuple(result['delivery_checks'][k] for k in
+                                   ('eligible_orders','identity_orders','quote_orders','purchase_orders','incoming_orders')),
+                             (1,1,1,1,1))
             self.assertEqual(result['orders_with_settlement'],0)
             self.assertEqual(result['isolated_trial'],dict(read_details=1,stale_details=0,rejected_unpriced=1,
                                                            rejected_stale=0,rejected_incomplete=1,
@@ -183,6 +188,8 @@ class RealFinanceCheck(unittest.TestCase):
             with patch.dict(os.environ,ERP_DB=str(target)):
                 snapshot=evidence.summary(path)
                 self.assertEqual((snapshot['registered'],snapshot['priced'],snapshot['in_progress']),(1,1,1))
+                self.assertEqual(snapshot['finance_ready_orders'],1)
+                self.assertEqual(snapshot['sendable_orders'],0)
                 self.assertNotIn(UID,json.dumps(snapshot))
                 with closing(sqlite3.connect(target)) as db,db:
                     db.execute("DELETE FROM erp_settings WHERE key='local_jky_ledger'")

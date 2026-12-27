@@ -77,7 +77,7 @@ export function bindSession(token) {
 }
 
 const personal = new Set([
-  '/api/local-archive','/api/local-book','/api/local-owner-review','/api/local-price-book','/api/agent/chat','/api/agent/file','/api/agent/key',
+  '/api/local/auto-review','/api/local-archive','/api/local-book','/api/local-owner-review','/api/local-price-book','/api/local-distribution','/api/agent/chat','/api/agent/file','/api/agent/key',
   '/api/products/list','/api/products/detail','/api/products/catalog','/api/products/asset',
   '/api/products/notes','/api/products/drafts','/api/products/links','/api/products/assets',
   '/api/agency-statements','/api/finance-control','/api/trade/stock-plan','/api/staff','/api/staff/credentials','/api/staff/status','/api/staff/modules','/api/staff/ad-scope','/api/sales-desk','/api/collection-desk','/api/ad-monitor','/api/report-delivery','/api/assistant', '/api/employee/feishu', '/api/employee/feishu/send']);

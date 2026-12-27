@@ -44,4 +44,16 @@ section{border-radius:14px;box-shadow:0 1px 3px #162f2710}
 #ad-summary div:first-child{background:#155c4c;color:white}
 #ad-summary div:first-child :is(strong,small){color:white}
 tbody tr:hover{background:#f5faf7}
+#ad-assistant fieldset{width:100%;min-width:0;border:0;border-top:1px solid #e0ebe5;padding:12px 0 0;margin:18px 0 0}
+#ad-assistant legend{padding:0 10px 0 0;font-weight:600}
+#ad-assistant small{display:inline;font-size:12px;font-weight:400;color:#536c66;margin-left:6px}
+.ask-line,.quick-actions{display:flex;gap:8px}
+.ask-line input{flex:1}
+.ask-line button{padding-inline:22px}
+.quick-actions{flex-wrap:wrap;margin-top:10px}
+.quick-actions button{font-size:13px;padding:5px 10px;min-height:34px;color:#195c50;background:#f0f6f3;border-color:transparent}
+.quick-actions button[aria-pressed=true]{background:#195c50;color:#fff}
+.quick-actions button:enabled:hover{border-color:#195c50}
+#ad-answer:not(:empty){display:block;margin-top:12px;font-size:14px;color:#155c4c}
+:is(button,input):focus-visible{outline:2px solid #148171;outline-offset:2px}
 @media(max-width:650px){#ad-summary:not([hidden]){grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}#ad-summary div:first-child{grid-column:1/-1}#ad-summary div{padding:12px}}

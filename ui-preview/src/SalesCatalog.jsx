@@ -1,3 +1,4 @@
+import {DistributionTerms} from './OrderSource.jsx'
 import SmartSelect from './SmartSelect.jsx'
 import {hasModule} from './moduleAccess.js'
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react'
@@ -6,7 +7,7 @@ import {Button,Drawer} from './ui.jsx'
 import './salesCatalog.css'
 const endpoint='/api/sales-desk'
 const primaryFilters=['待处理','可确认','已处理']
-const detailFilters=['全部','原单与ERP价差','原单与报价价差','缺报价','客户无报价','报价待核','同价','待确认开票','档案待核','已记录']
+const detailFilters=['全部','原单与ERP价差','原单与报价价差','缺报价','客户无报价','报价待核','分销待核','同价','待确认开票','档案待核','已记录']
 const focusedWidth='(max-width: 1100px)'
 const invoiceOptions=['普票','专票','无需开票']
 const price=n=>n==null?'未取到':'¥'+Number(n).toFixed(2)
@@ -19,11 +20,11 @@ const asCents=text=>{
 }
 function PriceOverview({item,writable,editing,toggleEdit,saveDraft,onDirty}){
  const {source_sale_unit_cents:origin,local_sale_unit_cents:local,comparison,price_unit:unit,quote,quote_unit:quoteUnit,price_review:review}=item
- const matched=comparison==='两边同价',diff=comparison==='两边价差'
+ const matched=!item.distribution_block&&comparison==='两边同价',diff=comparison==='两边价差'
  const delta=diff&&origin!=null&&local!=null?local-origin:null
  const tone=diff?'different':matched?'matched':'pending'
  const missing=origin==null&&local==null?'两边均缺价':origin==null?'缺吉客云原单价':local==null?'缺 ERP 销售单价':'规格或单位待核'
- const heading=matched?'两边同价':diff?'ERP 与原单有价差':comparison==='原单已变，需重新核价'?comparison:missing
+ const heading=item.distribution_block?'分销待核':matched?'两边同价':diff?'ERP 与原单有价差':comparison==='原单已变，需重新核价'?comparison:missing
  const quoteDelta=item.state==='价差'&&origin!=null&&item.quote_cents!=null?item.quote_cents-origin:null
  const [source,setSource]=useState(yuan(review?.operation==='draft'?review.origin_cents:origin))
  const [sales,setSales]=useState(yuan(review?.operation==='draft'?review.sales_cents:local))
@@ -58,7 +59,7 @@ function PriceOverview({item,writable,editing,toggleEdit,saveDraft,onDirty}){
     {editing&&i<2&&<label className="sc-tile-edit">建议价（元）<input aria-label={label+'建议价（元）'} value={i===0?source:sales}
       onChange={e=>{onDirty();(i===0?setSource:setSales)(e.target.value)}} inputMode="decimal" disabled={busy}/></label>}</div>)}
   </dl>
-  <p className={'sc-compare-summary '+tone}>{delta!=null?<><strong>ERP {delta>0?'高于':'低于'}原单 {price(Math.abs(delta)/100)}</strong>{unit&&' / '+unit}</>:matched?'ERP 与吉客云原单价一致。':comparison==='原单已变，需重新核价'?'历史核价保留，但不能用于确认当前原单。':'暂不计算价差；缺价不按 0 元算。'}</p>
+  <p className={'sc-compare-summary '+tone}>{item.distribution_block|| (delta!=null?<><strong>ERP {delta>0?'高于':'低于'}原单 {price(Math.abs(delta)/100)}</strong>{unit&&' / '+unit}</>:matched?'ERP 与吉客云原单价一致。':comparison==='原单已变，需重新核价'?'历史核价保留，但不能用于确认当前原单。':'暂不计算价差，缺价不按 0 元算。')}</p>
   {quoteDelta!=null&&<p className="sc-compare-summary different"><strong>客户报价{quoteDelta>0?'高于':'低于'}原单 {price(Math.abs(quoteDelta)/100)}</strong>{quoteUnit&&' / '+quoteUnit}</p>}
   <p className="sc-compare-note">{review?.operation==='confirm'?'同价已核 · ':review?.operation==='draft'?'调价草稿已保存，未回写 · ':''}{item.quote_source&&item.quote_source+' · '}客户专属报价不参与 ERP 同价判定。</p>
   {editing?<div className="sc-tile-save"><label>修改理由<input value={reason} onChange={e=>{onDirty();setReason(e.target.value)}} maxLength={180} required disabled={busy}/></label>
@@ -185,8 +186,9 @@ export default function SalesCatalog({initialQuery="",initialLine="",page,sessio
    reset();say(product?'已保存个人产品备注':'已写入订单备注，原单和价格未变');retry()
   }catch(e){say(e.message)}finally{setBusy(false)}
  }
+ const scopeLabel=admin?'全部订单':data?.order_pool?'共享订单池':data?.order_pool===false?'本人订单':'可见订单'
  return <Drawer title={product?'产品管理':'订单校对'} onClose={()=>{if(abandon())back()}} className={'sc-page'+(!product&&focus?' sc-check-focused':'')} canLeave={abandon}
-  subtitle={product?'按本人订单归集商品与规格 · 可维护个人产品备注':admin?'报价与订单按客户编号、渠道、货号及规格核对':'仅本人订单 · 校对意见记录在订单备注中'}>
+  subtitle={product?scopeLabel+' · 商品与规格 · 可维护个人产品备注':admin?'报价与订单按客户编号、渠道、货号及规格核对':scopeLabel+' · 校对意见记录在订单备注中'}>
   <div className="sc-controls">
   {data?.stats&&<div className="sc-report"><strong>历史报价核对 · 11 月 25 日至 12 月 24 日</strong>
    <div>已找到报价 {data.stats['一致']+data.stats['价差']} 行　原单与报价同价 {data.stats['一致']} 行　原单与报价价差 {data.stats['价差']} 行</div>
@@ -237,14 +239,14 @@ export default function SalesCatalog({initialQuery="",initialLine="",page,sessio
       onChange={e=>{const on=e.target.checked;setSelected(current=>on?[...current.filter(line=>line.line_id!==x.line_id),...entries([x])]:current.filter(line=>line.line_id!==x.line_id))}}/> 加入本页批量校对</label>}
      <button className="sc-item" aria-pressed={focus?.line_id===x.line_id} onClick={e=>{if(leave()){if(focus?.line_id!==x.line_id){rememberAnchor(e.currentTarget);setDraft(null);setDraftDirty(false)}choose(x);change(x.memo);say('')}}}>
      <span><strong>{x.goods_name||x.sku}</strong><small>{[x.brand,x.sku,x.spec].filter(Boolean).join(' · ')}</small>
-      {!product&&<small>吉客云 {x.order_no} · {x.ordered_at.slice(0,10)}</small>}{!product&&x.web_order_no&&<small>网店 {x.web_order_no}</small>}{x.memo&&<small>已记录 · {x.memo}</small>}</span>
+      {!product&&<small>吉客云 {x.order_no} · {x.ordered_at.slice(0,10)}</small>}{!product&&x.web_order_no&&<small>网店 {x.web_order_no}</small>}{x.distribution&&<small>{[x.distribution.client,x.distribution.entity,x.distribution.state].filter(Boolean).join(' · ')}</small>}{x.memo&&<small>已记录 · {x.memo}</small>}</span>
      <span className={x.state==='价差'&&!product?'sc-diff':''}>{product?x.count+' 行订单':x.state==='价差'?'原单与报价价差':x.state}
      <small>{product?(x.issue?'档案待核':'查看详情'):focusId===x.line_id?'正在核对':'查看详情 ›'}</small>
      {!product&&x.quote!=null&&<small>客户专属报价 {price(x.quote)}（另列）</small>}</span></button>
      {!product&&<div className="sc-line-price">
        <span>吉客云原单价 <strong>{price(x.source_sale_unit_cents==null?null:x.source_sale_unit_cents/100)}</strong></span>
        <span>ERP 销售单价 <strong>{price(x.local_sale_unit_cents==null?null:x.local_sale_unit_cents/100)}</strong></span>
-       <span>{x.price_unit||'单位待核'} · {x.comparison}</span>
+       <span>{x.price_unit||'单位待核'} · {x.distribution_block?'分销待核':x.comparison}</span>
        {x.invoice_decision&&<span>开票选择：{x.invoice_decision}</span>}
        {x.price_review&&<span>{x.price_review.operation==='confirm'?'同价已核':'调价草稿已保存 · 未回写'}</span>}
      </div>}
@@ -262,10 +264,11 @@ export default function SalesCatalog({initialQuery="",initialLine="",page,sessio
     </div>}
     {product?<><strong>{focus.goods_name}</strong><p>规格　{focus.spec||'未提供'}<br/>条码　{focus.barcode||'未提供'}<br/>品牌　{focus.brand||'待核对'}</p>
       <p>最近订单　{focus.order_no}<br/>网店订单　{focus.web_order_no||'未提供'}</p></>:<>
+     <DistributionTerms terms={focus.distribution}/>
      <PriceOverview key={focus.line_id+':'+focus.signature} item={focus} writable={writable} editing={draft===focus.line_id}
       onDirty={()=>setDraftDirty(true)} toggleEdit={()=>{if(draft===focus.line_id&&draftDirty&&!confirm('放弃还没保存的价格建议？'))return;setDraftDirty(false);setDraft(draft===focus.line_id?null:focus.line_id)}}
       saveDraft={review=>{choose(current=>current?.line_id===focus.line_id?{...current,price_review:review}:current);setDraft(current=>current===focus.line_id?null:current);setDraftDirty(false);say('草稿已保存，未修改价格或回写吉客云');retry()}}/>
-     {writable&&focus.comparison==='两边同价'&&<div className="sc-detail-price">
+     {writable&&!focus.distribution_block&&focus.comparison==='两边同价'&&<div className="sc-detail-price">
       {focus.batch_eligible&&focus.price_review?.operation!=='confirm'?<Button kind="primary" disabled={!!confirmBusy||batchBusy||!!invoice.length} onClick={()=>confirmPrice(focus)}>确认同价</Button>:
        focus.invoice_eligible&&focus.invoice_decision==null?<Button disabled={batchBusy||!!invoice.length} onClick={()=>promptInvoice([focus])}>登记是否开票</Button>:
        focus.invoice_decision!=null?<span className="sc-compare-note">开票选择：{focus.invoice_decision}{focus.invoice_decision!=='无需开票'&&<Button onClick={()=>go({page:'trade',view:'orders',q:focus.order_no})}>查看分销订单</Button>}</span>:null}

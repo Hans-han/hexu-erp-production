@@ -143,9 +143,19 @@ def collect(app, folder, start, end):
                     obj=next((obj[k] for k in ('records','rows','list') if k in obj),obj)
                 fields=('id','role','companyInfoList','companyId','companyld','unitId')
                 sample=obj[0] if isinstance(obj,list) and obj else obj
-                diagnostics['contacts'+params['role']]=dict(shape=type(obj).__name__,
+                diag = diagnostics['contacts'+params['role']]=dict(shape=type(obj).__name__,
                     count=len(obj) if isinstance(obj,list) else None,
                     fields=[k for k in fields if isinstance(sample,dict) and k in sample])
+                # Some directory versions send an explicit null in place of
+                # optional paging metadata for a direct array. Do not remove
+                # other metadata or skip any role/company/pagination checks.
+                result=payload.get('result',{})
+                if type(result.get('data')) is list and result.get('pageInfo',{}) is None:
+                    diag['null_page_info']=True
+                    payload=dict(payload,result={k:v for k,v in result.items() if k!='pageInfo'})
+                if type(obj) is list and all(type(row) is dict for row in obj):
+                    diag['role_mismatches']=sum(str(row.get('role'))!=params['role'] for row in obj)
+                    diag['missing_affiliations']=sum(not row.get('companyInfoList') for row in obj)
             rows, metadata, _ = fin._response_rows(payload)
         fin._require(not any(obj.get('noPrivilegeItem') or obj.get('desensitizationItem')
                              for obj in metadata + rows))

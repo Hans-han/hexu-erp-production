@@ -5,7 +5,9 @@
  --shadow:0 1px 3px #162f2710;--radius:14px
 }
 #erp-rail{background:#102f29;padding-inline:12px;scrollbar-width:thin;scrollbar-color:#41645b transparent}
-#erp-rail .brand-ux{height:72px;padding-inline:12px}
+#erp-rail .brand-ux{height:68px;padding-inline:9px;gap:8px;white-space:nowrap}
+#erp-rail .brand-ux strong{font-size:20px}
+#erp-rail .brand-ux small{font-size:12px;margin-left:-3px}
 #erp-rail .rail-btn{border-radius:9px;min-height:39px;gap:11px;font-size:14px;color:#d6e4df}
 #erp-rail .rail-btn.on{background:#24594b;color:white;box-shadow:inset 3px 0 #b5e8bf}
 #erp-rail .rail-btn.on svg{color:#c3f4ce}

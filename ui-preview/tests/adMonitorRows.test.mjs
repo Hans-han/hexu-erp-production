@@ -163,3 +163,19 @@ test('缺日报不静默缩小素材占比分母，标签交集须符合两类�
  assert.equal(spendSummary([{...x,overlap_cents:37}]).overlap,null)
  assert.equal(spendSummary([{...x,first_cents:175,overlap_cents:40}]).overlap,null)
 })
+
+test('待核日月表明确标记，不以已报或零值导出，账户来源表单列待核日期与金额',()=>{
+  const days=['2026-12-01','2026-12-02']
+  const csv=monthlyCSV('甲企业','每日归属',days,[{id:aid,name:'账户'}],
+    (_,d)=>d===days[0]?null:100,d=>d===days[0]?null:100,null,d=>d===days[0])
+  const [,first,second,foot]=csv.split('\r\n')
+  assert.match(first,/"","","归属待核"$/)
+  assert.match(second,/"1.00","1.00","已报"$/)
+  assert.match(foot,/"","","存在归属待核日期，暂不汇总"$/)
+  const conflict={...one,mismatch:true,pending_days:days,pending_cents:201}
+  assert.deepEqual(filteredRows([conflict],'甲企业','','',''),[])
+  assert.deepEqual(filteredRows([conflict],'','','甲企业',''),[])
+  const source=reportCSV([conflict],monitor,'2026-12-14')
+  assert.match(source,/"归属待核","存在冲突","2026-12-01 2026-12-02","2.01"/)
+  assert.doesNotMatch(source,/甲企业/)
+})

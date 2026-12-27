@@ -24,7 +24,8 @@ import purchase_flow_evidence as flow
 import sales_desk as desk
 import sales_pricing
 import source_calibration as calibration
-from qa import (customer_price_book as book, invoice_source_review as review, supplier_catalog, pending_receipts,
+from qa import auto_purchases
+from qa import (order_finance_hints, customer_price_book as book, invoice_source_review as review, supplier_catalog, pending_receipts,
                 invoice_web_screen as screen, local_jky_finance as fin, local_match,
                 local_platform_after as after, local_stats, local_wms, order_actions, sales_clients, sendable_review)
 from sales_evidence import COMPLETED_STATUS
@@ -56,9 +57,9 @@ FORMAT = 'jackyun.finance-originals.v1'
 CATALOG = 'catalog-oms.customerQuotation.query.json'
 SUPPLIER = 'supplier-quotes.json'
 SUPPLIER_FORMAT = 'jackyun.supplier-quotes.v1'
-INPUTS = ('quote-web.json', jky_goods_brand.FILE, 'stock.json', 'prices.json',
+INPUTS = (order_finance_hints.FILE,'quote-web.json', jky_goods_brand.FILE, 'stock.json', 'prices.json',
           screen.FILE, after.FILE, fin.HISTORY, fin.LINKS, fin.SETTLEMENTS,
-          'order_audit.json', flow.NAME, ORIGINALS, CATALOG, SUPPLIER, supplier_catalog.FILE, pending_receipts.FILE)
+          'order_audit.json', auto_purchases.FILE, flow.NAME, ORIGINALS, CATALOG, SUPPLIER, supplier_catalog.FILE, pending_receipts.FILE)
 if receipt_observations is not None:
     INPUTS += (receipt_observations.FILE,receipt_observations.RECHECK)
 if verified_channels is not None:
@@ -278,7 +279,7 @@ def _order_window(path,start=None,end=None,*,trial=False):
         db.row_factory=sqlite3.Row
         meta,=db.execute('SELECT * FROM main.snapshot LIMIT 2')
         idx=SimpleNamespace(db=db,columns=snap.line_columns(meta['format']))
-        coverage=snap.coverage_info(idx.db,meta)
+        coverage=dict(snap.coverage_info(idx.db,meta),observed_at=meta['observed_at'])
         end=end or coverage['coverage_end'][:10]
         start=start or max(meta['start'][:10],str(date.fromisoformat(end)-timedelta(days=29)))
         review_doc=review.read(path,start,end)
@@ -295,12 +296,79 @@ def _order_window(path,start=None,end=None,*,trial=False):
     return start,end,coverage,review_doc,rows,platform
 
 
+def _groups(path,rows):
+    with closing(sqlite3.connect(path.as_uri()+'?mode=ro&immutable=1',uri=True)) as db:
+        db.execute('PRAGMA trusted_schema=OFF')
+        db.execute('PRAGMA query_only=ON')
+        fmt,=db.execute('SELECT format FROM main.snapshot LIMIT 1').fetchone()
+        return sendable_review.whole_groups(SimpleNamespace(db=db,columns=snap.line_columns(fmt)),rows)
+
+
+def _delivery(path,rows,sources,settled,bills,refs,receipts,proven):
+    """Independent, complete-order evidence counts. No extrapolation from one line."""
+    groups=_groups(path,rows)
+    def known(kind):
+        return sources[kind]['origin']=='local' and not sources[kind]['sync_error']
+    def all_rows(ids):
+        return sum(all(k in ids for k in keys) for keys in groups.values())
+    out=dict(eligible_orders=len({r['order_no'] for r in rows.values()}),identity_orders=len(groups),
+             receipt_orders=all_rows(receipts) if receipts is not None else None,
+             refund_warning_orders=len({r['order_no'] for k,r in rows.items() if k in refs.refunds}),
+             settlement_orders=None,settled_bill_orders=None)
+    out.update({k:all_rows(ids) for k,ids in proven.items()})
+    out.update(order_finance_hints.compare(path.parent,rows,groups,receipts))
+    if known('settlement'):
+        single={no:docs for no,docs in settled.items() if no in groups and len(docs)==1 and
+                docs[0]['order_nos']==[no] and docs[0]['status']=='已审核'}
+        out['settlement_orders']=len(single)
+        if known('sales'):
+            out['settled_bill_orders']=0
+            if single and bills:
+                with closing(sqlite3.connect(path.as_uri()+'?mode=ro&immutable=1',uri=True)) as db:
+                    db.execute('PRAGMA trusted_schema=OFF')
+                    db.execute('PRAGMA query_only=ON')
+                    has_due=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='delivery'").fetchone()
+                    if has_due:
+                        keys=list(single)
+                        for start in range(0,len(keys),400):
+                            batch=keys[start:start+400]
+                            marks=','.join('?' for _ in batch)
+                            # One native order header only. No summing item amounts in lieu of the due.
+                            sql=f"""SELECT order_no,company,due_cents FROM delivery WHERE order_no IN ({marks})
+                                     GROUP BY order_no HAVING count(*)=1"""
+                            for no,company,due in db.execute(sql,batch):
+                                if type(due) is not int or not 0<=due<=10**13:
+                                    continue
+                                docs=single[no]
+                                candidate=dict(company=company,due_cents=due,customer=rows[groups[no][0]]['source_client'])
+                                related=bills.get(docs[0]['settle_no'],())
+                                state,_=local_match._judge(candidate,COMPLETED_STATUS,docs,related,sources)
+                                out['settled_bill_orders']+=int(state=='matched')
+    return out
+
+
+def _complete_orders(groups,prepared):
+    """A source-only trial must not promote a single valid line from a partial order."""
+    by_line={entry[0]['line_id']:entry for entry in prepared}
+    ready=[]
+    count=0
+    for keys in groups.values():
+        if any(k not in by_line for k in keys):
+            continue
+        identities={(by_line[k][0]['source_salesperson'],by_line[k][2]['kind'],by_line[k][2]['title'],
+                     by_line[k][2]['tax']) for k in keys}
+        if len(identities)==1:
+            count+=1
+            ready.extend(by_line[k] for k in keys)
+    return count,ready
+
+
 def _scan(path,start,end,*,trial=False):
     start,end,coverage,review_doc,rows,platform=_order_window(path,start,end,trial=trial)
     stamp=book._signature(path)
     refs=book._refs(stamp)
     valid=book._inspect(stamp,start,end)[2]
-    audits=calibration.report_rows()
+    audits=auto_purchases.report_rows(path.parent,sample_time=coverage['observed_at'],snapshot_path=path)
     counts=Counter(tuple(r['purchase_link'][k] for k in flow.PURCHASE)
                    for r in audits.values() if r.get('purchase_link'))
     archive=path.with_name(CATALOG)
@@ -347,16 +415,27 @@ def _scan(path,start,end,*,trial=False):
     gaps=Counter(dict.fromkeys(keys,0))
     prepared=[]
     products=set()
+    proven={k:set() for k in ('quote_orders','purchase_orders','incoming_orders')}
     for key,row in rows.items():
         item=valid.get(key)
         quote=_quote(item,refs,catalog)
         link=_purchase(row,audits,counts)
         req,inv=_documents(path.parent,row,item,docs.get(key),link,products=products)
+        for metric,found in zip(('quote_orders','purchase_orders','incoming_orders'),(quote,link,inv)):
+            if found:
+                proven[metric].add(key)
         dimensions=all(book._id(row.get(k)) for k in dims)
         ok=(quote,link,dimensions,req,inv,platform.get(key)=='verified' and key not in refs.refunds,not stale)
         gaps.update(k for k,yes in zip(keys,ok) if not yes)
         if trial and all(ok):
             prepared.append((row,link,req,inv))
+    receipts=({k for k,(kind,_) in receipt_decisions.items() if kind=='matched'}
+              if result['pending_receipts']['state']=='ready' else None)
+    result['delivery_checks']=_delivery(path,rows,sources,settled,bills,refs,receipts,proven)
+    if not trial and result['delivery_checks']['settled_bill_orders']:
+        result['_bill_clocks']=[sources[k]['observed_at'] for k in ('sales','settlement')]
+    if trial:
+        result['complete_orders'],prepared=_complete_orders(_groups(path,rows) if prepared else {},prepared)
     result.update(missing=dict(gaps),complete=len(prepared))
     return result,prepared,list(rows.values())
 
@@ -415,6 +494,8 @@ def summary(source):
         # window. Show only the projection aligned with this exact snapshot.
         total=result['lines']
         stale=snap.is_stale(dict(coverage_state=result.pop('coverage_state'),coverage_end=result['coverage_end']))
+        if any(local_match._state(t)!='ready' for t in result.pop('_bill_clocks',())):
+            result['delivery_checks']['settled_bill_orders']=0
         gaps=result['missing']
         gaps['order_fresh']=total if stale else 0
         gaps['after_sales']=total-live['after_sales']['verified']
@@ -422,7 +503,9 @@ def summary(source):
                       after_verified=live['after_sales']['verified'],quoted=total-gaps['customer_quote'],
                       purchased=total-gaps['purchase'],invoice_verified=total-gaps['incoming'],
                       registered=live['incoming']['registered'],priced=live['priced'],unpriced=live['unpriced'],
-                      sendable=live['sendable'],finance_ready=live['finance_ready'],in_progress=live['in_progress'])
+                      sendable=live['sendable'],finance_ready=live['finance_ready'],in_progress=live['in_progress'],
+                      sendable_orders=0 if stale else live['sendable_orders'],
+                      finance_ready_orders=0 if stale else live['finance_ready_orders'])
         return result
     except (sqlite3.Error,ValueError,OSError,KeyError,TypeError,AttributeError,OverflowError,
             ArithmeticError,RecursionError,IndexError,PermissionError):
@@ -463,9 +546,15 @@ def _receipt_index(path,stamp):
     observed={}
     if receipt_observations is not None:
         _,observed=receipt_observations.lookup(path.parent,rows,book._refs(book._signature(path)),decisions=decisions)
+    paired=set()
+    if order_finance_hints.FILE in inventory:
+        matched={k for k,(kind,_) in decisions.items() if kind=='matched'}
+        order_finance_hints.compare(path.parent,rows,_groups(path,rows),matched,confirmed=paired)
     buckets={kind:[] for kind in _RECEIPT_KINDS}
     for line_id,row in rows.items():
         kind,reason=decisions[line_id]
+        if line_id in paired:
+            reason='原单供应商结算金额与入库剩余金额一致，尚不能认定成本或已结算。'+reason
         fields={key:row[key] for key in _RECEIPT_COLUMNS}
         if line_id in observed:
             fields['movement']=observed[line_id]
@@ -473,9 +562,38 @@ def _receipt_index(path,stamp):
         buckets[kind].append((searchable,dict(fields,kind=kind,reason=reason)))
     require(all(len(items)==stats[kind] for kind,items in buckets.items()),'receipt counts disagree')
     buckets['all']=[item for bucket in buckets.values() for item in bucket]
+    buckets['corroborated']=[(term,{k:v for k,v in row.items() if k!='movement'})
+                             for term,row in buckets['matched'] if row['line_id'] in paired]
     if receipt_observations is not None:
         buckets['observed']=[item for item in buckets['matched'] if 'movement' in item[1]]
     return dict(state='ready',start=start,end=end,coverage_end=coverage['coverage_end']),buckets
+
+
+_SALES_GAPS = {
+    'customer_missing': ('missing_customer', '请按渠道与店铺确认客户编号、结算主体'),
+    'no_offer': ('no_customer_quote', '请核实该客户、渠道及商品在下单日有效的报价'),
+    'zero_amount': ('zero', '非赠品零金额，请核对原单与促销依据'),
+}
+
+
+@lru_cache(maxsize=1)
+def _sales_gap_index(path,stamp):
+    # Do not require a purchase export to inspect a sales-side exception.
+    start,end,coverage,doc,rows,_ = _order_window(path)
+    if doc['evidence']=='invalid' or doc['quote_evidence']=='invalid':
+        return dict(state='invalid'),()
+    ids=review.read(path,start,end,gaps=True)
+    index={}
+    for kind,(metric,reason) in _SALES_GAPS.items():
+        require(len(set(ids[kind]))==len(ids[kind])==doc[metric],'sales counts disagree')
+        items=[]
+        for key in ids[kind]:
+            fields={k:rows[key][k] for k in _RECEIPT_COLUMNS}
+            searchable=_fold('\n'.join(fields[k] or '' for k in ('order_no','web_order_no','sku','goods_name','spec')))
+            items.append((searchable,dict(fields,kind=kind,reason=reason)))
+        index[kind]=items
+    return dict(state='ready',start=start,end=end,coverage_end=coverage['coverage_end'],
+                quotes_ok=doc['quote_evidence'] in ('web','api')),index
 
 
 def _receipt_page(path,index,kind,offset,keyword):
@@ -483,7 +601,7 @@ def _receipt_page(path,index,kind,offset,keyword):
     if keyword:
         bucket=[pair for pair in bucket if keyword in pair[0]]
     page=[row.copy() for _,row in bucket[offset:offset+10]]
-    if page:
+    if page and kind not in _SALES_GAPS:
         # The code / source_ref pair belongs to the full order, even when the
         # matching product isn't its first line. Rebind only the visible page.
         keys=tuple({row['order_no'] for row in page})
@@ -499,13 +617,13 @@ def _receipt_page(path,index,kind,offset,keyword):
 
 
 def worklist(root,source,args):
-    """Only the local administrator GET may request purchase follow-up rows."""
+    """Only the local administrator GET may request sales or purchase follow-up rows."""
     path=Path(source).absolute()
     require(Path(root).absolute()==path.parent and os.getenv('ERP_LOCAL_CONTEXT')=='acceptance'
             and os.getenv('ERP_FULL_SUITE')!='1','仅限本机管理员核对采购入库')
     require(isinstance(args,dict) and not set(args)-{'kind','offset','q'},'采购核对参数不正确')
     kind,offset,q=args.get('kind','all'),args.get('offset','0'),args.get('q','')
-    allowed=('all',*_RECEIPT_KINDS)
+    allowed=('all','corroborated',*_RECEIPT_KINDS,*_SALES_GAPS)
     if receipt_observations is not None:
         allowed+=('observed',)
     require(kind in allowed and isinstance(offset,str)
@@ -514,7 +632,12 @@ def worklist(root,source,args):
     try:
         stamp=_bound(path)
         with _RECEIPT_LOCK:
-            info,index=_receipt_index(path,stamp)
+            if kind in _SALES_GAPS:
+                info,index=_sales_gap_index(path,stamp)
+                if kind!='zero_amount' and info.get('state')=='ready' and not info['quotes_ok']:
+                    return dict(state='missing')
+            else:
+                info,index=_receipt_index(path,stamp)
         require(stamp==_bound(path),'evidence changed')
         with local_stats._ledger() as db:
             require(db is not None and db.execute('PRAGMA query_only').fetchone()==(1,)

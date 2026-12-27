@@ -66,4 +66,12 @@ def read(who, demo):
     feed = agent_read.load()
     if os.environ.get('ERP_REBATE_AGENT_ID', '').strip() and feed.get('agent_id') is None and feed.get('agent') is None:
         raise ValueError("日报缺少代理商归属")
-    return project(feed)
+    payload = project(feed)
+    if (os.getenv('ERP_LOCAL_CONTEXT') == 'acceptance' and os.getenv('ERP_FULL_SUITE')!='1'
+            and isinstance(feed.get('local_export_times'), dict)):
+        # Only the export window, never agency identifiers or the raw source.
+        payload['capture_windows'] = {
+            d: [meta['observed_from'], meta['observed_to']]
+            for d, meta in feed['local_export_times'].items() if d in payload['days']
+        }
+    return payload

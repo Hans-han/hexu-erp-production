@@ -148,6 +148,7 @@ def candidates(db, data, who, access):
     """An unposted worklist. No admission, collection action or balance is implied."""
     import collection_desk
     import sales_desk
+    import invoice_need
     import staff_modules
     from business_desks import SALES
 
@@ -209,18 +210,22 @@ def candidates(db, data, who, access):
             continue
         # Retain only the fields needed for one consistent snapshot check and display.
         lines.append(dict(source=src, observed_at=line['observed_at'], client=line['client'],
+                          sale=line['sale'], distribution_review=line.get('distribution_review'),
                           brand=line['brand'], sku=line['sku'], net=totals['net'],
                           refund=totals['refund'], received=paid or None))
 
     states, _, window = sales_desk._statuses(db, lines, {'finance': True})
     if lines and (not window or window['stale']):
         return dict(result, warning='销售快照缺失、异常或已过期，请同步后再核对。')
+    blocked = invoice_need.agreement_issues(db, lines)
     for row in lines:
         src = row.pop('source')
         state = states[src['line_id']]
-        if state['closed'] or state['hold']:
+        if state['closed'] or state['hold'] or src['line_id'] in blocked:
             continue
         if offset <= result['total'] < offset + 25:
+            row.pop('sale')
+            row.pop('distribution_review')
             row.pop('observed_at')
             row.update(line_id=src['line_id'], order_no=src['order_no'], goods_name=src.get('goods_name'),
                        ordered_on=src['ordered_at'][:10], status='已部分核销，余款待核' if row['received'] else '回款待核')
@@ -296,6 +301,7 @@ def admit(db, line, totals, data, who, today, *, adjusted=False):
 
 
 def add_rows(db, rows, access, bill_keys):
+    import invoice_need
     import sales_desk
     if not (access['sales'] or access['source']):
         return
@@ -307,6 +313,7 @@ def add_rows(db, rows, access, bill_keys):
     waiting = {r[0] for r in db.execute("SELECT line_id FROM sd_adjustments WHERE state='pending'")}
     others = _external_keys(rows) | bill_keys
     claimed = {norm(name) for line in lines for name in (line['receivable']['bill'],line['source']['order_no'])}
+    blocked = invoice_need.agreement_issues(db, lines)
     for row in rows.values():
         if row['origin']=='吉客云' and norm(row['bill']) in claimed and row['principal'] is None:
             row['issue']='销售对账中已有同号应收，请先排除重复'
@@ -317,7 +324,9 @@ def add_rows(db, rows, access, bill_keys):
         # A debt already evidenced by finance outlives the rolling order window.
         # Keep it visible for follow-up, but require a fresh source check before applying a receipt.
         issue = '' if state['reviewable'] else state['hold']
-        if source['line_id'] in waiting:
+        if source['line_id'] in blocked:
+            issue='分销关系待复核，暂停催收和核销'
+        elif source['line_id'] in waiting:
             issue='跨期售后待财务核准，暂停催收'
         elif totals['pending'] or totals['net']!=r['net']:
             issue='售后有变化，请在销售对账单复核应收'

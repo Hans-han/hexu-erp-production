@@ -119,7 +119,10 @@ def _brand_rows(text,start,end):
 
 def _brand_account_report(folder, start, end):
     """Read source status independently from whether any brand can be verified."""
-    if folder != PRIVATE and not (full_runtime.enabled() and folder==full_runtime.folder()):
+    from qa import fangzhou_days
+    if folder != PRIVATE and not fangzhou_days.local(folder) and not (full_runtime.enabled() and folder==full_runtime.folder()):
+        return {},dict(state='not_imported')
+    if not full_runtime.readable('ads.json'):
         return {},dict(state='not_imported')
     candidates = [folder/name for name in ('daily.json','ads.json')
                   if (folder/name).exists() or (folder/name).is_symlink()]
@@ -128,7 +131,11 @@ def _brand_account_report(folder, start, end):
         return {},dict(state='duplicate' if candidates else 'not_imported')
     by_account, by_customer = {}, {}
     mapping_state = 'missing'
-    if mapping.exists() or mapping.is_symlink():
+    if full_runtime.enabled() and os.getenv('ERP_QC_DAILY_MAPPING','').strip():
+        # The scheduled worker and HTTP handler must honor the exact same
+        # company and date-bound mapping as the daily accounting report.
+        by_account,by_customer,mapping_state=qc_daily_mapping.load_verified()
+    elif mapping.exists() or mapping.is_symlink():
         try:
             by_account,by_customer,mapping_state=qc_daily_mapping.verified(_private(mapping, 4*1024*1024))
         except (OSError, ValueError, TypeError, RecursionError):
@@ -136,6 +143,7 @@ def _brand_account_report(folder, start, end):
 
     try:
         feed=_feed(_private(candidates[0],32*1024*1024),'2000-01-01','2099-12-31')
+        feed=fangzhou_days.mount(folder,feed,end)
     except (OSError, KeyError, ValueError, TypeError, OverflowError, ArithmeticError, RecursionError):
         return {},dict(state='invalid')
     available=sorted(feed['days'])
@@ -295,6 +303,9 @@ def proxy_feed(private_dir=PRIVATE, start=START, end=None, *, strict=True):
     from ads import today
     end = end or today().isoformat()
     folder = Path(private_dir)
+    if not full_runtime.readable('ads.json'):
+        yield False
+        return
     paths = [folder/name for name in ('daily.json','ads.json')
              if (folder/name).exists() or (folder/name).is_symlink()]
     if not paths:
@@ -307,6 +318,8 @@ def proxy_feed(private_dir=PRIVATE, start=START, end=None, *, strict=True):
         raise ValueError('日报来源重复，请仅保留一个版本')
     try:
         feed = _feed(_private(paths[0],32*1024*1024), start, end)
+        from qa import fangzhou_days
+        feed = fangzhou_days.mount(folder,feed,end)
     except (KeyError, TypeError, ValueError, OSError, RecursionError, OverflowError):
         if not strict:
             yield False
@@ -330,7 +343,7 @@ def proxy_feed(private_dir=PRIVATE, start=START, end=None, *, strict=True):
                 for row in rows:
                     if row['channel']=='qianchuan_spend':
                         latest = max(feed['days'])
-                        row.update(ok=False, state='本机全域快照 · 无竞价分项',
+                        row.update(ok=False, state='本机标准及全域快照 · 赠款待核' if latest in feed.get('local_export_times',{}) else '本机全域快照 · 无竞价分项',
                                    as_of=latest, count=len(feed['days'][latest]))
                 return rows
 

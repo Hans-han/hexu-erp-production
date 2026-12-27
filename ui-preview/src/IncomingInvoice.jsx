@@ -181,10 +181,10 @@ export default function IncomingInvoice({data,save,value,edit,openNames,onPrice,
  const groups=(invoice_groups||[]).filter(g=>g.side==='in'&&g.number===t?.in_no?.toUpperCase())
  const verified=groups.some(g=>g.verified)
  const none=line.invoice_need==='none'
- const blocked=line.closed?'已关账':line.hold?'原单待复核':
+ const blocked=data.distribution_hold||(line.closed?'已关账':line.hold?'原单待复核':
    data.pending_adjustment||data.adjusted?'有跨期调整':line.source.status!=='9090'?'请先完成订单':
    totals.pending?'请先处理售后':line.invoice||line.invoice_history?.some(i=>i.issued)?'已关联下游票据':
-   verified?'整票已确认':''
+   verified?'整票已确认':'')
  const canEdit=!!edit&&!blocked
  const product=mapping?.product
  const conflict=!!(draft&&mapping&&(mapping.supplier!==draft.supplier||mapping.incoming!==draft.incoming))
@@ -214,7 +214,7 @@ export default function IncomingInvoice({data,save,value,edit,openNames,onPrice,
    {blocked&&<p className="sub">{blocked}，进项明细仅供查看。</p>}
    {canEdit&&!conflict&&(!saved||correct)&&<Entry key={data.version} {...{line,totals,save,value,draft,guard}} options={data.alias_options} cancel={()=>setCorrect(false)}/>}
    {canEdit&&saved&&!correct&&<div><Button onClick={()=>setCorrect(true)}>更正进项票</Button></div>}
-   {!!groups.length&&!correct&&<InvoiceTotals {...{groups,save,value}} edit={!!edit&&!line.hold&&!data.pending_adjustment}/>}
+   {!!groups.length&&!correct&&<InvoiceTotals {...{groups,save,value}} edit={!!edit&&!data.distribution_hold&&!line.hold&&!data.pending_adjustment}/>}
    {openNames&&!correct&&<div className="row">
      <Button kind="soft" onClick={()=>{if(guard?.current?.()!==false)openNames()}}>{mapping?'查看四方品名':'核对四方品名'}</Button>
      <small>需要单独指定台账名或下游票名时使用。请先保存已填写的进项资料。</small>

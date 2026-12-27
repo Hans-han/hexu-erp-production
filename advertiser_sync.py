@@ -15,10 +15,11 @@ from urllib.request import Request, build_opener
 import ads
 import jobs
 from wallet_sync import NoRedirect, field, numeric_id
-from oceanengine_sync import amount, claim_spend_source
+from oceanengine_sync import ENDPOINT as AGENCY_REPORT, amount, claim_spend_source
 
 ENDPOINTS = {
     "qianchuan_spend": "https://api.oceanengine.com/open_api/v1.0/qianchuan/report/advertiser/get/",
+    "intraday_full": AGENCY_REPORT,
     "qianchuan_balance": "https://api.oceanengine.com/open_api/v1.0/qianchuan/account/balance/get/",
     "advertiser_balance": "https://api.oceanengine.com/open_api/2/advertiser/fund/get/",
 }
@@ -43,8 +44,10 @@ def fetch(endpoint, token, params):
 
 
 def collect(config, mode, token, day=None, fetcher=fetch, clock=jobs.now):
-    if mode not in ("spend", "balance"):
+    if mode not in ("spend", "balance", "intraday"):
         raise ValueError("采集类型无效")
+    if mode == "intraday" and day != clock().astimezone(jobs.CST).date().isoformat():
+        raise ValueError("临时消耗仅限北京时间今天")
     if mode == "spend" and jobs.parse_day(day) > clock().date():
         raise ValueError("消耗日期不能晚于今天")
     items = config["accounts"]
@@ -59,14 +62,14 @@ def collect(config, mode, token, day=None, fetcher=fetch, clock=jobs.now):
         channel = item.get("balance_endpoint")
         if channel not in ("qianchuan", "advertiser"):
             raise ValueError("账户类型须为 qianchuan 或 advertiser")
-        if mode == "spend" and channel != "qianchuan":
+        if mode in ("spend", "intraday") and channel != "qianchuan":
             continue
         if mode == "balance" and item.get("wallet") is None:
             continue  # Shared wallets are collected separately.
-        endpoint = "qianchuan_spend" if mode == "spend" else channel+"_balance"
+        endpoint = "qianchuan_spend" if mode in ("spend", "intraday") else channel+"_balance"
         m = config[endpoint]
         params = {"advertiser_id": int(acct)}
-        if mode == "spend":
+        if mode in ("spend", "intraday"):
             fields = m["fields"]
             if not isinstance(fields, list) or not fields or not all(isinstance(x,str) and x for x in fields):
                 raise ValueError("请指定报表查询字段")
@@ -90,7 +93,10 @@ def collect(config, mode, token, day=None, fetcher=fetch, clock=jobs.now):
         returned = field(records, m["account_id"]) if "account_id" in m else records.get("advertiser_id", acct)
         if str(returned) != acct:
             raise ValueError("上游返回账户与指定账户不符")
-        if mode == "spend":
+        if mode == "intraday":
+            # The temporary output intentionally lacks any settlement fields.
+            value = dict(temporary=True, standard_cents=amount(records["stat_cost"],m["unit"]))
+        elif mode == "spend":
             if "date" in m and str(field(records, m["date"]))[:10] != day:
                 raise ValueError("上游报告日期与请求不符")
             cost, eligible = [amount(field(records, m[k]), m["unit"]) for k in ("spend","eligible")]
@@ -110,9 +116,13 @@ def collect(config, mode, token, day=None, fetcher=fetch, clock=jobs.now):
 
 
 def apply_rows(db, rows, mode, apply=False):
+    if mode not in ("balance", "spend"):
+        raise ValueError("临时消耗不可入账")
     db.execute("BEGIN IMMEDIATE")
     try:
         for account, product, row in rows:
+            if "temporary" in row:
+                raise ValueError("临时消耗不可入账")
             local = db.execute("SELECT product,wallet_id FROM ad_accounts WHERE account_id=? AND start_date<=?",
                                (account, row["date"])).fetchone()
             if not local or local[0] != product:

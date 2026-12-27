@@ -82,6 +82,49 @@ class SettlementTests(Local):
         settle.refresh(self.file,CONFIG,Mock(return_value=response([],total=0)))
         self.assertTrue(self.read()['explicit_total'])
 
+    def test_gateway_empty_scroll_with_null_pagination_is_an_uncounted_observation(self):
+        empty=dict(code=200,msg='',subCode='',result=dict(
+            pageInfo=None,desensitizationItem=[],noPrivilegeItem=None,
+            data=dict(tradeSettleOrderDtoList=[],scrollId=None)))
+        fetch=Mock(return_value=empty)
+        self.assertEqual(settle.refresh(self.file,CONFIG,fetch),0)
+        self.assertEqual(fetch.call_count,12)
+        view=self.read()
+        self.assertEqual((view['state'],view['total'],view['explicit_total']),('ready',0,False))
+        # A final empty scroll can close an uncounted stream, but it cannot
+        # satisfy a promised second row after a single-record page.
+        self.assertEqual(self.update(response([document()],scrollId='1'),empty),1)
+        self.assertFalse(self.read()['explicit_total'])
+        self.assertEqual(self.update(response([document()],scrollId='1',total=2),empty),'validation')
+        self.assertEqual(self.update(response([document()],scrollId='1',hasMore=True),empty),'validation')
+        self.assertEqual(self.update(empty),'coverage_lost')
+        self.assertEqual(self.read()['total'],1)
+
+    def test_gateway_null_page_cannot_hide_restrictions_or_an_incomplete_export(self):
+        r=dict(pageInfo=None,desensitizationItem=[],noPrivilegeItem=None,
+               data=dict(tradeSettleOrderDtoList=[],scrollId=None))
+        empty=dict(code=200,msg='',subCode='',result=r)
+        self.assertEqual(self.update(response([document()])),1)
+        prior=self.read()['rows']
+        cases=[dict(empty,code=403),dict(empty,msg='超出可查询范围'),
+               dict(empty,subCode='0130020806'),dict(empty,success=False),dict(empty,pageInfo=None),
+               dict(empty,pageInfo=dict(error='redacted')),response([],scrollId='1')]
+        for bad in (dict(pageInfo=False),dict(pageInfo=[]),dict(noPrivilegeItem=['tradeNo']),
+                    dict(desensitizationItem=['settleNo']),dict(success=False),dict(isSuccess=False),
+                    dict(isMasked=True),dict(permissionDenied=True),dict(msg='查询失败'),
+                    dict(code=403),dict(subCode='error'),dict(errorCode='denied'),dict(hasMore=True),
+                    dict(hasNext='unknown'),dict(total=1),dict(truncated=True),dict(data=None)):
+            cases.append(dict(empty,result=dict(r,**bad)))
+        for bad in (dict(tradeSettleOrderDtoList=None),dict(tradeSettleOrderDtoList=[document()]),
+                    dict(scrollId='2'),dict(pageInfo=None),dict(hasError=True),dict(hasNext='1'),
+                    dict(totalResults=1),dict(desensitized=True),dict(partial=True)):
+            cases.append(dict(empty,result=dict(r,data=dict(r['data'],**bad))))
+        for index,page in enumerate(cases):
+            with self.subTest(case=index):
+                self.assertEqual(self.update(page),'validation')
+                self.assertEqual(self.read()['rows'],prior)
+                self.assertEqual(self.read()['state'],'stale')
+
     def test_exact_multitrade_status_projection_and_no_double_count(self):
         rows=[document(order='["JY01","JY02"]', mainTradeNo='JY01'),
               document('S2','JY010',settleStatus=5010,settleFee='-0.12'),

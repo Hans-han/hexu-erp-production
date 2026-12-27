@@ -50,6 +50,7 @@ export function orderStep(entry,finance){
   const {item,priced,stage,eligible,need,needsTax,names}=entry
   const cash=finance&&item?.payment
   if(!priced)return finance&&!item?.need_lock?['去核价','price']:['查看原单','source']
+  if(item?.distribution_hold&&stage!=='exempt')return finance?['复核分销','price']:['查看原因','request']
   if(names==='品名不一致'&&finance)return ['核对品名','aliases']
   if(stage==='blocked')return finance?['复核异常','invoice']:['查看原因','request']
   if(stage==='pending'&&finance)return ['审核申请','invoice']
@@ -105,9 +106,10 @@ export function StatusCells({entry,finance,saving,compare,open,action,act,onChan
       <select id={'ow-need-'+entry.source?.line_id} aria-label={'下游开票需求 '+row.order_no+' '+row.sku} value={need}
         disabled={saving||!!locked||!Object.hasOwn(invoiceNeeds,item.invoice_need)}
         title={locked||'仅保存本行开票需求，不提交申请'} onChange={e=>onChange(e.target.value)}>
-        {Object.entries(invoiceNeeds).map(([value,name])=><option value={value} key={value}>{name}</option>)}
+        {Object.entries(invoiceNeeds).map(([value,name])=><option value={value} key={value}
+          disabled={!!item.distribution_hold&&['normal','special'].includes(value)}>{name}</option>)}
       </select>
-      {stage==='exempt'?<small>不进入开票池</small>:!priced&&finance?
+      {stage==='exempt'?<small>不进入开票池</small>:item.distribution_hold?<small title={item.distribution_hold}>分销待核</small>:!priced&&finance?
         <small>{locked?'暂不可申请':need==='pending'?'可先选需求':'已记录需求'}</small>:<>
         <Tag tone={tone}>{label}</Tag>
         {(!hasProgress||orderStep(entry,finance)[0]!==action)&&<Button kind="link" onClick={act} disabled={saving}>{action}</Button>}

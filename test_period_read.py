@@ -3,6 +3,7 @@ from unittest.mock import patch
 import os
 import agent_read
 import agent_feed
+import rebate_contracts
 
 class PeriodTest(unittest.TestCase):
     def setUp(self):
@@ -39,6 +40,19 @@ class PeriodTest(unittest.TestCase):
         self.feed["days"]["2026-12-02"]=[self.b]
         with self.assertRaises(ValueError):
             self.run_case()
+
+    def test_ambiguous_company_id_blocks_trial_and_contract_without_changing_source(self):
+        row=dict(self.a,advertiser_id='101',customer='同一公司编号的另一名称')
+        self.feed['days'][self.scope['start']].append(row)
+        with self.assertRaisesRegex(ValueError,'归属'):
+            self.run_case(account_id='100')
+        with self.assertRaisesRegex(ValueError,'归属'):
+            rebate_contracts._infer_company_id(self.feed,'甲','100',self.scope['ref_start'],self.scope['end'])
+        self.assertFalse(row['mismatch'])
+        self.assertEqual(agent_feed.directory(self.feed),[])
+        history,=agent_feed.historical_directory(self.feed)
+        self.assertFalse(history['is_current'])
+        self.assertEqual(history['reported_days'],1)
 
     def test_gap_transfer_and_duplicate_day(self):
         d=self.feed["days"]

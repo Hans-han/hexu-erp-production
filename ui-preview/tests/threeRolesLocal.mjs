@@ -206,7 +206,11 @@ with sqlite3.connect(file.as_uri()+'?mode=ro&immutable=1', uri=True) as db:
  console.log('分销客户：旧占位名正确显示待确认；真订单按档案名称和去重订单数聚合')
 
  console.log('管理员：经营总盘、回款口径、七日图表、销售跳转和后台访问通过')
- await a.page.locator('aside[aria-label="主导航"]').getByRole('button',{name:'销售与运营',exact:true}).click()
+ const openModuleGroup=async name=>{
+   await a.page.locator('aside[aria-label="主导航"]').getByRole('button',{name:'更多功能',exact:true}).click()
+   await a.page.locator('#search-results').getByRole('button',{name,exact:true}).click()
+ }
+ await openModuleGroup('销售与运营')
  const picker=a.page.locator('.hx-picker')
  await picker.getByRole('button',{name:'产品管理',exact:true}).waitFor()
  await picker.getByRole('button',{name:'平台订单',exact:true}).waitFor()
@@ -306,8 +310,7 @@ with sqlite3.connect(file.as_uri()+'?mode=ro&immutable=1', uri=True) as db:
  await s.call('/api/local-stats?view=attribution',null,403)
  await b.call('/api/local-stats?view=attribution',null,403)
  console.log('销售仪盘表：'+attr.total.orders+' 完单；归属 '+attr.rows.length+' 组含未分配，成本可核 '+attr.total.profit_lines+'/'+attr.total.lines+' 行')
- const nav=a.page.locator('aside[aria-label="主导航"]')
- await nav.getByRole('button',{name:'统计',exact:true}).click()
+ await openModuleGroup('统计')
  const statsDrawer=a.page.locator('.hx-picker')
  assert.deepEqual((await statsDrawer.locator('.hx-module-list .hx-mgroup > div > button').allTextContents()).sort(),['销售仪盘表','资金报表'].sort())
  await statsDrawer.getByRole('searchbox').fill('销售看板')

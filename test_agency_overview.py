@@ -38,11 +38,20 @@ class AgencyOverviewTests(unittest.TestCase):
     def test_profit_no_double_count_or_stale(self):
         for day in ['2026-01-01',self.day]:
             ads.spend_row(self.db,dict(account_id='101',date=day,spend=10000,eligible=0))
-        for rate in (100,200):
+        # Equal spend is awaiting a policy decision. No snapshot may be saved.
+        pending=dict(client='甲',ref_start='2026-01-01',ref_end='2026-01-01',start=self.day,
+                     end=self.day,quality_bps=0,first_bps=0,customer_bps=100)
+        self.assertTrue(ad_profit.preview(self.db,pending)['policy_pending'])
+        with self.assertRaisesRegex(ValueError,'返点规则未确认'):
+            ad_profit.save(self.db,dict(pending,_actor='财务'))
+        self.assertEqual(self.view()['snapshots'],[])
+        # 25% growth earns 100 + 30 fen. A 230 fen customer rebate yields -100.
+        ads.spend_row(self.db,dict(account_id='101',date='2026-01-01',spend=8000,eligible=0,expected_version=1))
+        for rate in (230,330):
             p=dict(client='甲',ref_start='2026-01-01',ref_end='2026-01-01',start=self.day,
                    end=self.day,quality_bps=0,first_bps=0,customer_bps=rate)
             ad_profit.save(self.db,dict(p,_actor='财务',version=ad_profit.preview(self.db,p)['version']))
-            if rate==100:
+            if rate==230:
                 self.assertEqual(self.view()['profit'],-100)
         self.assertIsNone(self.view()['profit'])
         self.assertEqual([s['status'] for s in self.view()['snapshots']],['重叠']*2)

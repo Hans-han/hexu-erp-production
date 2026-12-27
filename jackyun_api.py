@@ -25,7 +25,10 @@ from decimal import Decimal
 import hashlib
 import http.client
 import json
-from urllib.parse import urlencode
+import os
+from urllib.parse import urlencode, urlsplit
+import socket
+import ssl
 
 from jky_packages import METHOD as PACKAGES
 import jky_channels
@@ -52,6 +55,26 @@ LIMITS = {
     'fin-fbs.billinfo.allpayablelist': (50, 8_000_000),
     'fin-fbs.billtranssale.listreceivablespay': (50, 8_000_000),
 }
+
+
+def gateway(timeout):
+    """Use the managed runtime's loopback CONNECT gateway for DNS + transport.
+    HTTPS still terminates at HOST with certificate and hostname verification.
+    No credentials or request data in the tunnel setup, no redirects or retries.
+    """
+    if os.environ.get('CODEX_NETWORK_PROXY_ACTIVE')!='1':
+        return http.client.HTTPSConnection(HOST,timeout=timeout)
+    try:
+        p=urlsplit(os.environ.get('HTTPS_PROXY',''))
+        if (p.scheme!='http' or p.hostname not in ('127.0.0.1','::1','localhost') or
+                p.username is not None or p.password is not None or not p.port or
+                p.path not in ('','/') or p.query or p.fragment):
+            raise ValueError()
+        conn=http.client.HTTPSConnection(p.hostname,p.port,timeout=timeout)
+        conn.set_tunnel(HOST,443)
+        return conn
+    except ValueError:
+        raise OSError('本地托管网络入口配置无效，未发起吉客云请求') from None
 
 
 class UpstreamNullError(OSError):
@@ -97,7 +120,7 @@ def _check_scope(method, params):
         from order_snapshot import requested_fields
         # The sales endpoint can also return recipient, phone and address data.
         fields = params.get('fields')
-        allowed = requested_fields()
+        allowed = requested_fields(delivery=True)
         if (not params.get('startModified') or not params.get('endModified') or
                 not isinstance(fields, str) or not set(fields.split(',')) <= set(allowed)):
             raise ValueError('销售单查询必须限定修改时间和授权字段')
@@ -135,12 +158,32 @@ def _unique(pairs):
 
 
 def call(method, params, app, timeout=35):
-    """Send one request. No redirects, environment proxies, retries or CLI fallback."""
+    """Send one request. No redirects, retries, arbitrary proxies or CLI fallback."""
     _check_scope(method, params)
     return _send_read(method, params, app, timeout, LIMITS[method][1])
 
 
 _INVOICE_SAMPLE = ('erp.invoice.get', 'erp.invoice.goodsGet')
+
+
+_invoice_edge=ContextVar('local_invoice_edge',default=None)
+
+
+def invoice_edge(method,app,*,today_only):
+    # The two boundary days around the fixed 30-day sample. No arbitrary
+    # ranges or invoice IDs. Keep first-page and budget restrictions.
+    if method not in _INVOICE_SAMPLE or type(today_only) is not bool or _meter.get() is None:
+        raise ValueError('仅供本地预算内的发票日期补查')
+    now=datetime.now(BEIJING).replace(tzinfo=None,microsecond=0)
+    day=now.date() if today_only else now.date()-timedelta(days=31)
+    bounds=(str(day)+' 00:00:00',str(now) if today_only else str(day)+' 23:59:59')
+    token=_invoice_edge.set(bounds)
+    try:
+        params=dict(startInvoiceDate=bounds[0],endInvoiceDate=bounds[1],pageSize=50,
+                    pageNum='0' if method==_INVOICE_SAMPLE[0] else 0)
+        return (*bounds,_send_read(method,params,app,20,2_000_000))
+    finally:
+        _invoice_edge.reset(token)
 
 
 def _check_invoice_sample(method, params):
@@ -151,6 +194,9 @@ def _check_invoice_sample(method, params):
         'endInvoiceDate': str(today - timedelta(days=1)) + ' 23:59:59',
         'pageNum': '0' if method == _INVOICE_SAMPLE[0] else 0, 'pageSize': 50,
     }
+    edge=_invoice_edge.get()
+    if edge:
+        expected['startInvoiceDate'],expected['endInvoiceDate']=edge
     if (_meter.get() is None or type(params) is not dict or params != expected or
             any(type(params[k]) is not type(v) for k, v in expected.items())):
         raise ValueError('采购发票只允许按本机采集预算抽查近 30 个完整自然日的首页')
@@ -183,7 +229,7 @@ def _send_read(method, params, app, timeout, limit):
         meter,root=guard
         day=meter.budget(root,action='reserve')['day']
     try:
-        with closing(http.client.HTTPSConnection(HOST, timeout=timeout)) as conn:
+        with closing(gateway(timeout)) as conn:
             conn.request('POST', PATH, body=body, headers=headers)
             with closing(conn.getresponse()) as response:
                 if response.status != 200 or response.getheader('Content-Encoding', 'identity').lower() != 'identity':
@@ -192,6 +238,12 @@ def _send_read(method, params, app, timeout, limit):
                 length = response.getheader('Content-Length')
                 if length is not None and length != str(len(raw)):
                     raise OSError()
+    except socket.gaierror:
+        raise OSError('吉客云 API 域名解析失败，未连接到 open.jackyun.com。请检查采集端 DNS 和联网范围') from None
+    except ssl.SSLCertVerificationError:
+        raise OSError('吉客云 API 证书校验失败，请检查采集端时钟与证书配置') from None
+    except TimeoutError:
+        raise OSError('吉客云 API 连接或读取超时，未取得完整响应') from None
     except (OSError, http.client.HTTPException, ValueError):
         # Transport exceptions can contain server-provided text and partial bodies.
         raise OSError('吉客云接口请求失败') from None

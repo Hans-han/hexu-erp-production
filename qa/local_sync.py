@@ -52,7 +52,12 @@ def stock_delta(root,fetch):
             if key in keys and any(keys[key].get(k) and keys[key][k]!=r.get(k) for k in ('unitName','goodsNo','skuBarcode')):
                 raise ValueError('库存单位或商品标识变更')
             changed.add(key)
-            keys[key]={k:r[k] for k in (*STOCK,'warehouseName','warehouseId','currentQuantity','lockedQuantity','useQuantity') if k in r}
+            # Read-only reconciliation fields. Neither is a verified pending
+            # sales count or a promise to deliver before a given date.
+            if source.get('purchasingQuantity') is not None:
+                r['purchasingQuantity']=inv._optional_quantity(source['purchasingQuantity'])
+            keys[key]={k:r[k] for k in (*STOCK,'warehouseName','warehouseId','currentQuantity','lockedQuantity',
+                                       'useQuantity','purchasingQuantity','reserveQuantity') if k in r}
         more=any(str(b.get('hasNext')).lower() in ('1','true') for b in (result,data))
         if total is not None and (len(changed)>total or total>inv.MAX_ITEMS):raise ValueError('库存分页异常')
         if total==len(changed) and not more:break
@@ -155,7 +160,7 @@ def finance_window(root,start,end):
     # Verify the same hostname and TLS trust chain as the API client.
     # No credential, HTTP request or quota is used for this handshake.
     try:
-        with closing(http.client.HTTPSConnection(api.HOST,timeout=6)) as check:
+        with closing(api.gateway(6)) as check:
             check.connect()
     except (OSError,http.client.HTTPException):
         raise WindowStop('吉客云网络或证书不可用，未读取钥匙串') from None

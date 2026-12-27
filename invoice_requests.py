@@ -99,6 +99,7 @@ def _transition(db, entry, line, actor, today, returning):
             line.pop('invoice_kind', None)
         return
     invoice_need.guard(line, 'invoice_request')
+    invoice_need.require_current(db, line)
     if pending(line):
         raise ValueError('已提交财务审核，请勿重复申请')
     totals = desk._totals(line)
@@ -119,6 +120,7 @@ def _transition(db, entry, line, actor, today, returning):
     if kind == '专票' and not title['tax']:
         raise ValueError('专票需使用有税号的抬头')
     line['invoice_kind'] = kind
+    line.pop('reselect_title', None)
     line['invoice_request'] = dict(status='pending', kind=kind, preselected_kind=prior_kind,
                                    title_id=title_id, title=title['title'],
                                    actor=actor, day=today, reason='', amount=totals['net'],
@@ -170,6 +172,7 @@ def write(db, who, rights, data, today):
                                    (request['title_id'],line['client'])).fetchone()
                 if not title or title['title'] != request['title'] or (request['kind']=='专票' and not title['tax']):
                     raise ValueError('申请抬头已变化，请退回后重提')
+                invoice_need.require_current(db, line)
                 if request.get('received'):
                     raise ValueError('该行已由财务签收，请刷新查看')
                 # Acknowledging receipt is optional. It neither approves a sale
@@ -291,9 +294,15 @@ def read(db, data, rights, *, export=False):
     issues, incoming = invoice_export.review_candidates(db, candidates, rights, states, titles)
     rows = []
     awaiting = 0
+    lookup = invoice_need.agreements(db) if lines else None
     for line in lines:
         key = line['source']['line_id']
+        if pending(line):
+            hold = invoice_need.agreement_block(lookup(line['source']) if lookup else None, line)
+            if hold:
+                issues[key] = hold
         totals = desk._project(line, states[key], rights)
+        line.pop('distribution_review', None)
         line.update(totals)
         stage = classify(line, totals, titles, issues, adjusted)
         if stage == 'pending' and not line['invoice_request'].get('received'):
@@ -327,6 +336,8 @@ def classify(line, totals, titles, issues, adjusted):
     inv = line.get('invoice')
     stage = status(line)
     if stage in ('ready', 'handoff') and (key in adjusted or key in issues or inv.get('withdrawn')):
+        stage = 'blocked'
+    if stage == 'pending' and key in issues:
         stage = 'blocked'
     if stage == 'pending':
         title = titles.get(request['title_id'])

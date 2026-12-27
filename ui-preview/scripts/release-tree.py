@@ -15,8 +15,10 @@ def forbid_private(path):
     name = path.casefold()
     if (name.startswith(('ui-preview/web-acceptance/', 'data/'))
             or name in ('qa/receipt_observations.py','qa/verified_channels.py','test_verified_channels.py')
+            or Path(name).name.startswith(('fangzhou-material-','fangzhou-history-','fangzhou-promotions.'))
+            or Path(name).name=='fangzhou-video-library-observation.json'
             or Path(name).name in ('verified-channels.json','quote-console-audit.json')
-            or Path(name).name in ('receipt-api-review.json', 'receipt-observations.json', 'purchase-invoice-probe.json')):
+            or Path(name).name in ('paired-checks.json','paired-documents.json','receipt-api-review.json', 'receipt-observations.json', 'purchase-invoice-probe.json')):
         raise SystemExit('正式版本禁止纳入本机抽查文件、验收构建或私有数据')
 
 

@@ -152,7 +152,13 @@ class AdMonitorTests(unittest.TestCase):
         self.write(balance())
         self.days['2026-12-12'][0]['company_id'] = '908'
         self.save()
-        self.assertIsNone(self.one()['alert'])
+        row = self.one()
+        self.assertIsNone(row['alert'])
+        self.assertIsNone(row['diff_cents'])
+        self.assertIsNone(row['avg_cents'])
+        self.assertIsNone(row['threshold_cents'])
+        self.assertTrue(row['changed'])
+        self.assertEqual(row['total_cents'],70000000)
         self.days['2026-12-13'][0]['mismatch'] = True
         self.save()
         with self.assertRaises(ValueError):
@@ -161,6 +167,23 @@ class AdMonitorTests(unittest.TestCase):
         self.days[DAY][0]['company_id'] = '908'
         self.save()
         self.assertIsNone(self.one()['balance_cents'])
+
+    def test_unassigned_amount_never_counted_as_verified_or_used_for_comparisons(self):
+        for change in (dict(mismatch=True), dict(customer=''), dict(customer='不同名称')):
+            self.days['2026-12-13'][0] = dict(entry(amount=3123), **change)
+            self.save()
+            row = self.one()
+            self.assertTrue(row['mismatch'])
+            self.assertEqual(row['customer'], '归属待核')
+            self.assertEqual(row['pending_days'], ['2026-12-13'])
+            self.assertEqual(row['pending_cents'], 3123)
+            self.assertEqual(row['known_cents'], 60003123)
+            self.assertEqual(self.report()['summary']['total_cents'], 130003123)
+            self.assertIsNone(row['diff_cents'])
+            self.assertIsNone(row['alert'])
+            self.assertIsNone(row['avg_cents'])
+            self.assertIsNone(row['threshold_cents'])
+            self.assertFalse(self.one(ADMIN)['editable_split'])
 
     def test_channels_remain_independent_and_split_rechecked(self):
         self.write(split())

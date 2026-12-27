@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import sqlite3
 
+import full_runtime
 import order_snapshot as snap
 import ads
 import sales_adjustments
@@ -262,7 +263,8 @@ def _cash(root,ledger,start,end):
     spend=[]
     spend_state='not_imported'
     try:
-        for fname in ('ads.json','daily.json'):
+        files = ('ads.json','daily.json') if full_runtime.readable('ads.json') else ()
+        for fname in files:
             if (root/fname).is_file():
                 raw=local_qc_reports._private(root/fname,32*1024*1024)
                 # Align with the active, read-only daily source, not the

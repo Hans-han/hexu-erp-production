@@ -77,7 +77,7 @@ export function useFeishu(active,allowed=true) {
   return {info,busy,error,refresh,deadline,allowed,stale}
 }
 
-export function FeishuSettings({link,username,done,session,guard,standalone}) {
+export function FeishuSettings({link,username,done,session,guard,standalone,reportTime}) {
   const {info,busy,error,refresh,deadline,stale}=link
   const [unbind,setUnbind]=useState(false),[code,setCode]=useState('')
   const [reportEditing,setReportEditing]=useState(false)
@@ -134,7 +134,7 @@ export function FeishuSettings({link,username,done,session,guard,standalone}) {
     {info&&(
       info.bound?<div className="ea-block stack">
         <strong>飞书 · {info.name}</strong>
-        {!unbind&&!busy&&!reason&&reports&&<ReportDelivery refresh={refresh} onEditing={setReportEditing}/>}
+        {!unbind&&!busy&&!reason&&reports&&<ReportDelivery reportTime={reportTime} refresh={refresh} onEditing={setReportEditing}/>}
         {reason&&<p className="ea-alert">{reason}</p>}
         {unbind?<><p>解除后将取消个人订阅并停止发送新消息，飞书中的历史消息仍会保留。</p>
           <div className="row"><Button disabled={!!busy} onClick={()=>setUnbind(false)}>取消</Button>
@@ -213,7 +213,7 @@ const reportOptions=[
   ['week','周一 09:30 起收上周周报'],
   ['month','每月 1 日 09:30 起收上月月报']
 ]
-function ReportDelivery({refresh,onEditing}){
+function ReportDelivery({refresh,onEditing,reportTime}){
   const [draft,setDraft]=useState(null)
   const [busy,wait]=useState(false)
   const [expected,verify]=useState(null)
@@ -221,6 +221,13 @@ function ReportDelivery({refresh,onEditing}){
   const [failure,fail]=useState('')
   const editing=!!draft||busy||!!failure||!!expected
   const {data,error,retry,stale}=useRead(reportPath,{auto:true,paused:editing})
+  const proposed=useRef(null)
+  useEffect(()=>{
+    if(!dailyTimes.includes(reportTime)||proposed.current===reportTime||!validSchedule(data)||stale||error)return
+    proposed.current=reportTime
+    if(editing||(!data.daily_time&&reportTime!=='09:30')||(data.day&&(data.daily_time||'09:30')===reportTime))return
+    setDraft({...data,day:true,...(data.daily_time?{daily_time:reportTime}:{})})
+  },[reportTime,data,editing,error,stale])
   useEffect(()=>{
     if(expected&&sameSchedule(data,expected)){
       setSaved(expected)

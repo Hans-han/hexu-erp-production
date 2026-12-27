@@ -47,6 +47,55 @@ def _load_optional_start_day(start_day_path):
         raise ScheduleError("启用起日日期无效") from None
 
 
+def _existing(path, key, agency, standard):
+    """Return a complete local day or None. Never replace a foreign snapshot."""
+    previous = mo._read_private_json(path)
+    if previous is None and not path.exists():
+        return None
+    if not previous or previous.get("agent_id") != agency or previous.get("day") != key:
+        raise ScheduleError("日报日期或代理商不符，未自动覆盖")
+    try:
+        coverage = qc.standard_coverage(previous, standard)
+    except (KeyError, TypeError, AttributeError):
+        raise ScheduleError("日报格式无效，未自动覆盖") from None
+    if not coverage["accounts"] or coverage["requested"] != coverage["verified"] or (
+            standard and standard.get("require_all") and not coverage["all_accounts"]):
+        return None
+    return coverage
+
+
+def _gaps(yesterday, start_day, state_dir, agency=None, standard=None):
+    if start_day is None:
+        return []
+    if start_day > yesterday:
+        return []
+    gaps = []
+    for offset in range(1, BACKFILL_WINDOW_DAYS):
+        day = yesterday - dt.timedelta(days=offset)
+        if day < start_day:
+            break
+        key = day.isoformat()
+        path = state_dir / "days" / f"{key}.json"
+        if path.is_symlink():
+            raise ScheduleError("历史日报路径无效")
+        if not path.exists() or (standard and not _existing(path, key, agency, standard)):
+            gaps.append(key)
+    return gaps
+
+
+def plan(state_dir, agent_config_path, start_day_path=DEFAULT_START_DAY_PATH, *, backfill=False):
+    """Local preflight. No OAuth service, job lock, network or writes."""
+    agent, config = qc._load_agent_config(agent_config_path)
+    ids, _ = qc._standard_config(config)
+    yesterday = qc._beijing_today() - dt.timedelta(days=1)
+    start = _load_optional_start_day(start_day_path) if backfill else None
+    gaps = _gaps(yesterday, start, Path(state_dir), agent, config)
+    coverage = _existing(Path(state_dir)/"days"/f"{yesterday}.json", yesterday.isoformat(), agent, config)
+    return dict(yesterday=yesterday.isoformat(), standard_accounts=len(ids), yesterday_ready=bool(coverage),
+                standard_batches=(len(ids) + qc._STANDARD_BATCH - 1) // qc._STANDARD_BATCH,
+                backfill_days=gaps[:MAX_BACKFILL_PER_RUN], pending_days=gaps[MAX_BACKFILL_PER_RUN:])
+
+
 def run_schedule(
     config_path=None,
     state_dir=None,
@@ -54,6 +103,7 @@ def run_schedule(
     start_day_path=DEFAULT_START_DAY_PATH,
     min_request_interval=qc.MIN_REQUEST_INTERVAL_SECONDS,
     backfill=False,
+    missing_only=False,
 ):
     profile = mo._PROFILE
     if profile.name != "qianchuan":
@@ -62,40 +112,38 @@ def run_schedule(
     yesterday = qc._beijing_today() - dt.timedelta(days=1)
     yesterday_str = yesterday.isoformat()
 
-    y_res = qc.run_collect(
-        day=yesterday_str,
-        config_path=config_path,
-        state_dir=st_dir,
-        agent_config_path=agent_config_path,
-        min_request_interval=min_request_interval,
-    )
-
     start_day = _load_optional_start_day(start_day_path) if backfill else None
+    agent, standard = None, None
+    coverage = None
+    if missing_only:
+        agent, standard = qc._load_agent_config(agent_config_path)
+        coverage = _existing(st_dir/"days"/f"{yesterday_str}.json", yesterday_str, agent, standard)
+    if coverage is None:
+        y_res = qc.run_collect(
+            day=yesterday_str,
+            config_path=config_path,
+            state_dir=st_dir,
+            agent_config_path=agent_config_path,
+            min_request_interval=min_request_interval,
+        )
+    else:
+        y_res = dict(status="already_complete", standard_coverage=coverage)
     backfilled = []
-    if start_day is not None:
-        days_dir = st_dir / "days"
-        # Recent 7 completed natural days (yesterday is offset 0 and never repeated)
-        for offset in range(1, BACKFILL_WINDOW_DAYS):
-            if len(backfilled) >= MAX_BACKFILL_PER_RUN:
-                break
-            cand = yesterday - dt.timedelta(days=offset)
-            if cand < start_day:
-                break
-            cand_str = cand.isoformat()
-            if (days_dir / f"{cand_str}.json").exists():
-                continue
-            b_res = qc.run_collect(
-                day=cand_str,
-                config_path=config_path,
-                state_dir=st_dir,
-                agent_config_path=agent_config_path,
-                min_request_interval=min_request_interval,
-            )
-            backfilled.append({"day": cand_str, "status": b_res["status"]})
+    if agent is None and start_day is not None and y_res.get("standard_coverage", {}).get("requested"):
+        agent, standard = qc._load_agent_config(agent_config_path)
+    gaps = _gaps(yesterday, start_day, st_dir, agent, standard)
+    for key in gaps[:MAX_BACKFILL_PER_RUN]:
+        b_res = qc.run_collect(
+            day=key, config_path=config_path, state_dir=st_dir, agent_config_path=agent_config_path,
+            min_request_interval=min_request_interval,
+        )
+        backfilled.append({"day": key, "status": b_res["status"]})
 
     return {
         "yesterday": yesterday_str,
         "yesterday_status": y_res["status"],
+        "standard_coverage": y_res.get("standard_coverage"),
+        "pending_days": gaps[MAX_BACKFILL_PER_RUN:],
         "backfilled": backfilled,
     }
 
@@ -104,9 +152,17 @@ def main(argv=None):
     os.umask(0o077)
     parser = argparse.ArgumentParser(description="千川日采集：默认仅昨天，补采需单独指定")
     parser.add_argument("--backfill", action="store_true", help="同时补采启用起日后的历史缺口")
+    parser.add_argument("--plan", action="store_true", help="仅在本地核查采集计划，不联网也不保存")
+    parser.add_argument("--missing-only", action="store_true", help="已齐的日报跳过，不重复调用接口")
     args = parser.parse_args(argv)
     try:
-        res = run_schedule(backfill=args.backfill)
+        backfill = args.backfill or os.getenv("HEXU_QC_BACKFILL") == "1"
+        if args.plan:
+            res = plan(mo._PROFILE.state_dir, qc.DEFAULT_AGENT_CONFIG, backfill=backfill)
+        elif args.missing_only:
+            res = run_schedule(backfill=backfill, missing_only=True)
+        else:
+            res = run_schedule(backfill=backfill)
         print(json.dumps(res, ensure_ascii=False))
         return 0
     except (ScheduleError, qc.CollectError, mo.OAuthError, ValueError) as exc:

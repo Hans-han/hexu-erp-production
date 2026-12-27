@@ -1,4 +1,4 @@
-"""Private, read-only Jackyun platform after-sales evidence for local acceptance."""
+"""Private, read-only Jackyun after-sales evidence for the full ERP and local acceptance."""
 from collections import defaultdict
 from datetime import timedelta
 from functools import lru_cache
@@ -6,8 +6,10 @@ from pathlib import Path
 import json
 import os
 import re
+import sqlite3
 import stat
 
+import full_runtime
 import order_snapshot as snap
 
 FILE='platform-after-sales.json'
@@ -96,7 +98,12 @@ def _decode(path, fingerprint):
 
 
 def read(root):
-    path=Path(root)/FILE
+    # The collector can keep evidence outside the suite mirror. Never fall back
+    # to a different archive if the explicitly configured feed disappears.
+    configured=os.getenv('ERP_JKY_PLATFORM_AFTER_FILE') if full_runtime.enabled() else None
+    path=Path(configured) if configured is not None else Path(root)/FILE
+    if configured is not None and not path.is_absolute():
+        raise ValueError('平台售后档案路径必须是绝对路径')
     try:
         st=path.lstat()
     except FileNotFoundError:
@@ -172,21 +179,35 @@ def order_evidence(row, root, index):
             state='closed_without_refund' if linked else 'checked'
             hold=''
         return dict(state=state,observed_at=stamp,cases=linked,related_issue_lines=issues),hold
-    except (OSError,ValueError,TypeError,KeyError):
+    except (OSError,ValueError,TypeError,KeyError,sqlite3.Error):
         return dict(state='not_verified',observed_at=None,cases=[]),'平台售后档案无法验证，请先核实净额'
 
 
 def invoice_hold(row):
-    """Local acceptance only; do not alter the existing red-invoice/receipt workflow."""
-    orders=os.environ.get('ERP_JKY_ORDERS_FILE')
-    if os.getenv('ERP_LOCAL_CONTEXT')!='acceptance' or not orders or not any(row.get(k) for k in
-            ('source_shop_key','web_order_no','web_sub_order_no')):
+    """Require the same evidence on reads and writes for platform orders."""
+    if not full_runtime.available():
         return ''
+    keys=('source_shop_key','web_order_no','web_sub_order_no')
+    if not row.get('line_id') and not any(row.get(k) for k in keys):
+        return ''
+    orders=os.environ.get('ERP_JKY_ORDERS_FILE')
     from qa import local_wms as wms
     try:
-        if not (Path(orders).absolute().parent/FILE).exists():
+        if not orders:
+            return '平台售后未同步，不能用未确认的净额申请或交接开票'
+        root=Path(orders).absolute().parent
+        complete=all(row.get(k) for k in keys)
+        if complete and not read(root)[0]:
             return '平台售后未同步，不能用未确认的净额申请或交接开票'
         with wms._open(orders) as index:
-            return order_evidence(row,Path(orders).absolute().parent,index)[1]
-    except (OSError,ValueError,TypeError,KeyError):
+            if not complete:
+                # Older ledger rows can predate platform IDs. Only enrich an
+                # unchanged source line, never transfer evidence across orders.
+                live=index.db.execute(f'SELECT {index.columns} FROM main.lines WHERE line_id=?',
+                                      (row.get('line_id'),)).fetchone()
+                if live is None or not snap.source_matches(row,dict(live)):
+                    return '原单关联待核，不能申请或交接开票'
+                row=dict(live)
+            return order_evidence(row,root,index)[1]
+    except (OSError,ValueError,TypeError,KeyError,sqlite3.Error):
         return '平台售后档案无法验证，请先核实净额'

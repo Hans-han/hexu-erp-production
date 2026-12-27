@@ -61,8 +61,8 @@ function Queue({request,openDesk,go,finance,review}){
         cash?.can_confirm?'待确认':entry?.priced?'待核对':entry?'待核价':'—'
       return <tr key={r.line_id}>
        <td><button className="wb-order" onClick={()=>open('sale')} title={r.goods_name}>{item?.display?.name||r.goods_name||r.sku||'查看销售单'}</button>
-        <small className="wb-subject" title={[r.client||r.source_client,r.order_no,r.web_order_no].filter(Boolean).join(' · ')}>
-          <span>{r.client||r.source_client||'客户待核对'}</span><span>{r.order_no}</span>
+        <small className="wb-subject" title={[r.client||r.distribution?.client||r.source_client,r.order_no,r.web_order_no].filter(Boolean).join(' · ')}>
+          <span>{r.client||r.distribution?.client||r.source_client||'客户待核对'}</span><span>{r.order_no}</span>
         </small></td>
        <td><b>{money(r.sale_cents)}</b><small>{orderStatus(r)}</small></td>
        {finance?<><td><button className="wb-status" onClick={()=>open('invoice')} title="查看开票资料">{invoiceStages[entry?.stage]?.[0]||'—'}</button></td>

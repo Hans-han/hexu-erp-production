@@ -51,8 +51,11 @@ def main():
     mode.add_argument('--local', action='store_true',help='原本机验收账本，手工操作会保留')
     args.add_argument('--port', type=int, default=0)
     args.add_argument('--validation', help='本机独立验收副本标识，例如 20261226')
+    args.add_argument('--sales-export',type=Path,help='用同批销售明细一次补齐客户名称、结算对象与财务核对信息')
     args.add_argument('--open',action='store_true',help='在本机浏览器打开登录页')
     opt=args.parse_args()
+    if opt.sales_export and not (opt.local and opt.validation):
+        args.error('只允许在独立验收副本补齐销售导出')
     if opt.validation is not None and not opt.local:
         args.error('独立验收副本只能与 --local 一起使用')
     if not sys.stdout.isatty() or opt.port and not 1024<=opt.port<=65535:
@@ -81,6 +84,16 @@ def main():
                     stack.enter_context(patch.object(module,'ROOT',folder))
             stack.enter_context(patch.object(local,'ORDER_FILE',finance_rehearsal.ORDERS))
             password=stack.enter_context(local.workspace(keep=True,full=True,separate=True,local_rules=True))
+            if opt.sales_export:
+                from qa import verified_sales_import
+                from zipfile import BadZipFile
+                from xml.etree.ElementTree import ParseError
+                import sqlite3
+                try:
+                    lines,names,_=verified_sales_import.refresh(folder/finance_rehearsal.ORDERS,opt.sales_export)
+                    print('同批销售明细已复核',lines,'行，客户名称',names,'行，财务字段仅供核对')
+                except (ValueError,KeyError,TypeError,AttributeError,ArithmeticError,OSError,BadZipFile,ParseError,sqlite3.Error):
+                    args.error('销售来源或批次校验失败，请选择同批已核验的吉客云合并货品导出')
             print('本机验收账本 · 订单快照只读，手工确认的价格保留在本机')
         http.set_app(local.local_app(http.server_port,full=True))
         url=f'http://127.0.0.1:{http.server_port}/'

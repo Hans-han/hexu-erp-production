@@ -2,7 +2,7 @@ import React from 'react'
 import {IconArrowUpRight,IconChartBar,IconWallet,IconChartLine,IconAlertTriangle,IconPackages,IconCircleFilled} from '@tabler/icons-react'
 import {Button,money,number} from './ui.jsx'
 import {orderStatus} from './OrderSource.jsx'
-import {coverage,overviewCost} from './liveModel.js'
+import {coverage,overviewCost,adCapture} from './liveModel.js'
 import {dates} from './liveReporting.js'
 import {useRead} from './liveApi.js'
 import {adsEvidence,financeEvidence,financeRowCoverage,safeAmount,grossProfitEvidence,sumVerified} from './ownerBoardData.js'
@@ -136,7 +136,7 @@ export default function OwnerOverview({memory,session,day,adsDay=day,evidence,po
    <KPI id="ob-late" label="已确认逾期应收" value={late.amount} detail={late.amount==null?financeMissing:(lateCount===null?'已核逾期余额':number(lateCount)+' 笔逾期')+(arCoverage.pending>0?' · '+number(arCoverage.pending)+' 笔待复核':' · '+financeWhen)} icon={IconAlertTriangle} tint={late.amount>0?'due':'neutral'} action="查逾期账单" click={goDue}/>
   </div>
   <div className="ob-charts"><StatusChart evidence={evidence}/><div className="ob-ad-area">
-   {adsAllowed&&<button className="ob-ad-summary" type="button" onClick={goAds}><span>千川当日已报消耗</span><strong>{display(selectedAd.amount)}</strong><small>{adsDay} · {adFoot}</small><IconArrowUpRight size={16} aria-hidden="true"/></button>}
+   {adsAllowed&&<button className="ob-ad-summary" type="button" onClick={goAds}><span>{adCapture(adsDay)?'千川全域消耗':'千川当日已报消耗'}</span><strong>{display(selectedAd.amount)}</strong><small>{adsDay} · {adCapture(adsDay)||adFoot}</small><IconArrowUpRight size={16} aria-hidden="true"/></button>}
    <BarChart {...{go}} rows={ad} day={adsDay} enabled={adsAllowed}/>
   </div></div>
   <section className="panel ob-table" aria-labelledby="ob-sheet">

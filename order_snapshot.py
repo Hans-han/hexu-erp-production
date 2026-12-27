@@ -66,12 +66,16 @@ LEGACY_STATUS_SQL = 'CASE status ' + ' '.join(
     f"WHEN '{code}' THEN '{name}'" for code, name in STATUS_NAMES.items()) + " ELSE '' END"
 
 
-def requested_fields():
+def requested_fields(*, delivery=False):
+    fields = FIELDS
+    if delivery:
+        import sales_delivery
+        fields += sales_delivery.FIELDS
     # Only request a platform name on deployments where this optional field
     # was verified. Never treat the shop name or a source-type ID as a platform.
     if os.environ.get('ERP_JKY_SALES_PLATFORM_FIELD') == 'platformName':
-        return FIELDS + ('platformName',)
-    return FIELDS
+        return fields + ('platformName',)
+    return fields
 
 
 def line_columns(version):
@@ -399,7 +403,7 @@ def _line(order, item, reference, assemblies, fallback_web=''):
         **line_amounts(order.get('chargeCurrencyCode'), item)))
 
 
-def collect(start, end, fetch, *, shop_ids=(), page_size=100, newer_orders=None, newer_lines=0, archive=None, packages=None, channels=None):
+def collect(start, end, fetch, *, shop_ids=(), page_size=100, newer_orders=None, newer_lines=0, archive=None, packages=None, channels=None, deliveries=None):
     """Fetch via an injected reader. Fail closed on partial pages, duplicate IDs or scope drift."""
     lower, upper = _window(start, end, _now().strftime(TIME_FORMAT))
     if type(page_size) is not int or not 1 <= page_size <= 200 or isinstance(shop_ids, (str, bytes)):
@@ -407,7 +411,10 @@ def collect(start, end, fetch, *, shop_ids=(), page_size=100, newer_orders=None,
     shops = {_text(shop) for shop in shop_ids}
     if any(not re.fullmatch(r'[A-Za-z0-9_-]+', shop) for shop in shops):
         raise ValueError('店铺编号格式无效')
-    fields = ','.join(requested_fields())
+    fields = ','.join(requested_fields(delivery=deliveries is not None))
+    if deliveries is not None:
+        import sales_delivery
+        headers = []
     rows, orders, seen = [], set(), set()
     # Optional archive projection. Publish only after the whole segment passes,
     # never copy upstream trade IDs, recipients or partial pages.
@@ -425,6 +432,8 @@ def collect(start, end, fetch, *, shop_ids=(), page_size=100, newer_orders=None,
         data = result.get('data') if isinstance(result, dict) else None
         if not isinstance(data, dict):
             raise ValueError('销售单响应结构不正确')
+        if deliveries is not None and (result.get('noPrivilegeItem') or result.get('desensitizationItem')):
+            raise ValueError('销售单字段未完整授权，保留原快照')
         total = whole(data['totalResults']) if 'totalResults' in data else None
         batch = data.get('trades')
         if (total is not None and total > MAX_ORDERS) or (index and expected != total):
@@ -489,6 +498,8 @@ def collect(start, end, fetch, *, shop_ids=(), page_size=100, newer_orders=None,
                         packages.apply(row, item)
             if archive is not None:
                 versions[key] = (order.get('gmtModified'), order_no, group)
+            if deliveries is not None:
+                headers.append(sales_delivery.shipping(order))
             for row in group:
                 if row['line_id'] in seen:
                     raise ValueError('同一订单存在重复明细')
@@ -502,6 +513,9 @@ def collect(start, end, fetch, *, shop_ids=(), page_size=100, newer_orders=None,
         if not isinstance(cursor, str) or not cursor.strip() or len(cursor) > 4096:
             raise ValueError('销售单缺少下一页游标')
         index += 1
+    if deliveries is not None:
+        sales_delivery.verify_orders(headers, rows)
+        deliveries.extend(headers)
     if newer_orders is not None:
         # Never persist raw trade IDs or advance the caller's state on a partial page.
         newer_orders.update(source_key(METHOD, reference, '') for reference in orders)
@@ -550,7 +564,7 @@ def _values(rows):
         yield (*(row[k] for k in COLUMNS), words)
 
 
-def publish(path, report, *, group_read=False):
+def publish(path, report, *, group_read=False, deliveries=None):
     """Build a disposable database next to the destination. Only a full commit becomes visible."""
     target = Path(path)
     if not str(path).strip() or target.is_symlink():
@@ -584,6 +598,10 @@ def publish(path, report, *, group_read=False):
             placeholders = ','.join('?' for _ in (*COLUMNS,'words'))
             db.executemany(f'INSERT INTO lines VALUES ({placeholders})', _values(rows))
             db.execute('CREATE INDEX latest ON lines(ordered_at DESC, order_no, line_id)')
+            if deliveries is not None:
+                import sales_delivery
+                sales_delivery.verify_orders(deliveries, rows)
+                sales_delivery.write(db, map(sales_delivery.checked, deliveries))
         os.chmod(name, 0o640 if group_read else 0o600)
         os.replace(name, target)
     except sqlite3.IntegrityError:

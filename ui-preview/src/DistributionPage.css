@@ -1,0 +1,29 @@
+.dr-trial{padding:18px 22px;margin-bottom:16px;container-type:inline-size;font-variant-numeric:tabular-nums}
+.dr-trial header,.dr-trial header>div,.dr-results>div{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.dr-trial header{justify-content:space-between}
+.dr-trial small,.dr-trial p,.dr-notice{color:var(--muted);font-size:13px;line-height:1.65}
+.dr-trial .dr-tabs{display:inline-flex;gap:2px;border-radius:9px;padding:3px;background:var(--paper)}
+.dr-tabs button{background:none;color:var(--erp-green-muted);padding:6px 10px;font-size:13px;border:0;min-height:30px;border-radius:7px}
+.dr-tabs button[aria-pressed=true]{color:var(--pine);background:#fff;box-shadow:0 1px 4px #173f341e;font-weight:600}
+.dr-results{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:17px 0 13px}
+.dr-results>div{gap:2px 9px}
+.dr-results>div+div{border-left:1px solid var(--line);padding-left:clamp(10px,2.1cqw,24px)}
+.dr-results small:first-child{width:100%}
+.dr-results strong{font-size:clamp(19px,2.5cqw,26px);color:var(--pine);letter-spacing:-.02em}
+.dr-trial summary{font-size:13px;color:var(--pine);cursor:pointer;width:fit-content;padding-top:6px}
+.dr-scroll{overflow:auto}
+.dr-trial table{width:100%;border-collapse:collapse;white-space:nowrap;font-size:13px}
+.dr-trial table :is(th,td){text-align:right;border-bottom:1px solid var(--line);padding:9px}
+.dr-trial tr th:first-child{text-align:left;padding-left:0}
+.dr-trial th small{margin-left:8px;font-weight:400}
+@container (max-width:480px){.dr-trial .dr-tabs button{padding:6px;font-size:12px}.dr-results{gap:6px}.dr-results>div small{font-size:11px}.dr-results strong{font-size:17px}}
+
+@container (max-width:620px){.dr-trial table :is(th,td){padding:8px 5px}.dr-trial th small{display:block;margin:0}}
+.dr-rolling{display:flex;align-items:baseline;gap:3px 8px;flex-wrap:wrap;background:var(--erp-green-soft);color:var(--pine);padding:10px 12px;font-size:13px;line-height:1.55;border-radius:9px;margin-bottom:10px}
+.dr-trial .dr-rolling label{display:inline-flex;flex-direction:row;align-items:center;gap:6px;cursor:pointer;font-size:13px;color:var(--pine);margin:0}
+.dr-trial .dr-rolling input[type=checkbox]{min-height:0;height:15px;width:15px;margin:0;accent-color:var(--pine)}
+@container (max-width:450px){
+ .dr-trial header .dr-tabs{display:grid;grid-template-columns:repeat(4,1fr);width:100%}
+ .dr-trial .dr-tabs button{padding:4px 0;font-size:12px}
+}
+@container (max-width:275px){.dr-trial header .dr-tabs{grid-template-columns:repeat(2,1fr)}}

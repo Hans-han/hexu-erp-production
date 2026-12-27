@@ -4,12 +4,18 @@ export {shift, manualTrial} from './rebateMath.js'
 
 const ID_RE = /^[1-9]\d*$/;
 const INVALID_MSG = '千川数据格式无效';
+const verified = row => Boolean(row?.customerName && !row.mismatch);
 
 export let FIRST_DAY = '';
 export let LAST_DAY = '';
 export let clients = [];
 export let accountList = [];
 export let allIds = [];
+
+let exportWindows = new Map();
+export function adCapture(day) {
+  return exportWindows.get(day) || ''
+}
 
 let dayIndex = new Map();
 let selectedDay = null;
@@ -24,6 +30,7 @@ function isValidDay(day) {
 }
 
 function clearState(fallbackDay = '') {
+  exportWindows.clear();
   dayIndex = new Map();
   selectedDay = null;
   selectedRecords = null;
@@ -117,8 +124,7 @@ export function initializeAds(payload, fallbackDay = '', {background=false}={}) 
 
     snapshotSum += sum;
     if (!Number.isSafeInteger(snapshotSum)) fail();
-    // Different names on the same company ID can be displayed as reported
-    // but are not sufficient to verify an automatic rebate.
+    // Keep ambiguous source amounts only in the agency total and review list.
     if (ambiguous.size) {
       for (const rec of records.values()) {
         if (ambiguous.has(rec.companyId) && !rec.mismatch) {
@@ -145,18 +151,31 @@ export function initializeAds(payload, fallbackDay = '', {background=false}={}) 
   // feed before both trial periods. Later accounts never affect past trials.
   // Aggregate the reported roster for display only. Trials still use readPeriod.
   const owners = new Map();
+  const seen = new Set();
   const knownCounts = new Map();
   for (const date of [...nextDayIndex.keys()].sort()) {
     const entry = nextDayIndex.get(date);
     const companyCosts = new Map();
+    const pendingCompanies = new Set();
+    const pending = [];
     const activeCompanies = new Set();
     let activeAccounts = 0, knownSpend = 0, unverified = 0;
     for (const [id, {companyId, cost, customerName, mismatch}] of entry.records) {
+      seen.add(id);
       if (cost !== null) knownSpend += cost;
       if (cost > 0) {
         activeAccounts++;
         if (customerName && !mismatch) activeCompanies.add(companyId);
         else unverified++;
+      }
+      const prior = owners.get(id);
+      if (mismatch || !customerName) {
+        // Unconfirmed transfers must neither close the previous assignment nor
+        // establish a new one. Both candidate totals are incomplete for this day.
+        pendingCompanies.add(companyId);
+        if (prior) pendingCompanies.add(prior);
+        pending.push({id, name:entry.records.get(id).name || id, cost});
+        continue;
       }
       if (cost === null) {
         companyCosts.set(companyId, null);
@@ -164,13 +183,14 @@ export function initializeAds(payload, fallbackDay = '', {background=false}={}) 
         const prev = companyCosts.get(companyId);
         if (prev !== null) companyCosts.set(companyId, (prev || 0) + cost);
       }
-      const prior = owners.get(id);
       if (prior === companyId) continue;
       if (prior) knownCounts.set(prior, knownCounts.get(prior) - 1);
       owners.set(id, companyId);
       knownCounts.set(companyId, (knownCounts.get(companyId) || 0) + 1);
     }
     entry.knownCounts = new Map(knownCounts);
+    entry.pendingCompanies = pendingCompanies;
+    entry.pending = pending;
     // Keep the source total, current roster and confirmed spending clients
     // distinct. A former account can be absent due to closure or a missing row.
     entry.summary = {
@@ -178,7 +198,7 @@ export function initializeAds(payload, fallbackDay = '', {background=false}={}) 
       activeCompanies:activeCompanies.size,
       activeAccounts, unverified,
       knownSpend:entry.missing===entry.accounts ? null : knownSpend,
-      absent:owners.size-entry.accounts,
+      absent:seen.size-entry.accounts,
     };
     for (const [companyId, total] of companyCosts) {
       if (total !== null && (knownCounts.get(companyId) || 0) > (entry.counts.get(companyId) || 0)) {
@@ -188,6 +208,14 @@ export function initializeAds(payload, fallbackDay = '', {background=false}={}) 
     entry.companyCosts = companyCosts;
   }
 
+  exportWindows = new Map()
+  for(const [d,range] of Object.entries(payload.capture_windows||{})){
+    if(!nextDayIndex.has(d)||!Array.isArray(range)||range.length!==2)continue
+    if(!range.every(t=>typeof t==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+08:00$/.test(t)&&Number.isFinite(Date.parse(t))))continue
+    const [a,b]=range
+    if(a>b||a.slice(0,10)!==b.slice(0,10)||a.slice(0,10)<d)continue
+    exportWindows.set(d,a.startsWith(d)?a.slice(11,16)+'–'+b.slice(11,16)+' 快照 · 非全天':'已结束日期 · '+b.slice(5,10)+' '+b.slice(11,16)+' 导出')
+  }
   dayIndex = nextDayIndex;
   selectedDay = null;
   selectedRecords = null;
@@ -202,7 +230,7 @@ const customerLabel = rec => rec.customerName || `未命名客户 · ${rec.compa
 export function accountsOn(day) {
   const records = dayIndex.get(day)?.records;
   if (!records) return [];
-  return Array.from(records, ([id, rec]) => ({
+  return Array.from(records).filter(([,rec])=>verified(rec)).map(([id, rec]) => ({
     id, name: rec.name || id, cost: rec.cost,
     client: {id: rec.companyId, name: customerLabel(rec)},
   }));
@@ -219,8 +247,8 @@ export function nearestAssignment(day, client, account = '') {
     if (delta > distance || (delta === distance && best && date < best.day)) continue;
     if (client && !entry.counts.has(client)) continue;
     const rec = account ? entry.records.get(account) :
-      Array.from(entry.records.values()).find(row => row.companyId === client);
-    if (!rec || (client && rec.companyId !== client)) continue;
+      Array.from(entry.records.values()).find(row => row.companyId === client && verified(row));
+    if (!verified(rec) || (client && rec.companyId !== client)) continue;
     best = {day:date, client:rec.companyId, name:customerLabel(rec), account};
     distance = delta;
   }
@@ -246,6 +274,7 @@ export function selectAdsDay(day) {
   const nextClients = [];
 
   for (const [id, rec] of entry.records) {
+    if (!verified(rec)) continue;
     let client = clientMap.get(rec.companyId);
     if (!client) {
       client = {
@@ -266,13 +295,26 @@ export function selectAdsDay(day) {
 
   clients = nextClients;
   accountList = clients.flatMap(client => client.accounts.map(account => ({...account, client})));
-  allIds = accountList.map(account => account.id);
+  allIds = [...entry.records.keys()];
+}
+
+// Unassigned amounts remain visible once in the agency source, never under
+// either candidate customer. Customer views only receive the pending status.
+export function pendingAccounts(day) {
+  return dayIndex.get(day)?.pending ?? [];
+}
+
+export function ownershipPending(day, companyId, id='') {
+  const entry = dayIndex.get(day);
+  if (!id) return !!entry?.pendingCompanies.has(companyId);
+  const rec = entry?.records.get(id);
+  return !!rec && !verified(rec);
 }
 
 export function companyCost(companyId, day) {
   if (typeof companyId !== 'string') return null;
   const entry = dayIndex.get(day);
-  if (!entry) return null;
+  if (!entry || entry.pendingCompanies.has(companyId)) return null;
   return entry.companyCosts.get(companyId) ?? null;
 }
 
@@ -284,7 +326,7 @@ export function companyAccounts(companyId, days) {
     const entry = dayIndex.get(day);
     if (!entry) continue;
     for (const [id, rec] of entry.records) {
-      if (rec.companyId !== companyId) continue;
+      if (rec.companyId !== companyId || !verified(rec)) continue;
       let account = accounts.get(id);
       if (!account) {
         account = {id, byDay: new Map()};
@@ -300,6 +342,18 @@ export function companyAccounts(companyId, days) {
 export function overviewCost(day) {
   const entry = dayIndex.get(day);
   return entry ? entry.overview : null;
+}
+
+// The raw agency total is valid even when an owner is missing, but a change
+// percentage is meaningful only for the same verified account/company pairs.
+export function comparableOverview(day, priorDay) {
+  const current=dayIndex.get(day), prior=dayIndex.get(priorDay);
+  if (!current || !prior || current.overview==null || current.accounts!==prior.accounts ||
+      current.pending.length || prior.pending.length) return null;
+  for (const [id, rec] of current.records) {
+    if (prior.records.get(id)?.companyId!==rec.companyId) return null;
+  }
+  return prior.overview;
 }
 
 export function coverage(day) {
@@ -319,11 +373,12 @@ export function coverage(day) {
 // day. Never substitute the account's owner on the newly selected date.
 export function ownedSpend(id, day, companyId) {
   const rec = dayIndex.get(day)?.records.get(id);
-  return rec && rec.companyId === companyId ? rec.cost : null;
+  return verified(rec) && rec.companyId === companyId ? rec.cost : null;
 }
 
 export function spend(id, day) {
-  return ownedSpend(id, day, selectedRecords?.get(id)?.companyId);
+  const selected = selectedRecords?.get(id);
+  return verified(selected) ? ownedSpend(id, day, selected.companyId) : null;
 }
 
 export function rebateSpend(id, day) {
@@ -357,6 +412,9 @@ function readPeriod(ids, companyId, from, through) {
   let total = 0
   for (let i=0; i<days; i++) {
     const date = shift(from,i)
+    if (companyId && ownershipPending(date,companyId)) {
+      return missing(date+' 的客户归属待核，请核对日报。')
+    }
     if (companyId && accountCount(date, companyId)!==ids.length) {
       return missing(date+' 的客户账户范围发生变化或缺报，请按账户核对。')
     }

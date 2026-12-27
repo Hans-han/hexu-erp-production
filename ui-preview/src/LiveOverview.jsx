@@ -4,10 +4,10 @@ import {IconArrowUpRight,IconArrowDownRight,IconChevronRight,IconArrowRight,Icon
 import {idsOf,allIds,cost,growth,period,dates,mtd} from './reporting.js'
 import {LiveIndicators} from './LiveIndicators.jsx'
 import {clients,shift,FIRST_DAY} from './model.js'
-import {coverage} from './liveModel.js'
+import {coverage,comparableOverview,pendingAccounts} from './liveModel.js'
 import {money,number,Button,DayPick,Tag,shortDate} from './ui.jsx'
 import {useRead} from './liveApi.js'
-import {comparisonWindow,monitorIndex} from './adRunway.js'
+import {comparisonWindow,monitorIndex,completeSum} from './adRunway.js'
 import {selectedDetails} from './adMonitorRows.js'
 import SpendSummary from './SpendSummary.jsx'
 import './overview.css'
@@ -101,7 +101,8 @@ function CollectionSummary({openDesk,balances}){
  </section>
 }
 export function Overview({balances,day,setDay,tradeDay,setTradeDay,session,go,last,inventory,range,openDesk}){
- const amount=cost(allIds,day),before=cost(allIds,shift(day,-1))
+ const amount=cost(allIds,day),before=comparableOverview(day,shift(day,-1))
+ const pending=pendingAccounts(day)
  const client=clients.find(c=>c.id===last?.client)
  const current=client&&(!last.account||client.accounts.some(a=>a.id===last.account))
  const ids=current?(last.account?[last.account]:idsOf(client)):[]
@@ -140,7 +141,7 @@ export function Overview({balances,day,setDay,tradeDay,setTradeDay,session,go,la
     </details>
     {meta.missing>0&&'有 '+meta.missing+' 户缺少金额，未按零计。'}
     {meta.absent>0&&'另有 '+meta.absent+' 个历史账户未出现在当日日报，请核对停投或漏报。'}
-    {(meta.unmapped>0||meta.mismatches>0)&&'未明确归属或归属冲突的账户计入全域消耗，不用于返点试算。'}</div>
+    {pending.length>0&&<span>归属待核 {pending.length} 户 · {money(completeSum(pending.map(a=>a.cost)))}，仅计入全域原始消耗，暂不归集到客户或计算返点。</span>}</div>
   {canSeeCollection&&<CollectionSummary openDesk={openDesk} balances={balances}/>}
   <Trend day={day} ids={allIds} onDate={d=>go({page:'ads'},d)}/>
   <section className="panel"><div className="panel-head"><h2>客户投放排行</h2><Button kind="link" onClick={()=>go({page:'ads'})}>全部客户 <IconArrowRight size={16}/></Button></div>

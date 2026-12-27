@@ -83,7 +83,7 @@ export async function workflowJourney({w,query,find,inp,press,until,wait,close,r
  const search=await until(()=>query('input[aria-label="筛选客户与账户"]'),'目录筛选')
  await inp(search,'987652')
  await until(()=>all('.ax-list .account-link').length===1,'目录只剩一户')
- await press('余额预警与报表')
+ await press('查看当前筛选的监控')
  const monitor=()=>query('main [data-workspace-page] input[aria-label="筛选监控账户"]')
  const status=()=>query('main [data-workspace-page] select[aria-label="预警筛选"]')
  await until(()=>monitor()&&all('.am-record').length===1,'目录范围传递')

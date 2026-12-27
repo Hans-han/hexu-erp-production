@@ -59,6 +59,8 @@ function Match({go,openFeature,session}){
     <Read req={req}>{d=><>
       <div className="la-counts">{Object.entries(statuses).map(([s,name])=><button key={s} type="button" aria-pressed={query.status===s} onClick={()=>change({status:s})}>
         {name} <strong>{number(d.counts[s])}</strong></button>)}</div>
+      {d.observed_at&&<p className="la-note">吉客云同步 {d.observed_at?.slice(0,16)}
+       {d.prepared_at&&<small> · 后台计算 {d.prepared_at}</small>}</p>}
       {d.budget&&<p className="la-note" role="status">本机采集{d.budget.state} · 今日已知 {d.budget.known} / 300 次 · 历史补采可用 {d.budget.history} 次</p>}
       {d.coverage&&<p className="la-note">订单覆盖 {number(d.coverage.days)} / {number(d.coverage.expected)} 天 · 缺 {number(d.coverage.expected-d.coverage.days)} 天，缺失日期不计为零。</p>}
       {d.excluded_count>0&&<details className="la-origin"><summary>另有 {number(d.excluded_count)} 单数量异常 · 待核对，未计入销售</summary>
@@ -97,21 +99,144 @@ function Match({go,openFeature,session}){
   </section>
 }
 
-function Settlements({openFeature,go}){
+// The source document and the cash ledger are separate. A matching order
+// suggests an identity only. Never create a bank reference or infer a receipt.
+function OtherOrders({historic,go}){
+ const [offset,move]=useState(0)
+ const req=useRead('/api/local-match?'+new URLSearchParams({limit:10,offset,...(historic?{history:1}:{})}))
+ return <Read req={req}>{d=><>
+  <p className="la-note">{historic?'历史':'近期'}快照 · 全部状态 {number(d.total)} 单，包含未完成和已取消状态。仅供查单，不计入进款。
+    {d.prepared_at&&<small> 后台计算 {d.prepared_at}</small>}</p>
+  <Table cols={['吉客云 / 网店单号','客户 / 下单日期','订单应收','结算 / 核对说明']}
+    empty="当前订单快照没有可核对的原单。请检查吉客云销售单采集范围。"
+    rows={d.rows.map(r=>[
+      cell(historic?r.order_no:<Button kind="link" onClick={()=>go({page:'trade',view:'orders',q:r.order_no})}>{r.order_no}</Button>,r.web_order_nos.join('、')),
+      cell(r.customer||'客户待核',r.ordered_at?.slice(0,10)),
+      isAmount(r.due_cents)?money(r.due_cents):'未取得',
+      cell(r.settlement_nos.join('、')||statuses[r.status],r.reason)
+    ])}/>
+  <Page {...d} set={move}/>
+ </>}</Read>
+}
+
+function OrderEvidence({feature,session,go,openFeature,edit,records=[],saving=false,initialKeyword=''}){
+ const [archived,archive]=useState(false),[showAll,reveal]=useState(false)
+ const historic=!!session?.historyAccess&&archived
+ const [term,type]=useState(initialKeyword)
+ const [query,set]=useState({keyword:initialKeyword,status:'all',offset:0})
+ const [daily,summary]=useState(feature==='往来流水'),[dayOffset,jump]=useState(0)
+ const req=useRead('/api/local-match?'+new URLSearchParams({scope:'receiving',limit:10,...(historic?{history:1}:{}),...Object.fromEntries(Object.entries(query).filter(([,v])=>v!==undefined))}),{auto:true})
+ const change=patch=>{reveal(false);set(prev=>({...prev,offset:0,...patch}));jump(0)}
+ const relevant=useMemo(()=>{
+   const out=new Map(),remaining=balancesFor(records)
+   for(const r of records){
+     if(!r.order||!['income','receipt'].includes(r.kind))continue
+     if(!out.has(r.order))out.set(r.order,{income:[],receipt:[]})
+     out.get(r.order)[r.kind].push(r.kind==='income'?{...r,left:remaining(r)}:r)
+   }
+   return out
+ },[records])
+ function open(row,available){
+   if(available)edit({kind:'receipt',sourceId:available.id,order:row.order_no,brand:available.brand||row.brand,category:'销售回款'})
+   else edit({kind:'income',party:row.customer||'',order:row.order_no,brand:row.brand,day:'',
+     note:row.web_order_nos.length===1?'网店订单 '+row.web_order_nos[0]:''})
+ }
+ const drill=day=>{summary(false);change({day,status:'all'})}
+ const reset=()=>{reveal(false);type('');set({keyword:'',status:'all',offset:0});jump(0)}
+ const journal=feature==='往来流水'
+ const title=journal?'按日核对原单':feature==='财务结算'?'结算关联核对':feature==='收款单'?'查单匹配收款':feature==='进款单'?'按订单登记进款':'查找进款对应订单'
+ return <section className="panel la-panel la-source">
+  {heading(title,'仅列已完成且应收为正的订单。订单应收不代表实际到账或欠款。',<Button kind="link" onClick={()=>openFeature('订单对账')}>订单对账</Button>)}
+  <div className="la-bar">
+   {session?.historyAccess&&<Button kind="soft" onClick={()=>{archive(!historic);change({day:undefined,status:'all',keyword:term.trim()})}}>{historic?'返回近期原单':'查历史原单'}</Button>}
+   <input type="search" aria-label="查订单凭证" placeholder="客户、品牌、双单号或结算单号" maxLength={120} value={term}
+    onChange={e=>{type(e.target.value);if(!e.target.value)change({keyword:''})}}
+    onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing){e.preventDefault();change({keyword:term.trim()})}}}/>
+   <Button kind="soft" onClick={()=>change({keyword:term.trim()})}>查订单</Button>
+   {!daily&&<select aria-label="订单凭证状态" value={query.status} onChange={e=>change({status:e.target.value})}>
+    {Object.entries(statuses).map(([key,label])=><option key={key} value={key}>{key==='all'?'全部凭证状态':label}</option>)}
+   </select>}
+   <Button onClick={()=>{summary(!daily);change({day:undefined,status:'all'})}}>{daily?'按单查看':'按下单日汇总'}</Button>
+   {(term||query.status!=='all'||query.day)&&<Button kind="link" onClick={reset}>清除筛选</Button>}
+  </div>
+  <Read req={req}>{d=>{
+   const s=d.receiving
+   if(!s)return <p className="la-note">未取得吉客云订单凭证明细，请通过「订单对账」查看订单和结算来源。</p>
+   const unfiltered=!query.day&&!query.keyword&&query.status==='all'
+   const showOther=unfiltered&&s.positive===0
+   const missing=s.unknown>0?number(s.unknown)+' 单缺订单级应收金额，请补采吉客云销售单的应收金额。':''
+   const empty=showOther
+     ?!s.completed?'当前快照没有已完成订单，未完成或取消的订单不计入进款。':missing+(s.zero?number(s.zero)+' 单应收为零。':'')
+     :'当前筛选没有匹配的正数应收订单。请调整凭证状态、日期或关键词。'
+   const latest=!query.day&&!query.keyword&&query.status==='all'&&s.last_order_day
+   return <>
+    <div className="la-proof-scope">
+      <span>{query.day?'下单日 '+query.day:(!historic&&session?.full_suite?'修改时间 ':'下单日 ')+d.start.slice(0,10)+' 至 '+d.end.slice(0,10)}</span>
+      <span>吉客云{historic?'历史':'近期'}快照 {d.observed_at?.slice(0,16)||'时间未提供'}</span>
+      {d.prepared_at&&<small>后台计算 {d.prepared_at}</small>}
+      {historic&&<span>历史原单只读</span>}
+      {query.status!=='all'&&<span>汇总含全部凭证状态</span>}
+    </div>
+    {latest&&latest.day!==s.last_positive_day&&<p className="la-note la-last-day">{latest.day} 下单 {number(latest.total)} 单，已完成 {number(latest.completed)} 单。
+     {s.last_positive_day?'符合条件的订单中，最近一笔下单于 '+s.last_positive_day+'。':'暂无符合条件且下单日明确的订单。'}</p>}
+    <Metrics items={[['已完成订单',number(s.completed)+' 单'],['应收为正',number(s.positive)+' 单'],['原单应收参考',s.positive?money(s.due_cents):s.unknown?'待核实':'无正数金额'],['关联结算单',number(s.linked)+' 单']]}/>
+    <details className="la-origin"><summary>未计入金额的订单和单据来源</summary>
+     {d.coverage&&<div>快照覆盖 {d.coverage.days}/{d.coverage.expected} 天 · 下单日 {d.start.slice(0,10)} 至 {d.end.slice(0,10)}</div>}
+     <div>待核金额 {number(s.unknown)} 单 · 零金额 {number(s.zero)} 单 · 正数订单中 {number(s.with_customer)} 单有客户名称</div>
+     {['sales','settlement','customer_balance'].map(k=>{
+        const src=d.sources[k]
+        return <div key={k}><b>{origins[k]}</b> {src.sync_error?'采集或校验未完成':src.origin!=='local'||src.total==null?'未取得原件':number(src.total)+' 条'}
+          {src.start&&' · '+src.start.slice(0,10)+' 至 '+src.end.slice(0,10)}{src.state==='stale'?' · 已过期':''}</div>
+     })}
+     <Button kind="link" onClick={()=>go({page:'finance',view:'receive'})}>查看财务单与客户余额</Button>
+    </details>
+    {s.positive===0?<div className="la-empty" role="status">
+      {empty}
+      {showOther?<Button kind="link" aria-expanded={showAll} onClick={()=>reveal(!showAll)}>{showAll?'收起原单':'查看全部状态原单'}</Button>:
+       <Button kind="link" onClick={reset}>查看全部正数应收</Button>}
+    </div>:daily?<><Table cols={['下单日','正数应收订单','订单应收参考','关联结算','明细']} empty="未查到符合条件的正数应收原单。"
+     rows={s.days.slice(dayOffset,dayOffset+10).map(r=>[r.day||'下单日待核',number(r.positive),money(r.due_cents),number(r.linked)+' 单',
+      r.day?<Button kind="link" onClick={()=>drill(r.day)}>查看当日</Button>:'—'])}/>
+     <Page offset={dayOffset} limit={10} total={s.days.length} set={jump}/></>:
+    <><Table cols={['吉客云 / 网店单号','客户 / 商品','订单应收参考','结算 / 凭证','操作']} empty="没有匹配的正数应收订单。请检查订单状态、日期或搜索条件。"
+      rows={d.rows.map(r=>{
+       const links=historic?undefined:relevant.get(r.order_no)
+       const available=links?.income.find(a=>a.left>0&&(!r.customer||r.customer===a.party))
+       const actionable=!historic&&edit&&!req.stale&&(!links?.income.length||available)
+       return [cell(historic?r.order_no:<Button kind="link" onClick={()=>go({page:'trade',view:'orders',q:r.order_no})}>{r.order_no}</Button>,r.web_order_nos.join('、')),
+        cell(r.customer||'客户待核',[r.brand,r.product,r.lines>1?r.lines+' 行':''].filter(Boolean).join(' · ')),
+        cell(money(r.due_cents),[r.ordered_at?.slice(0,10),r.due_source].filter(Boolean).join(' · ')),
+        cell(r.settlement_nos.join('、')||statuses[r.status],r.bill_nos.join('、')||r.reason),
+        <div key={r.order_no}>
+         {links&&<small>进款草稿 {links.income.length} · 收款草稿 {links.receipt.length}</small>}
+         {actionable?<Button kind="soft" disabled={saving||!!req.loading} onClick={()=>open(r,available)}>{available?'分配进款':'凭流水登记'}</Button>:
+          historic?'只读':<Button kind="link" onClick={()=>go({page:'trade',view:'orders',q:r.order_no})}>查看原单</Button>}
+        </div>]
+      })}/>
+     <Page {...d} set={offset=>change({offset})}/></>}
+    {showOther&&showAll&&<OtherOrders {...{historic,go}}/>}
+   </>
+  }}</Read>
+ </section>
+}
+
+function Settlements({openFeature,go,session}){
   const [q,set]=useState({offset:0})
   const req=useRead('/api/trade/orders?'+new URLSearchParams({source:'jackyun',view:'settlement',...q}),{auto:true})
-  return <section className="panel la-panel">
+  return <><section className="panel la-panel">
     {heading('财务结算','按结算单整单展示，合并订单仅计一次。',<Button onClick={()=>openFeature('订单对账')}>订单对账</Button>)}
     <Search placeholder="输入完整吉客云订单编号" submit={v=>set(v?{order_no:v,offset:0}:{offset:0})}/>
     <Read req={req}>{d=><>
       <p className="la-note">{d.start?d.start+' 至 '+d.end+' · '+number(d.total)+' 张':'暂无系统内结算快照'}{d.state==='stale'?' · 已过期':''}{d.sync_error?' · 数据未能核验':''}</p>
-      <Table cols={['结算单 / 创建时间','关联订单','审核状态 / 审核时间','结算时间','整单金额']} rows={d.rows.map(r=>[
+      {d.total>0&&<Table cols={['结算单 / 创建时间','关联订单','审核状态 / 审核时间','结算时间','整单金额']} rows={d.rows.map(r=>[
         cell(r.settle_no,r.created_at),r.order_nos.length?r.order_nos.map(n=><Button key={n} kind="link" onClick={()=>go({page:'trade',view:'orders',q:n})}>{n}</Button>):'未关联',
         cell(r.status,r.audited_at),r.settled_at||'—',money(r.amount_cents)
-      ])} empty="该范围未查到结算单，无法据此判断已结清。"/>
+      ])} empty="该范围未查到结算单，无法据此判断已结清。"/>}
+      {!d.total&&<p className="la-note">未取得匹配的结算单，可在下方按双单号核对订单。</p>}
       <Page {...d} set={offset=>set({...q,offset})}/>
     </>}</Read>
   </section>
+  <OrderEvidence key={q.order_no||''} feature="财务结算" initialKeyword={q.order_no||''} {...{openFeature,go,session}}/></>
 }
 
 function AR({go}){
@@ -251,16 +376,19 @@ function Editor({draft,records,close,save,today,saving}){
   return <Drawer className="la-drawer" title={kinds[kind]+'草稿'} subtitle="保存至系统独立账套，未过账。" onClose={close}>
     <form className="la-editor" onSubmit={submit} aria-busy={saving}>
       <fieldset disabled={saving} style={{display:'contents'}}>
+      {kind==='income'&&draft.order&&<p className="la-origin">已带入订单资料，请按银行或平台凭证核对实际付款主体、到账日期和金额。</p>}
       {receipt&&<label>进款来源<select required name="sourceId" value={source} onChange={e=>pick(e.target.value)}>
         <option value="">请选择进款流水</option>{candidates.map(r=><option key={r.id} value={r.id}>{r.ref} · {r.party} · 可分配 {money(remaining(r))}</option>)}
       </select></label>}
       <label>{kind==='expense'?'收款方':'付款主体'}<input key={source} required name="party" maxLength={100} readOnly={receipt} defaultValue={selected?.party||draft.party||''}/></label>
-      <label>{kind==='income'?'到账日期':'业务日期'}<input type="date" required name="day" defaultValue={draft.day||today} max={today} min={selected?.day}/></label>
+      <label>{kind==='income'?'到账日期':'业务日期'}<input type="date" required name="day" defaultValue={draft.day??today} max={today} min={selected?.day}/></label>
       <label>{kind==='income'?'进款流水号':invoice?'对账单号':kind==='expense'?'费用凭证号':'收款单号'}<input required name="ref" maxLength={80} defaultValue={draft.ref}/></label>
       <label>{invoice?'发票类型':'类别'}<select name="category" defaultValue={draft.category}>{categories[kind].map(k=><option key={k}>{k}</option>)}</select></label>
       <label>{invoice?'核准开票金额':'金额'}（元）<input key={source} name="amount" inputMode="decimal" required placeholder="0.00" defaultValue={isAmount(amount)?(amount/100).toFixed(2):''}/></label>
-      {kind!=='income'&&<label>{receipt?'应收单号或业务单号':'关联业务单号（选填）'}<input name="order" required={receipt} maxLength={120} defaultValue={draft.order}/></label>}
-      <label>品牌（选填）<input name="brand" maxLength={80} defaultValue={draft.brand}/></label>
+      <label>{receipt?'应收单号或业务单号':'关联业务单号（选填）'}<input key={source} name="order" required={receipt} maxLength={120}
+        defaultValue={receipt&&source!==draft.sourceId?selected?.order||'':draft.order||selected?.order||''}/></label>
+      <label>品牌（选填）<input key={source} name="brand" maxLength={80}
+        defaultValue={receipt&&source!==draft.sourceId?selected?.brand||'':draft.brand||selected?.brand||''}/></label>
       <label>备注（选填）<input name="note" maxLength={160} defaultValue={draft.note}/></label>
       {err&&<p role="alert">{err}</p>}
       <div className="la-bar"><Button onClick={close}>取消</Button><Button type="submit" kind="primary" disabled={saving}>{saving?'保存中…':'保存草稿'}</Button></div>
@@ -281,14 +409,14 @@ function Posted({go,openFeature}){
       </select>
     </div>
     <Read req={req}>{d=><>
-      <Table cols={['应收单 / 客户','收款','退回','净收','凭证明细']} rows={d.rows.map(r=>{
+      {d.total>0?<Table cols={['应收单 / 客户','收款','退回','净收','凭证明细']} rows={d.rows.map(r=>{
         const proof=[...(r.proofs||[]),...(r.returns||[]).map(p=>({...p,amount:-p.amount}))]
         return [cell(r.bill,r.client),money(r.gross_received),money(r.returned),money(r.received),
           <details className="la-proofs"><summary>{proof.length} 笔 · {r.status}</summary>
             {proof.map(p=><p key={p.ref}>{p.paid_on} · {money(p.amount)}<small>{p.ref}{p.original?' · 退回 '+p.original:''}</small></p>)}
             <Button kind="link" onClick={()=>go({desk:'collection-desk',initialBill:'应收单号='+r.bill})}>查看应收单</Button>
           </details>]
-      })} empty="当前范围暂无应收记录。"/>
+      })} empty="当前范围暂无应收记录。"/>:<p className="la-note">当前范围未登记应收凭证。下方订单参考不计入实收和已核销。</p>}
       <Page {...d} set={offset=>set({...q,offset})}/>
     </>}</Read>
   </section>
@@ -323,9 +451,13 @@ function Book({feature,session,openFeature,records,store,saving,go}){
   const incomeById=useMemo(()=>new Map(income.map(r=>[r.id,r])),[income])
   const remaining=useMemo(()=>balancesFor(records),[records])
   const pool=feature==='进款池',journal=feature==='往来流水'
+  const outgoing=!pool&&!journal&&!['进款单','收款单'].includes(feature)
+  const [mode,setMode]=useState(null)
   const key=pool?'income':journal?type:kindsByPage[feature]
   const choices=income.filter(r=>remaining(r)>0)
   const rows=(pool?choices:records).filter(x=>(!key||x.kind===key)&&search(q,x.party,x.ref,x.order,x.brand,x.note))
+  const hasDrafts=(pool?choices:records).some(x=>!key||x.kind===key)
+  const preview=!outgoing&&(mode==='source'||(!mode&&!hasDrafts))
   const title=key==='adInvoice'?'广告发票草稿':feature
   async function update(next,message){
     if(lock.current||saving)return
@@ -333,7 +465,7 @@ function Book({feature,session,openFeature,records,store,saving,go}){
     say('')
     try{
       await store(next)
-      jump(0);filter('');choose('');edit(null)
+      jump(0);filter('');choose('');edit(null);setMode('draft')
       say(message)
     }finally{lock.current=false}
   }
@@ -345,20 +477,28 @@ function Book({feature,session,openFeature,records,store,saving,go}){
     try{await update(records.filter(r=>r.id!==item.id),'已撤销草稿。')}
     catch(e){say(e.message||'撤销失败，请重试。')}
   }
-  const hint='草稿保存在系统独立账套，关闭页面后仍可查看。未过账，不核销、不开票，也不回写吉客云。'
-  const take=r=>edit({kind:'receipt',sourceId:r.id})
+  const hint=preview?(journal?'按下单日查看原单，实际到账请查收付记录。':pool?'先找订单，再按到账凭证登记进款。':'对照到账凭证登记。草稿不会过账或回写吉客云。'):'草稿单独保存，未过账，不核销、不开票，也不回写吉客云。'
+  const take=r=>edit({kind:'receipt',sourceId:r.id,order:r.order,brand:r.brand})
   const create=key==='receipt'&&!choices.length?'income':key
   return <>
     {key==='adInvoice'&&!journal&&<Advertising edit={edit} go={go} saving={saving}/>}
-    {journal&&<Posted go={go} openFeature={openFeature}/>}
-    <section className="panel la-panel">
+
+    <section className="panel la-panel la-register">
       {heading(title,hint,journal?<Button onClick={()=>openFeature('进款池')}>进款池</Button>:
         <Button kind="primary" disabled={saving} onClick={()=>edit({kind:create})}>{create!==key?'先登记进款':'新建'+kinds[key]}</Button>)}
+      {!outgoing&&<div className="la-counts">
+        <button type="button" aria-pressed={preview} onClick={()=>setMode('source')}>吉客云原单核对</button>
+        <button type="button" aria-pressed={!preview} onClick={()=>setMode('draft')}>{journal?'收付草稿':pool?'待分配进款':session.full_suite?'账套草稿':'本机草稿'} <strong>{(pool?choices:records).filter(r=>!key||r.kind===key).length}</strong></button>
+        <Button kind="link" onClick={()=>desk(go,'unpaid')}>核销应收</Button>
+        <Button kind="link" onClick={()=>go({page:'finance',view:'funds'})}>客户资金</Button>
+      </div>}
+      {notice&&<p className="la-note" role="status">{notice}</p>}
+      {!preview&&<>
       {(pool||key==='income'||key==='receipt')&&!journal&&<>
         <Metrics items={[['进款草稿合计',money(sum(income.map(r=>r.amount)))],['已分配至收款草稿',money(sum(income.map(r=>r.amount-remaining(r))))],
           ['剩余可分配',money(sum(income.map(r=>remaining(r))))]]}/>
         <div className="la-bar">{['进款池','进款单','收款单'].filter(v=>v!==feature).map(v=><Button key={v} onClick={()=>openFeature(v)}>{v}</Button>)}
-          <Button kind="link" onClick={()=>desk(go,'unpaid')}>去核销应收</Button></div>
+        </div>
       </>}
       <div className="la-bar">
         <input type="search" aria-label="筛选草稿" placeholder="查主体、单号、品牌、备注" value={q} onChange={e=>{filter(e.target.value);jump(0)}}/>
@@ -367,14 +507,13 @@ function Book({feature,session,openFeature,records,store,saving,go}){
         <span>{rows.length} 笔{key?' · '+money(sum(rows.map(r=>pool?remaining(r):r.amount))):' · 进款与收款关联展示，不重复汇总'}</span>
         {!pool&&rows.length>0&&<Button kind="link" onClick={()=>exportDrafts(title,rows,records)}>导出筛选草稿</Button>}
       </div>
-      {notice&&<p className="la-note" role="status">{notice}</p>}
       <Table cols={['单号 / 日期','主体 / 品牌','类型 / 分类','草稿金额','关联或余额','操作']}
         empty={q?'没有符合筛选的草稿。':pool?'暂无待分配进款。登记流水后，可分笔生成收款单。':key==='receipt'?'先登记进款，再按应收单号分配到账金额。':'尚无'+title+'记录。'}
         rows={rows.slice(offset,offset+25).map(r=>{
           const source=incomeById.get(r.sourceId)
           const locked=r.kind==='income'&&remaining(r)<r.amount
           return [cell(r.ref,r.day),cell(r.party,r.brand),cell(kinds[r.kind],r.category),money(r.amount),
-            r.kind==='income'?'可分配 '+money(remaining(r)):cell(r.order||r.note,source?.ref||r.note),
+            r.kind==='income'?cell('可分配 '+money(remaining(r)),r.order||r.note):cell(r.order||r.note,source?.ref||r.note),
             <div className="la-actions">
               {r.kind==='income'&&remaining(r)>0&&<Button kind="soft" disabled={saving} onClick={()=>take(r)}>认领收款</Button>}
               {locked?<Button kind="link" onClick={()=>openFeature('收款单')}>查看收款</Button>:<>
@@ -382,16 +521,24 @@ function Book({feature,session,openFeature,records,store,saving,go}){
             </div>]
         })}/>
       <Page offset={offset} total={rows.length} set={jump}/>
+      </>}
       {draft&&<Editor draft={draft} records={records} close={()=>{if(!saving&&!lock.current)edit(null)}} saving={saving} save={save} today={session.today}/>}
     </section>
-    {!journal&&key==='receipt'&&<Posted go={go} openFeature={openFeature}/>}
+    {(journal||key==='receipt')&&<Posted go={go} openFeature={openFeature}/>}
+    {preview&&<OrderEvidence {...{feature,session,go,openFeature,records,saving}} edit={journal?null:edit}/>}
   </>
 }
 
 function Ledger(props){
   const {rows:records,save:store,loading,error,saving}=useLocalBook('accounts')
   if(loading)return <p role="status">正在读取系统财务草稿…</p>
-  if(error||!validBook(records))return <p role="alert">系统财务草稿读取失败，已暂停编辑。请重新打开该模块再试。</p>
+  if(error||!validBook(records)){
+    if([401,403].includes(error?.status))return <p role="alert">无权读取财务草稿，请确认登录身份和财务权限。</p>
+    const canReadOrders=props.session.full_suite&&props.session.desk_access?.includes('/api/collection-desk')&&
+      ['进款池','进款单','收款单','往来流水'].includes(props.feature)
+    return <><p role="alert">系统财务草稿读取失败，已暂停编辑。请重新打开该模块再试。</p>
+      {canReadOrders&&<OrderEvidence {...props}/>}</>
+  }
   return props.feature==='利润报表'?<Profit {...props} records={records}/>:
     <Book {...props} records={records} store={store} saving={saving}/>
 }
@@ -408,6 +555,6 @@ function Screen(props){
 
 export default function LocalAccounts({feature,openFeature,go,data}){
   const session=data?.session
-  if(session?.role!=='admin'||(!session.full_suite&&session.localContext!=='acceptance')||session.ad_scoped||session.modules!=null)return <p role="alert">仅限系统验收管理员查看。</p>
+  if(session?.role!=='admin'||(!session.full_suite&&session.localContext!=='acceptance')||session.ad_scoped||session.ai_reader||session.modules!=null)return <p role="alert">仅限有财务权限的工作台管理员查看。</p>
   return <div className="la-root"><Screen key={session.username+':'+feature} {...{session,feature,openFeature,go}}/></div>
 }

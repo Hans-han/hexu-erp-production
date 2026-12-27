@@ -1,0 +1,21 @@
+[Unit]
+Description=Read-only Jackyun inventory delta and active SKU verification
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=hexu-stock
+Group=hexu-stock
+WorkingDirectory=__RELEASE__
+LoadCredential=app.json:__CREDENTIAL__
+ExecStart=/usr/bin/python3 -B -m jky_suite_sync stock --output /var/lib/hexu-inventory/catalog.json --until "__UNTIL__"
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/lib/hexu-inventory
+TimeoutStartSec=950
+MemoryMax=256M

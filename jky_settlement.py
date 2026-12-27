@@ -100,12 +100,32 @@ def _extract(raw, company, start, end):
     return _row(row, start, end)
 
 
+def _empty_scroll(metadata):
+    """Validate the gateway's explicit empty result with null pagination.
+
+    A null page is not an assertion that the order has no settlement. Only
+    accept an explicit empty list and no contradictory status or cursor.
+    """
+    for obj in metadata:
+        _require(str(obj.get('code', 200)) == '200')
+        _require(obj.get('scrollId') in (None, '') and obj.get('subCode') in (None, ''))
+        _require(obj.get('msg') in (None, '', '查询成功', '操作成功', '成功', 'success', 'SUCCESS'))
+        _require(all(obj.get(key, True) is True for key in ('success', 'isSuccess')))
+        _require(not any(obj.get(key) for key in (
+            'error', 'errorCode', 'errorMessage', 'errorMsg', 'hasError', 'masked',
+            'isMasked', 'desensitized', 'permissionDenied', 'partial', 'truncated')))
+        for key in ('hasMore', 'hasNext'):
+            if key in obj:
+                _require(str(obj[key]).lower() in ('0', 'false'))
+
+
 def _segment(fetch, company, start, end, history, found):
     params = dict(gmtCreatedBegin=start, gmtCreatedEnd=end, pageSize=BATCH,
                   cols=COLS, detailCols=DETAIL, hasQueryHistory=history)
     cursors = set()
     count = 0
     expected = None
+    promised_more = False
     while True:
         validate_request(params)
         payload = fetch(api.SETTLEMENT, dict(params))
@@ -116,12 +136,22 @@ def _segment(fetch, company, start, end, history, found):
         batch = data.get('tradeSettleOrderDtoList')
         _require(type(batch) is list and len(batch) <= BATCH)
         meta = [payload, result, data]
+        null_page = 'pageInfo' in result and result['pageInfo'] is None
         for parent in (payload, result, data):
             if 'pageInfo' in parent:
+                if parent is result and null_page:
+                    continue
                 _require(type(parent['pageInfo']) is dict)
                 meta.append(parent['pageInfo'])
         _require(all(type(obj) is dict and not obj.get('noPrivilegeItem') and
                      not obj.get('desensitizationItem') for obj in meta + batch))
+        if null_page:
+            _require(not batch)
+            _empty_scroll(meta)
+        if not batch:
+            # A cursor alone may lead to a terminal empty page. An explicit
+            # hasNext/hasMore on the previous page promised at least one row.
+            _require(not promised_more and data.get('scrollId') in (None, ''))
         total = fin._page_field(meta, 'total', 'totalResults')
         if count == 0:
             expected = total
@@ -136,8 +166,9 @@ def _segment(fetch, company, start, end, history, found):
         cursor = data.get('scrollId')
         # A short/empty page may still advertise another page. Do not replace
         # an older snapshot with an incomplete one when a cursor is missing.
-        if any(str(info.get(flag, '')).lower() in ('1', 'true')
-               for info in meta for flag in ('hasMore', 'hasNext')):
+        promised_more = any(str(info.get(flag, '')).lower() in ('1', 'true')
+                            for info in meta for flag in ('hasMore', 'hasNext'))
+        if promised_more:
             _require(batch and cursor and count != expected)
         if count == expected or not batch or (expected is None and not cursor and len(batch) < BATCH):
             _require(expected is None or count == expected)

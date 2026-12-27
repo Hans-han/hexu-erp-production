@@ -106,16 +106,21 @@ export default function InvoiceCheck({data,row,save,readOnly=false,value,openInc
  const notNeeded=line.invoice_need==='none'&&!last
  const validTitles=titles.filter(t=>kind!=='专票'||!!t.tax)
  const needsTax=kind==='专票'&&!!titles.length&&!validTitles.length
- const [p,set]=useState({title_id:actual?'':String(requested?request.title_id:last?.title?.id||(validTitles.length===1?validTitles[0].id:'')),kind:actual?'':kind,
+ const [p,set]=useState({title_id:actual?'':String(requested?request.title_id:last?.title?.id||(!line.reselect_title&&validTitles.length===1?validTitles[0].id:'')),kind:actual?'':kind,
    no:carry?.in_no||'',name:carry?carry.incoming:actual?'':line.name_map?.incoming||'',
    qty:carry?String(carry.in_qty):'',amount:carry?(carry.in_amount/100).toFixed(2):'',
    receipt_qty:carry?String(carry.receipt_qty??''):'',receipt_ref:carry?.receipt_ref||'',
    reason:'',confirmed:false,note:requested?request.note||'':last?.note||''})
  if(!data.rights.finance)return null
  const locked=line.closed&&!data.invoice_follow_up
+ // A platform outage blocks new approvals and handoffs. It cannot undo a
+ // completed handoff, prevent recording an actual invoice, or suppress credits.
+ const checkPlatform=!notNeeded&&((!last?.handoff&&!issued)||last?.reversed)
+ const platformHold=data.distribution_hold&&!issued?data.distribution_hold:checkPlatform?(line.platform_invoice_hold||data.live?.row?.platform_invoice_hold||''):''
  const block=locked?'该月已关账，仅供查阅。':line.hold?'请先复核原单。':
    row.status!=='9090'?'订单完成后才能申请开票。':totals.pending?'请先处理未完成的售后工单。':
-   !row.goods_name?'原单缺少品名，请先核实。':last?.reversed&&!totals.net?'':totals.net<=0||!line.invoice_qty?'本行无可开票的净额或数量。':''
+   !row.goods_name?'原单缺少品名，请先核实。':platformHold?platformHold:
+   last?.reversed&&!totals.net?'':totals.net<=0||!line.invoice_qty?'本行无可开票的净额或数量。':''
  const canAct=!readOnly&&!!save&&!locked&&!line.hold&&!totals.pending
  const reissue=last?.reversed&&totals.net>0
  const awaitingHandoff=actual&&!last.handoff
@@ -146,12 +151,12 @@ export default function InvoiceCheck({data,row,save,readOnly=false,value,openInc
      in_diff_confirmed:carry?!!carry.in_diff_confirmed:diff&&p.confirmed,note:p.note.trim()}))
  }
  return <section className="ic-check" aria-label="进销发票核对">
-  <div className="between"><h3>进销发票核对</h3><Tag>{notNeeded?'无需开票':requested?'待财务审核':line.invoice_status}</Tag></div>
-  {!notNeeded&&<InvoicePath compact status={recheck||reissue?'blocked':issued?'issued':actual?(last.handoff?'handoff':'ready'):requested?'pending':request?.status||'none'}/>}
+  <div className="between"><h3>进销发票核对</h3><Tag>{notNeeded?'无需开票':platformHold?'需复核':requested?'待财务审核':line.invoice_status}</Tag></div>
+  {!notNeeded&&<InvoicePath compact status={platformHold||recheck||reissue?'blocked':issued?'issued':actual?(last.handoff?'handoff':'ready'):requested?'pending':request?.status||'none'}/>}
   {request&&<div className="sd-hint"><strong>{requested?'销售申请':'已退回'} · {request.kind} · {request.title}</strong>
     <div>{request.actor} · {request.day}{request.note&&' · '+request.note}</div>
     {request.reason&&<div>退回原因 · {request.reason}</div>}
-    {requested&&<small>核对进项票后通过审核。如需变更抬头或票种，请在开票池退回申请。</small>}
+    {requested&&!block&&<small>核对进项票后通过审核。如需变更抬头或票种，请在开票池退回申请。</small>}
   </div>}
   {notNeeded?<p className="sd-hint">下游无需开票，仍可独立登记供方进项票。如需开票，请返回销售单调整「下游开票需求」。</p>:
    <p className="sub">{line.client} · 异名须由财务确认同一商品。进票对供货额，销票对售后净额。ERP 仅登记，不对外开票。</p>}
@@ -163,7 +168,7 @@ export default function InvoiceCheck({data,row,save,readOnly=false,value,openInc
   <NameSummary mapping={last?.name_map||line.name_map}/>
   {!last&&openNames&&<div className="between sd-hint"><span>开票品名　{line.name_map?.outgoing||row.goods_name}</span>
    <Button kind="link" onClick={openNames}>核对四方品名</Button></div>}
-  {!notNeeded&&block&&<p className="sd-error">{block}</p>}
+  {!notNeeded&&block&&!last?.flags?.includes(block)&&<p className="sd-error">{block}</p>}
   {recheck&&<p className="sd-error">{last.flags?.join('、')||'售后有变，请复核原申请'}。
     {reissue?'请按当前净额重新申请，原票与红字凭据保留在历史中。':
      issued?'如有差额请先核实红字实票，若无差额可复核原票。':last.handoff?'请核实外部处理结果，再撤回未开申请。':edit?'请按原票重新核对并提交申请。':''}</p>}
@@ -180,12 +185,12 @@ export default function InvoiceCheck({data,row,save,readOnly=false,value,openInc
       actual&&edit&&<div>收到下游实票后，请按票面独立录入并核对。</div>}
     {recheck&&!issued&&edit&&<div>原进票 {last.in_no||'无票号'} · {last.incoming||'无品名'} · {pieces(last.in_qty)} · {money(last.in_amount)}</div>}
   </div>}
-  {awaitingHandoff&&<p className="sd-hint">待开票 · 交给财务时登记交接流水号和依据，收到实票后再回录。导出文件不会自动交接。</p>}
-  <InvoiceEvents {...{line,totals,canAct,save,value}}/>
+  {awaitingHandoff&&!block&&<p className="sd-hint">待开票 · 交给财务时登记交接流水号和依据，收到实票后再回录。导出文件不会自动交接。</p>}
+  <InvoiceEvents {...{line,totals,canAct,save,value,platformHold}}/>
   {edit&&!actual&&!line.closed&&<details open={!titles.length||needsTax}>
    <summary>{needsTax?'专票需补充税号':'新增客户抬头'}</summary>
    {needsTax&&<p>请核实抬头及税号，保存后可在销售单申请专票。原有抬头记录保留。</p>}
-   <NewTitle save={save} preset={needsTax&&titles.length===1?titles[0].title:''}/>
+   <NewTitle save={save} preset={!line.reselect_title&&needsTax&&titles.length===1?titles[0].title:''}/>
   </details>}
   {filling&&<KindAndTitle {...{actual,titles,p,change,requested}} locked={!actual&&!!kind}/>}
   <div className="ic-grid">

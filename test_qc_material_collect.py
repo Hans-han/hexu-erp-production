@@ -1,6 +1,6 @@
 """No network or business fixtures. Validate plan coverage, video labels and snapshot boundaries."""
 from contextlib import redirect_stdout
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 import io
 import json
@@ -155,6 +155,79 @@ class QcVideoTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             qc.collect(dict(CFG,advertiser_ids=[AID,AID]),DAY,feed(),get=self.get)
         self.assertEqual(self.get.calls,[])
+
+    def test_full_roster_three_batches_and_no_partial_last_batch(self):
+        ids = [str(int(AID)+i) for i in range(127)]
+        cfg = dict(CFG,advertiser_ids=ids,require_all=True,max_requests=1200)
+        source = feed()
+        source['days'][DAY] = [dict(advertiser_id=a,cost_cents=10000,mismatch=False) for a in ids]
+        plan = qc.run_schedule(cfg,source,day=DAY)
+        self.assertEqual(plan['days'],[dict(day=DAY,query_accounts=127,batches=3,minimum_requests=762)])
+        self.assertEqual(plan['requests'],0)
+        self.assertFalse(self.path.exists())
+        result = qc.run_schedule(cfg,source,day=DAY,enabled=True,get=self.get)
+        self.assertEqual(result['requests'],127*8)
+        self.assertEqual(result['days'][0]['verified'],127)
+        self.assertEqual(set(json.loads(self.path.read_text())['days'][DAY]),set(ids))
+        saved = self.path.read_bytes()
+        self.get.calls.clear()
+        def deny_last(endpoint,params):
+            if params['advertiser_id']==int(ids[-1]):
+                return dict(code=40100)
+            return self.get(endpoint,params)
+        with self.assertRaises(ValueError):
+            qc.run_schedule(cfg,source,day=DAY,enabled=True,get=deny_last)
+        self.assertEqual(len(self.get.calls),126*8)
+        self.assertEqual(self.path.read_bytes(),saved)
+        with self.assertRaises(ValueError):
+            qc.run_schedule(dict(cfg,max_requests=800),source,day=DAY,enabled=True,get=self.get)
+        self.assertEqual(self.path.read_bytes(),saved)
+        for bad in (dict(cfg,advertiser_ids=ids[:-1]),dict(cfg,advertiser_ids=ids+[ids[0]]),
+                    dict(cfg,require_all='yes'),dict(cfg,advertiser_ids=[str(i) for i in range(1,202)])):
+            with self.assertRaises(ValueError):
+                qc.run_schedule(bad,source,day=DAY)
+
+    def test_bounded_backfill_uses_existing_verified_rows_and_skips_unknown_days(self):
+        days = [(datetime.now(qc.CN).date()-timedelta(days=i)).isoformat() for i in range(1,9)]
+        source = feed()
+        source['days'] = {d:feed()['days'][DAY] for d in days}
+        del source['days'][days[2]]
+        good = self.run_job()
+        qc.publish('92',days[1],good)
+        qc.publish('92',days[3],{AID:dict(good[AID],full_cents=11000)})
+        before = self.path.read_bytes()
+        self.get.calls.clear()
+        self.assertEqual(len(qc.run_schedule(CFG,source)['days']),1)
+        plan = qc.run_schedule(CFG,source,backfill_from=days[-1])
+        self.assertEqual([info['day'] for info in plan['days']],[days[0],days[3],days[4]])
+        self.assertEqual(plan['blocked_days'],[days[2]])
+        self.assertEqual(plan['pending_days'],[days[5],days[6]])
+        self.assertEqual(self.path.read_bytes(),before)
+        self.assertEqual(self.get.calls,[])
+        result = qc.run_schedule(CFG,source,backfill_from=days[-1],enabled=True,get=self.get)
+        self.assertEqual(result['requests'],24)
+        self.assertEqual(qc.lookup('92',days[3],AID,10000)['first_cents'],5550)
+        self.assertIsNone(qc.lookup('92',days[5],AID,10000))
+        self.assertEqual([r['day'] for r in qc.run_schedule(CFG,source,backfill_from=days[-1])['days']],
+                         [days[0],days[5],days[6]])
+
+    def test_backfill_retries_resume_without_requerying_a_verified_day(self):
+        today = datetime.now(qc.CN).date()
+        days = [(today-timedelta(days=i)).isoformat() for i in (1,2)]
+        source = feed()
+        source['days'] = {d:feed()['days'][DAY] for d in days}
+        cfg = dict(CFG,max_requests=8)
+        def repair():
+            return qc.run_schedule(cfg,source,enabled=True,backfill_from=days[-1],get=self.get)
+        first = repair()
+        self.assertEqual(first['pending_days'],[days[1]])
+        self.assertEqual(first['requests'],8)
+        retry = repair()
+        self.assertEqual(retry['pending_days'],[])
+        self.assertEqual(retry['days'][0]['query_accounts'],0)
+        self.assertEqual(retry['requests'],8)
+        self.assertEqual(repair()['requests'],0)
+        self.assertEqual(len(self.get.calls),16)
 
     def test_lookup_scoped_cached_cross_day_merge_and_tamper(self):
         self.assertIsNone(qc.lookup('92',DAY,AID,10000))

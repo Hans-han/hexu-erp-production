@@ -76,7 +76,12 @@ async function expectPage(label,title){
  assert.equal(query('main .daily-checks'),null,'主界面不叠加工作台')
 }
 async function navPage(label,title){
- const item=await until(()=>[...document.querySelectorAll('aside.rail button')].find(b=>b.textContent.trim()===label),label)
+ const named=selector=>[...document.querySelectorAll(selector+' button')].find(b=>b.textContent.trim()===label)
+ let item=named('aside.rail')
+ if(!item){
+  find('aside.rail button','更多功能').click()
+  item=await until(()=>named('#search-results'),label)
+ }
  assert.ok(!item.disabled&&!item.closest('[hidden],[inert]'),'主导航可操作 '+label)
  item.click()
  await expectPage(label,title)
@@ -397,7 +402,9 @@ async function main(){
  await until(()=>firstId()==='190000000000987652','投放账户置顶')
  await press(priority)
  await until(()=>firstId()!=='190000000000987652','恢复原始账户顺序')
- await press('余额预警与报表')
+ await inp(query('input[aria-label="筛选客户与账户"]'),'98765')
+ await until(()=>document.querySelectorAll('.ax-list .account-link').length===3,'共同尾号范围覆盖全部演练账户')
+ await press('查看当前筛选的监控')
  await until(()=>find('main [data-workspace-page] button',priority)?.getAttribute('aria-pressed')==='false','监控页同步排序偏好')
  await inDesk(priority)
  await close()

@@ -120,7 +120,7 @@ def _quotes(row, web, quotes, api, result):
 
 
 @lru_cache(maxsize=6)
-def _review(sources, start, end):
+def _review(sources, start, end, gaps=False):
     identity, web_stamp, product_stamp, screen_stamp, _ = sources
     path = identity[0]
     with closing(sqlite3.connect(path.as_uri()+'?mode=ro&immutable=1', uri=True)) as db:
@@ -155,6 +155,9 @@ def _review(sources, start, end):
     result.update(evidence=state, catalog_available=bool(catalog))
     repeats = Counter(map(_key, rows))
     critical, ordinary = [], []
+    # Private worklist uses the same comparison as the headline counts, not
+    # the first 50 exceptions. Never include raw quotation or customer data.
+    groups = dict(customer_missing=[], no_offer=[], zero_amount=[]) if gaps else None
     for r in rows:
         brand, _, problem = jky_goods_brand.project(r, catalog)
         if brand and not problem and catalog.get(r['sku'], {}).get('variants'):
@@ -166,9 +169,17 @@ def _review(sources, start, end):
         direct = (api and r['api_code'] and r['api_channel'] and not web.get(_key(r))
                   and bucket == 'missing' and reason == _NO_EXPORT)
         result['aligned'] += int(aligned)
+        quote_issue = None
         if direct or (aligned and api is not False and (api or quotes)):
             quote_issue = _quotes(r, web, quotes, api or None, result)
             reason = reason or quote_issue
+        if groups is not None:
+            if quote_issue == '缺客户编码':
+                groups['customer_missing'].append(r['line_id'])
+            elif quote_issue == '客户无报价':
+                groups['no_offer'].append(r['line_id'])
+            if bucket == 'zero':
+                groups['zero_amount'].append(r['line_id'])
         target = critical if bucket != 'matched' or reason == '客户报价与原单不符' else ordinary
         if reason and len(target) < 50:
             target.append(dict(line_id=r['line_id'], order_no=r['order_no'], goods_name=r['goods_name'], reason=reason))
@@ -181,12 +192,14 @@ def _review(sources, start, end):
     if books and result['quote_evidence'] != 'invalid':
         result['quotes'] = len({q['客户报价单号'] for group in books.values() for q in group
                                 if q.get('状态') == '已生效' and not q.get('作废时间') and q.get('客户报价单号')})
+    if gaps:
+        return groups
     result['web_screen'] = invoice_web_screen.screen(path, rows, screen_stamp)
     result['exceptions'] = (critical + ordinary)[:50]
     return result
 
 
-def read(path, start, end):
+def read(path, start, end, *, gaps=False):
     """For the authenticated administrator cockpit only. Dates are inclusive Beijing order days."""
     first, last = map(date.fromisoformat, (start, end))
     if str(first) != start or str(last) != end or not 0 <= (last-first).days < 30:
@@ -194,7 +207,7 @@ def read(path, start, end):
     path = Path(path).absolute()
     with _LOCK:
         sources = _sources(path)
-        result = _review(sources, start, end)
+        result = _review(sources, start, end, gaps=True) if gaps else _review(sources, start, end)
         if _sources(path) != sources:
             raise ValueError('原单或报价快照已更新，请重试')
         return deepcopy(result)

@@ -19,7 +19,7 @@ ERP_VIEW_TOOL = "authorize_read_view"
 MODEL_ID = "deepseek-flash"
 MODEL_VERSION = "DeepSeek-V4.1-Flash-1214"
 ERP_VIEWS = frozenset(("orders", "stock", "shipping", "cost", "summary", "ads_daily", "pricing_preview", "invoice_preview",
-                       "invoice_review", "quote_review", "refund_review"))
+                       "invoice_review", "quote_review", "refund_review", "auto_review", "my_exceptions"))
 CATALOG={**TOOLS,**SOURCE_TOOLS,ERP_VIEW_TOOL:("确认指定的只读查询类型；数据由 ERP 执行并且不传给模型","view")}
 
 DSH = Path("/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh")

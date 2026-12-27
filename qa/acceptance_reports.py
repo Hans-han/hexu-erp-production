@@ -6,7 +6,7 @@ import sqlite3
 import threading
 from contextlib import closing
 from urllib.parse import parse_qs
-from qa import local_structure,customer_price_book,local_books,local_match,local_wms,local_qc_reports,local_stats,local_operations,local_platform_after as platform_after,local_video_materials,local_owner_review
+from qa import auto_review,distribution,local_structure,customer_price_book,local_books,local_match,local_wms,local_qc_reports,local_stats,local_operations,local_platform_after as platform_after,local_video_materials,local_owner_review
 
 def _finance_evidence(root,source,args):
     # Load the evidence scanner only after checking the restricted local session.
@@ -29,13 +29,19 @@ def _transit_exceptions(root,source,args):
     return transit_quotes.exceptions(root,source,args)
 
 
-LOCAL_ADMIN_REPORTS={'/api/local-transit-exceptions':_transit_exceptions,
+def _exception_queue(root,source,args):
+    from qa import exception_queue
+    return exception_queue.report(root,source,args)
+
+
+LOCAL_ADMIN_REPORTS={'/api/local-exceptions':_exception_queue,
+                     '/api/local-transit-exceptions':_transit_exceptions,
                      '/api/local-transit-quotes':_transit_quotes,
                      '/api/local-structure':local_structure.report,
                      '/api/local-receipt-review':_receipt_review,
                      '/api/local-finance-evidence':_finance_evidence}
 EXTENSIONS={**LOCAL_ADMIN_REPORTS,'/api/local-operations':local_operations.report,'/api/local-stats':local_stats.report}
-ROUTES=set(EXTENSIONS)|{local_books.PATH,local_owner_review.PATH,customer_price_book.PATH,'/api/local-wms','/api/local-match','/api/local-brand-spend','/api/local-video-material-evidence'}
+ROUTES=set(EXTENSIONS)|{auto_review.PATH,distribution.PATH,local_books.PATH,local_owner_review.PATH,customer_price_book.PATH,'/api/local-wms','/api/local-match','/api/local-brand-spend','/api/local-video-material-evidence'}
 
 
 # Concurrent full-table scans through sqlite3.Row compete for the GIL on
@@ -80,7 +86,7 @@ def _attach_price(payload, book):
     if not customer_price_book.suggestible(h,row,book):
         return
     h.update(sale=book['sale'])
-    h['sources']['sale']='客户价格档案 #'+str(book['revision'])
+    h['sources']['sale']=book['evidence'] if book.get('source')=='jackyun' else '客户价格档案 #'+str(book['revision'])
     book['suggested']=True
 
 
@@ -108,12 +114,17 @@ def mount(application,source):
 
         # Reject every method before delegation, including a POST that might
         # otherwise fall through to a production handler sharing the same path.
+        if path == auto_review.PATH:
+            return result(*auto_review.handle(env, source))
         if path in LOCAL_ADMIN_REPORTS and (full_runtime.enabled() or env.get('REQUEST_METHOD')!='GET' or
                 os.getenv('ERP_FULL_SUITE')=='1' or os.getenv('ERP_LOCAL_CONTEXT')!='acceptance'
                 or env.get('REMOTE_ADDR')!='127.0.0.1'):
             return result('403 Forbidden',dict(error='仅限本机验收'))
-        if path not in (local_books.PATH,local_owner_review.PATH,customer_price_book.PATH) and (env.get('REQUEST_METHOD')!='GET' or path not in ROUTES|{'/api/trade/orders','/api/sales-desk'}):
+        if path not in (distribution.PATH,local_books.PATH,local_owner_review.PATH,customer_price_book.PATH) and (env.get('REQUEST_METHOD')!='GET' or path not in ROUTES|{'/api/trade/orders','/api/sales-desk'}):
             return application(env,respond)
+
+        if path==distribution.PATH:
+            return result(*distribution.handle(env,source))
 
         if path==customer_price_book.PATH:
             if full_runtime.enabled() or os.getenv('ERP_LOCAL_CONTEXT')!='acceptance':
@@ -154,6 +165,12 @@ def mount(application,source):
                 args.pop('history')
                 report_source=full_runtime.history()
                 if not report_source:raise ValueError
+            if (path in ('/api/local-match','/api/local-wms','/api/local-brand-spend') and full_runtime.enabled()
+                    and env.get('REQUEST_METHOD')=='GET'):
+                import suite_reports
+                ready=suite_reports.cached(report_source,path,args)
+                if ready is not None:
+                    return result('200 OK',ready)
             if path in EXTENSIONS:
                 doc=EXTENSIONS[path](report_source.parent,report_source,args)
                 if report_source!=source:doc.pop('owner_review',None)

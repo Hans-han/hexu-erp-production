@@ -271,7 +271,12 @@ def _bounded_fetch(fetch, max_calls=None):
     return limited
 
 
-def _collect_one(kind, company, plan, fetch, progress=None, *, unit_names=None):
+def _source_ref(ref):
+    return ref if type(ref) is str and re.fullmatch(r'[\w./-]{1,120}', ref) else None
+
+
+def _collect_one(kind, company, plan, fetch, progress=None, *, unit_names=None, sales_links=None):
+    _require(sales_links is None or kind == 'sales')
     request, start, end = plan
 
     window = _digest((kind, company, start, end, request))
@@ -302,6 +307,13 @@ def _collect_one(kind, company, plan, fetch, progress=None, *, unit_names=None):
                 _require(bill_no not in bills)
                 bills.add(bill_no)
 
+    # References follow page order until the final sort. An absent reference
+    # occupies a slot too, so it cannot shift another bill's evidence.
+    if sales_links is not None:
+        refs = sales_links['refs']
+        _require(type(refs) is list and len(refs) == len(rows))
+        _require(all(r is None or _source_ref(r) is not None for r in refs))
+
     def _snapshot():
         return {
             'window': window,
@@ -320,6 +332,11 @@ def _collect_one(kind, company, plan, fetch, progress=None, *, unit_names=None):
             if index and (expected is None or expected > size * MAX_CALLS):
                 exc.progress = _snapshot()
             raise
+        if sales_links is not None:
+            raw_rows, metadata, _ = _response_rows(data)
+            if any(obj.get('noPrivilegeItem') or obj.get('desensitizationItem')
+                   for obj in metadata + raw_rows):
+                sales_links['blocked'] = True
         return _batch(data, page_index, page_size)
 
     if index > 0:
@@ -333,6 +350,8 @@ def _collect_one(kind, company, plan, fetch, progress=None, *, unit_names=None):
             for i, raw in enumerate(batch):
                 key, item = _extract(raw, kind, company, request, start, end)
                 _require(_digest(key) == expected_keys[i] and item == expected_rows[i])
+                if sales_links is not None and not sales_links['blocked']:
+                    _require(_source_ref(raw.get('sourceBillNum')) == refs[offset+i])
 
     while True:
         batch, total, size = _fetch_page(index, size)
@@ -348,6 +367,8 @@ def _collect_one(kind, company, plan, fetch, progress=None, *, unit_names=None):
             if unit_names is not None:
                 _require(kind=='customer_balance' and progress is None)
                 unit_names[key] = item['unit']
+            if sales_links is not None:
+                refs.append(None if sales_links['blocked'] else _source_ref(raw.get('sourceBillNum')))
             key_set.add(key_hash)
             key_list.append(key_hash)
             if item['bill_no']:
@@ -357,6 +378,9 @@ def _collect_one(kind, company, plan, fetch, progress=None, *, unit_names=None):
             break
         index += 1
 
+    if sales_links is not None and not sales_links['blocked']:
+        sales_links['rows'] = [dict(bill_no=item['bill_no'],source_bill_no=ref)
+                               for item,ref in zip(rows,refs) if ref is not None]
     rows.sort(key=lambda r: (r['company'], r['unit'], r['bill_no'] or ''))
     rows.sort(key=lambda r: r['date'], reverse=True)
     return dict(start=start, end=end, rows=rows)
@@ -495,14 +519,25 @@ def _unit_balances(fetch, company, kind, plan, *, name_field=None):
     return source
 
 
-def refresh_current(path,config,fetch,*,balance_units=False,customer_name_field=None):
+def refresh_current(path,config,fetch,*,balance_units=False,customer_name_field=None,links_output=None):
     '''Publish only complete categories. Old records retain their own observation times.'''
     if customer_name_field is not None:
         _require(balance_units and type(customer_name_field) is str and re.fullmatch(
             r'(?:(?:unit|company|customer|contactUnit)_?)?name',customer_name_field,re.I|re.ASCII))
     target=Path(path)
     continuation=target.with_name('.'+target.name+'.pending')
+    link_stage=continuation.with_name(continuation.name+'.links')
+    sales_links=None
+    if links_output is not None:
+        links_output=Path(links_output)
+        _require(links_output.parent==target.parent and links_output not in (target,continuation)
+                 and links_output.name=='finance-links.json' and not links_output.is_symlink())
+        if links_output.exists():
+            prior_stat=links_output.stat()
+            _require(links_output.is_file() and prior_stat.st_nlink==1 and not prior_stat.st_mode & 0o027
+                     and prior_stat.st_uid==os.geteuid())
     def build(old):
+        nonlocal sales_links
         now=_now()
         company,plans=_requests(_current(config,now),now)
         prior=_load(old) if old else None
@@ -537,7 +572,26 @@ def refresh_current(path,config,fetch,*,balance_units=False,customer_name_field=
                         raise jackyun_api.UnitsUnsubscribedError()
                     source=_unit_balances(bounded,company,key,plan,name_field=customer_name_field)
                 else:
-                    source=_collect_one(key,company,plan,bounded,progress)
+                    if key=='sales' and links_output is not None:
+                        sales_links=dict(refs=[],blocked=False)
+                        if progress is not None:
+                            # A legacy checkpoint has no evidence for preceding
+                            # pages. Restart instead of publishing just the tail.
+                            if 'link_digest' not in progress or not link_stage.exists():
+                                progress=None
+                                cutoff=now
+                                plan=plans[key]
+                            else:
+                                st=link_stage.lstat()
+                                _require(st.st_uid==os.geteuid() and st.st_nlink==1 and not st.st_mode & 0o077)
+                                saved=_read_json(link_stage)
+                                _require(_digest(saved)==progress['link_digest'] and
+                                         saved['batch']==_digest({k:v for k,v in progress.items() if k!='link_digest'})
+                                         and type(saved['blocked']) is bool)
+                                sales_links=dict(refs=saved['refs'],blocked=saved['blocked'])
+                        source=_collect_one(key,company,plan,bounded,progress,sales_links=sales_links)
+                    else:
+                        source=_collect_one(key,company,plan,bounded,progress)
                 # Finishing a multi-day read cannot move the original data cutoff.
                 source['observed_at']=cutoff.strftime(TIME)
                 # An unusually large category must not prevent publishing the others.
@@ -569,15 +623,32 @@ def refresh_current(path,config,fetch,*,balance_units=False,customer_name_field=
         _validate(doc)
         if checkpoint:
             checkpoint['base']=_digest(doc)
-            checkpoint['checksum']=_digest(checkpoint)
             try:
+                if key=='sales' and sales_links is not None:
+                    progress=checkpoint['progress']
+                    blocked=sales_links['blocked']
+                    stage=dict(batch=_digest(progress),blocked=blocked,
+                               refs=[None]*len(progress['rows']) if blocked else sales_links['refs'])
+                    _write(link_stage,lambda _:stage,mode=0o600)
+                    progress['link_digest']=_digest(stage)
+                checkpoint['checksum']=_digest(checkpoint)
                 _write(continuation,lambda _:checkpoint,mode=0o600)
             except (OSError,ValueError):
                 failures[key]='validation'
         elif not continuation.is_symlink() and continuation.is_file():
             continuation.unlink(missing_ok=True)
+            if link_stage.is_file() and not link_stage.is_symlink():
+                link_stage.unlink(missing_ok=True)
         return doc
     doc=_write(path,build)
+    if sales_links is not None and 'sales' not in doc['failures'] and not sales_links['blocked']:
+        # qa.local_jky_finance.load_links verifies this exact digest and the
+        # bill membership again after the two files reach the ERP mirror.
+        def build_links(_):
+            _require(_load(target)==doc)
+            return dict(sales_digest=_digest([doc['scope'],doc['sources']['sales']]),
+                        rows=sales_links['rows'])
+        _write(links_output,build_links,mode=0o640)
     return {k:doc['failures'][k] if k in doc['failures'] else len(doc['sources'][k]['rows']) for k in METHODS}
 
 
@@ -828,6 +899,8 @@ def run(args):
     _require(_now()<=expiry)
     balance_units=getattr(args,'balance_units',False)
     name_field=getattr(args,'customer_name_field',None)
+    links_output=getattr(args,'links_output',None)
+    _require(links_output is None or (args.current_month and not args.cli))
     _require(not balance_units or (args.current_month and not args.cli))
     _require(name_field is None or balance_units)
     config=json.loads(Path(args.config).read_text(encoding='utf-8'))
@@ -851,12 +924,15 @@ def run(args):
     options={'balance_units':True} if balance_units else {}
     if name_field is not None:
         options['customer_name_field']=name_field
+    if links_output is not None:
+        options['links_output']=links_output
     print('finance counts',update(args.output,config,fetch,**options))
 
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--current-month',action='store_true')
+    parser.add_argument('--links-output',help='仅当月直连。关联凭证写入财务目录内的 finance-links.json')
     parser.add_argument('--balance-units',action='store_true',help='本月直连模式按本公司往来单位 ID 查询余额，须已订阅往来单位查询')
     parser.add_argument('--customer-name-field',help='仅配合 --balance-units，指定本企业已确认的往来单位公司名称字段，禁止填写联系人姓名')
     parser.add_argument('--cli',help='显式选择 CLI，默认通过 HTTPS API 读取')

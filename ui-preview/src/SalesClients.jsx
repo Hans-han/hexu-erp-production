@@ -1,4 +1,3 @@
-import {indexReminders} from './repurchaseIndex.js'
 import SmartSelect from './SmartSelect.jsx'
 import React,{useEffect,useMemo,useRef,useState} from 'react'
 import {api,useRead} from './liveApi.js'
@@ -10,7 +9,13 @@ import './salesClients.css'
 
 const names={my_clients:'客户档案',my_quotes:'销售报价单',repurchase:'复购提醒'}
 const money=n=>n==null?'—':'¥'+(n/100).toFixed(2)
-const label=c=>[c.name,c.channel,c.code||'编号待核'].filter(Boolean).join(' · ')
+function clientRequest(page,historic,customer,criteria={}){
+ const query=new URLSearchParams({view:page,compact:1,...criteria})
+ if(historic)query.set('history','1')
+ if(customer&&customer!=='*')query.set('customer',customer)
+ return '/api/sales-desk?'+query
+}
+const phases=['待回访','即将复购','已安排','已跟进','记录不足','全部']
 const date=r=>r.ordered_at?.slice(0,10)||'日期待核'
 function Profile({c,session,go,openDesk,cash,historic}){
  const [max,more]=useState(20)
@@ -53,7 +58,7 @@ function Quote({c,enabled,productId,historic}){
    try{
      // Refresh the role-scoped projection so a stale tab cannot export a
      // changed or expired quote, or export after a module is withdrawn.
-     const fresh=await api('/api/sales-desk?view=my_quotes'+(historic?'&history=1':''),{signal:request.signal})
+     const fresh=await api(clientRequest('my_quotes',historic,c.id),{signal:request.signal})
      if(request.signal.aborted)return
      const customer=fresh.quote_export&&fresh.customers.find(x=>x.id===c.id)
      const matching=picked.every(({p})=>{
@@ -87,54 +92,72 @@ function Quote({c,enabled,productId,historic}){
    {enabled?<Button kind="primary" disabled={!valid||!c.code||exporting} onClick={save}>{exporting?'核对中…':'下载报价单 CSV'}</Button>:<small>未授权导出</small>}</div>
  </>
 }
-function Reminders({list,today,session,retry,go,memory}){
- const [filter,apply]=useState(memory.rebuyFilter||'待回访')
- const [max,more]=useState(memory.rebuyMax||20)
- const [q,search]=useState(memory.rebuyQuery||'')
+function Reminders({data,today,session,retry,go,criteria,change,search,type}){
  const [edit,select]=useState(null),[msg,say]=useState('')
- const groups=useMemo(()=>indexReminders(list,today),[list,today])
- const needle=q.trim().toLowerCase()
- const visible=useMemo(()=>{
-  const rows=groups[filter]||[]
-  return needle?rows.filter(p=>p.searchText.includes(needle)):rows
- },[groups,filter,needle])
+ const loading=!data||search.trim()!==criteria.q
+ const visible=loading?[]:data.reminders
  return <>
-  <div className="sc-tabs">{['待回访','即将复购','已安排','已跟进','记录不足','全部'].map(k=><button key={k} aria-pressed={filter===k} onClick={()=>{apply(memory.rebuyFilter=k);more(memory.rebuyMax=20)}}>{k} <b>{groups[k]?.length||0}</b></button>)}</div>
-  <input type="search" placeholder="搜索客户、商品、货号或规格" value={q} onChange={e=>{search(memory.rebuyQuery=e.target.value);more(memory.rebuyMax=20)}}/>
+  <div className="sc-tabs">{phases.map(k=><button key={k} aria-pressed={criteria.phase===k} onClick={()=>change({phase:k})}>{k} <b>{data?.counts[k]??'—'}</b></button>)}</div>
+  <input type="search" maxLength={180} placeholder="搜索客户、商品、货号或规格" value={search} onChange={e=>type(e.target.value)}/>
   <small>同一客户、渠道、商品按采购日去重，至少 3 天记录。预计日期为最近采购日加上采购间隔中位数，仅供回访参考。</small>
-  {!visible.length&&<p>当前没有匹配记录，可切换到其他状态查看。</p>}
+  {loading?<p role="status">正在整理回访计划…</p>:!visible.length&&<p>当前没有匹配记录，可切换到其他状态查看。</p>}
   {msg&&<div role="status">{msg}</div>}
-  {visible.slice(0,max).map(p=><article key={JSON.stringify([p.customer.id,p.id])}><div>
+  {visible.map(p=><article key={JSON.stringify([p.customer.id,p.id])}><div>
    <strong>{p.customer.name} · {p.goods_name}</strong><small>{p.sku} · {p.spec} · {p.customer.channel} · {p.visits} 个采购日</small>
    <b>{p.due?'预计 '+p.due+' · 约 '+p.interval+' 天一次':!p.customer.code?'客户编号待核':'暂无可靠预测'}</b>
    {!!p.recent?.length&&<small>最近采购 · {p.recent.join(' / ')}</small>}
    {p.task&&!p.task.done&&<small>已安排 {p.task.due} · {p.task.note}</small>}</div>
    <div className="row">{hasModule(session,'my_quotes')&&<Button onClick={()=>go({page:'my_quotes',clientId:p.customer.id,productId:p.id})}>生成报价</Button>}
    {p.signature&&session.desk_writes?.includes('/api/sales-desk')&&<Button kind="soft" onClick={()=>select(p)}>{p.task&&!p.task.done?'更新跟进':'安排回访'}</Button>}</div></article>)}
-  {max<visible.length&&<Button onClick={()=>more(memory.rebuyMax=max+20)}>再看 20 款 · 剩余 {visible.length-max}</Button>}
+  {!loading&&data.total>data.size&&<div className="row">
+   <Button disabled={data.page===1} onClick={()=>change({page:data.page-1})}>上一页</Button>
+   <span>第 {data.page} / {Math.ceil(data.total/data.size)} 页 · {data.total} 款</span>
+   <Button disabled={data.page*data.size>=data.total} onClick={()=>change({page:data.page+1})}>下一页</Button>
+  </div>}
   {edit&&<Edit item={{...edit,task:edit.task&&!edit.task.done?edit.task:{revision:edit.task?.revision||0,done:true,note:'回访复购需求 · '+edit.goods_name.slice(0,120),due:edit.due>today?edit.due:today}}} today={today} close={()=>select(null)} saved={m=>{select(null);say(m);retry()}}/>}
  </>
 }
-export default function SalesClients({page,initial,session,go,back,openDesk,productId,memory}){
- const [choice,choose]=useState(memory.rebuyClient??initial??(page==='repurchase'?'*':''))
+export default function SalesClients(props){
+ return <ClientDesk key={JSON.stringify([props.page,props.initial,props.productId])} {...props}/>
+}
+
+function ClientDesk({page,initial,session,go,back,openDesk,productId,memory}){
+ const reminders=page==='repurchase'
+ const [choice,choose]=useState(initial??memory.clientByPage?.[page]??'')
  const [historic,archive]=useState(!!session.historyAccess&&(memory.historic??true))
- const {data,error,stale,retry}=useRead('/api/sales-desk?view='+page+(historic?'&history=1':''),{auto:false})
+ const [criteria,setCriteria]=useState(initial?{phase:'全部',page:1,q:''}:memory.rebuyCriteria||{phase:'待回访',page:1,q:''})
+ const [search,type]=useState(criteria.q)
+ function change(patch){setCriteria(memory.rebuyCriteria={...criteria,page:1,...patch})}
+ function select(id){
+  choose(id)
+  memory.clientByPage={...memory.clientByPage,[page]:id}
+  if(reminders)change({page:1})
+ }
+ useEffect(()=>{
+  if(!reminders||search.trim()===criteria.q)return
+  const id=setTimeout(()=>change({q:search.trim()}),260)
+  return ()=>clearTimeout(id)
+ },[search,criteria,reminders])
+ const {data,error,stale,retry}=useRead(clientRequest(page,historic,choice,reminders?criteria:{}),{auto:false})
  const options=useMemo(()=>[
-  ...(page==='repurchase'?[{value:'*',label:'全部客户'}]:[]),
-  ...(data?.customers||[]).map(x=>({value:x.id,label:label(x)}))
- ],[data,page])
- if(error||stale)return <p role="alert">客户数据暂不可用 <Button onClick={retry}>重试</Button></p>
- if(!data)return <p role="status">正在核对吉客云客户编号和订单…</p>
- const list=data.customers
- const c=list.find(x=>x.id===choice)||(choice==='*'&&page==='repurchase'?null:page==='my_quotes'?list.find(x=>x.products.some(p=>p.offer))||list[0]:list[0])
- return <Drawer title={names[page]} subtitle={(session.historyAccess?'共享池 · ':'本人负责 · ')+'吉客云订单快照 '+data.observed.slice(0,16).replace('T',' ')} onClose={back}>
+  ...(reminders?[{value:'*',label:'全部客户'}]:[]),
+  ...(data?.directory||[]).map(([value,label])=>({value,label}))
+ ],[data,reminders])
+ if(error||stale)return <p role="alert">客户数据暂不可用 <Button onClick={retry}>重试</Button> <Button onClick={back}>返回</Button></p>
+ const c=data?.customers?.[0]
+ const subtitle=data?(data.order_pool?'共享订单池 · ':'本人负责 · ')+'吉客云订单快照 '+data.observed.slice(0,16).replace('T',' '):'正在核对吉客云客户编号和订单…'
+ return <Drawer title={names[page]} subtitle={subtitle} onClose={back}>
   <div className="sc-space">
-   {session.historyAccess&&<Button kind="soft" onClick={()=>{archive(memory.historic=!historic);choose(page==='repurchase'?'*':'')}}>{historic?'查看近期订单':'查看历史订单'}</Button>}
-   {data.period&&<details className="sc-period"><summary>吉客云 API · 已采 {data.period.days} / {data.period.expected} 天 · 连续记录 {data.period.since} 至 {data.period.end}{page==='my_quotes'&&!data.period.quotes?' · 报价使用系统内快照，发送前请核对':''}</summary>
+   {session.historyAccess&&<Button kind="soft" onClick={()=>{archive(memory.historic=!historic);select('')}}>{historic?'查看近期订单':'查看历史订单'}</Button>}
+   {data?.period&&<details className="sc-period"><summary>吉客云 API · 已采 {data.period.days} / {data.period.expected} 天 · 连续记录 {data.period.since} 至 {data.period.end}{page==='my_quotes'&&!data.period.quotes?' · 报价使用系统内快照，发送前请核对':''}</summary>
     <small>目标 {data.period.start} 至 {data.period.end}。{!data.period.archive&&'归档覆盖待核。'}复购仅统计连续区间内发货在途和已完成的非赠品。{data.period.quotes?'报价更新于 '+data.period.quotes:'报价来自上次吉客云导出，未实时核验。'}</small></details>}
-   <div className="between"><SmartSelect label="客户及渠道" value={c?.id||'*'} onChange={id=>{choose(memory.rebuyClient=id);memory.rebuyMax=20}}
-    options={options}/>
-    <small>已排除取消和赠品{data.missing?' · '+data.missing+' 行待确认客户':''}</small></div>
-   {!list.length?<p>暂无可关联的客户订单</p>:page==='my_clients'?<Profile historic={historic} key={c.id} {...{c,session,go,openDesk}} cash={data.cash}/>:page==='my_quotes'?<Quote historic={historic} productId={initial===c.id?productId:null} key={c.id} c={c} enabled={hasModule(session,'orders_excel')}/>:<Reminders key={choice} list={c?[c]:list} {...{session,retry,go,memory}} today={data.today}/>}
+   <div className="between">{data?<SmartSelect label="客户及渠道" value={c?.id||choice||'*'} onChange={select}
+    options={options}/>:<p role="status">正在核对客户及渠道…</p>}
+    <small>已排除取消和赠品{data?.missing?' · '+data.missing+' 行待确认客户':''}</small></div>
+   {data?.unavailable?<p role="status">该客户不在当前范围内，请重新选择。<Button onClick={()=>select('')}>重置客户</Button></p>:
+    data&&!data.directory.length?<p>暂无可关联的客户订单</p>:reminders?
+    <Reminders key={choice} {...{data,session,retry,go,criteria,change,search,type}} today={data?.today||session.today}/>:
+    !c?null:page==='my_clients'?<Profile historic={historic} key={c.id} {...{c,session,go,openDesk}} cash={data.cash}/>:
+    <Quote historic={historic} productId={initial===c.id?productId:null} key={c.id} c={c} enabled={hasModule(session,'orders_excel')}/>}
   </div></Drawer>
 }

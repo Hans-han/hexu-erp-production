@@ -60,6 +60,35 @@ class SalesScope(unittest.TestCase):
         self.client.call(SCOPE,self.scope('second',[]))
         self.assertEqual(self.login('second').call(query('source',until=DAY))['snapshot']['total'],2)
 
+    @patch.dict(os.environ,{'ERP_LOCAL_CONTEXT':'acceptance'})
+    def test_sales_views_report_actual_pool_scope_without_history(self):
+        import sqlite3
+        with sqlite3.connect(os.environ['ERP_DB']) as db:
+            db.execute("INSERT INTO staff_order_pool SELECT id FROM erp_users WHERE name='second'")
+        views=('my_products','crosscheck','sales_follow','my_clients','my_quotes','repurchase')
+        for view in views:
+            with self.subTest(view=view):
+                shared=self.a.call(query(view))
+                personal=self.b.call(query(view))
+                self.assertIs(shared['order_pool'],True)
+                self.assertIs(personal['order_pool'],False)
+                self.assertNotIn('JKY-0000',repr(personal))
+                if view in ('crosscheck','sales_follow'):
+                    self.assertEqual((len(shared['rows']),len(personal['rows'])),(4,1))
+        self.client.call(SCOPE,self.scope('second',[]))
+        restricted=self.login('second')
+        for view in views:
+            self.assertIs(restricted.call(query(view))['order_pool'],False)
+
+    @patch.dict(os.environ,{'ERP_LOCAL_CONTEXT':'acceptance'})
+    def test_sales_follow_carries_invoice_blocker_from_preflight(self):
+        self.price(0,'天猫')
+        meta=self.a.call(query('invoice_meta',ids=json.dumps([ID[0]])))['items'][0]
+        self.assertIn('抬头',meta['hold'])
+        rows={r['line_id']:r for r in self.a.call(query('sales_follow'))['rows']}
+        self.assertEqual(rows[ID[0]]['invoice_hold'],meta['hold'])
+        self.assertNotIn('invoice_hold',rows[ID[3]])
+
     def publish(self):
         order_snapshot.publish(self.path,dict(start=DAY+' 12:00:00', end=DAY+' 15:00:00',
                                               observed_at=DAY+' 15:02:00', rows=self.rows))

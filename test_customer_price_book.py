@@ -71,6 +71,71 @@ class CustomerPriceBook(unittest.TestCase):
             db.execute('CREATE TABLE IF NOT EXISTS crm(line_id TEXT PRIMARY KEY,code TEXT,channel TEXT)')
             db.execute('INSERT OR REPLACE INTO crm VALUES (?,?,?)',(line(i)['line_id'],client,channel))
 
+    def test_jackyun_exact_quote_does_not_create_or_fabricate_a_record(self):
+        rows=[line(i,source_client='甲') for i in (1,2)]
+        self.publish(rows,[export(1),export(2)],[quote()])
+        data=self.report()
+        self.assertEqual((data['matched'],data['upstream_matched'],data['pending'],data['records']),(2,2,0,[]))
+        group,=data['upstream_groups']
+        self.assertEqual((group['evidence'],group['sale'],group['lines']),('吉客云报价 Q',999,2))
+        self.assertNotIn('token',group)
+        self.assertNotEqual(self.lookup(1)['revision'],self.lookup(2)['revision'])
+        self.publish([rows[0]],[export()],[quote(),quote(客户编号='C2')])
+        self.assertEqual(self.report()['conflict'],1)
+        self.assertIsNone(self.lookup(1))
+        for q in (quote(货品条码=''),quote(客户报价单号=''),quote(状态='已失效'),
+                  quote(**{'有效时间（止）':rows[0]['ordered_at']}),quote(单位='盒'),quote(销售渠道='不同')):
+            self.publish([rows[0]],[export()],[q])
+            self.assertEqual(self.report()['upstream_matched'],0)
+            self.assertIsNone(self.lookup(1))
+
+    def test_catalog_requires_cny_and_cannot_override_a_different_effective_quote(self):
+        self.publish([line(source_client='甲')],[export()])
+        self.crm()
+        source=self.path.with_name(book.ARCHIVE)
+        item=dict(goodsNo='X',skuName='30ml',unit='瓶',barcode='001',
+                  editStatusExplain='未修改',quotedPrice='9.99')
+        header=dict(mode='按规格报价',customerCode='C',quotationStatusExplain='已生效',channelId=12,
+                    quotationNo='CAT-1',expirydateBegin=DAY+' 00:00:00',expirydateEnd='',items=[item])
+        def publish(currency):
+            source.write_text(json.dumps(dict(rows=[dict(header,currencyCode=currency)])))
+            source.chmod(0o600)
+        publish('')
+        self.assertIsNone(self.lookup(1))
+        publish('CNY')
+        self.assertEqual(self.lookup(1)['evidence'],'吉客云报价 CAT-1')
+        self.assertEqual(self.report()['upstream_matched'],1)
+        self.publish([line(source_client='甲')],[export()],[quote()])
+        self.crm()
+        self.assertIsNone(self.lookup(1))
+        self.assertEqual(self.report()['conflict'],1)
+
+    def test_jackyun_price_rechecked_on_save(self):
+        self.publish([line(source_client='甲',source_brand='护肤',source_platform='平台甲')],[export()],[quote()])
+        sales='/api/sales-desk'
+        with patch.object(snap,'_now',return_value=datetime(2026,12,3,9)), \
+             patch.object(local,'ROOT',self.root),patch.object(local,'ORDER_FILE',self.path.name), \
+             local.workspace(full=True) as pwd,patch.object(server,'application',local.local_app(10180,full=True)):
+            admin=LocalClient()
+            admin.call('/api/login',dict(username=local.FULL_USER,password=pwd))
+            read=lambda:admin.call(sales+'?view=line&line_id='+line()['line_id'])
+            doc=read()
+            ref=doc['customer_price_book']
+            self.assertTrue(ref['suggested'])
+            self.assertEqual('吉客云报价 Q',doc['suggestion']['sources']['sale'])
+            body=dict(action='line',version=doc['version'],line_id=line()['line_id'],
+                      client='甲',brand='护肤',platform='平台甲',sku='X',supply=550,sale=999,
+                      freight=0,packing=0,other=0,note='测试供价',confirm_variance=False,
+                      prefill_signature=doc['suggestion']['signature'],signature=doc['live']['signature'],
+                      price_book_revision=ref['revision'])
+            admin.call(sales,dict(body,price_book_revision='jky-'+'0'*64),expected=400)
+            admin.call(sales,dict(body,sale=900),expected=400)
+            self.assertFalse(read().get('line'))
+            admin.call(sales,body)
+            saved=read()['line']['price_check']
+            self.assertEqual('吉客云报价 Q',saved['sale_quote']['evidence'])
+            self.assertNotIn('sale_book_revision',saved)
+
     def test_confirmation_is_audited_single_use_and_reversible(self):
         before=self.path.read_bytes(),self.web.read_bytes()
         doc=self.report()

@@ -1,5 +1,5 @@
 // Queries on the currently selected day's company/account directory. Monetary values are fen.
-import {allIds, calc, calculateDailyOwnership, companyAccounts, companyCost, ownedSpend, overviewCost, shift, spend} from './liveModel.js'
+import {allIds, calc, calculateDailyOwnership, companyAccounts, companyCost, ownedSpend, ownershipPending, overviewCost, shift, spend} from './liveModel.js'
 
 export {allIds, accountList, overviewCost} from './liveModel.js'
 
@@ -16,6 +16,7 @@ export function fixedCompany(companyId, day) {
   const accounts = companyAccounts(companyId,[day])
   const ids = idsOf({id:companyId, accounts})
   Object.defineProperty(ids, 'fixed', {value:true})
+  Object.defineProperty(ids, 'fixedDay', {value:day})
   return {ids, accounts, day}
 }
 
@@ -35,7 +36,7 @@ export function period(ids, day, range=null, pct=null, {fixedOnly=false}={}) {
 export function cost(ids, day) {
   if (ids === allIds) return overviewCost(day)
   if (ids?.companyId && !ids.fixed) return companyCost(ids.companyId, day)
-  if (!ids?.length) return null
+  if (!ids?.length || (ids.fixed && ownershipPending(ids.fixedDay,ids.companyId))) return null
   let total = 0
   for (const id of new Set(ids)) {
     const value = ids.fixed ? ownedSpend(id,day,ids.companyId) : spend(id,day)

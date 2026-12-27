@@ -1,0 +1,11 @@
+[Unit]
+Description=Opt-in checks for missing Qianchuan data after the morning run
+ConditionPathExists=/etc/hexu-qianchuan/retry-missing
+
+[Timer]
+OnCalendar=*-*-* 09,11,16:00:00 Asia/Shanghai
+Persistent=false
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

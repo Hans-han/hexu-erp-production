@@ -5,6 +5,7 @@ import json
 import os
 
 import invoice_aliases
+import invoice_need
 import order_snapshot
 import sales_batch
 import sales_pricing
@@ -166,6 +167,9 @@ def _prepare(db, data, rights, who, group):
         body = {k:group[k] for k in ('client','sku','brand','platform','sale')}
         body.update(line_id=row['line_id'], signature=item['signature'], supply=supply, note=note,
                     confirm_variance=False)
+        terms = invoice_need.agreement(db, row)
+        if terms:
+            body['distribution_token'] = terms['token']
         line = desk._save_line(db, body, None, rights, actor=who['name'], batch_source=item)
         if manual:
             if line['price_source'] != '单行手填':

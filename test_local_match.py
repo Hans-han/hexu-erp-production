@@ -213,6 +213,64 @@ class OrderMatchTest(unittest.TestCase):
         self.assertEqual('error', match.read_settlement(self.path, {})['state'])
         self.assertNotIn('do-not-emit', str(match.read(self.path, {})))
 
+    def test_receiving_uses_completed_positive_headers_without_suggesting_payment(self):
+        self.publish()
+        result = match.read(self.path, dict(scope='receiving',limit='1'))
+        stats = result['receiving']
+        self.assertEqual(stats['completed'], 2)
+        self.assertEqual(stats['positive'], 2)
+        self.assertEqual(stats['due_cents'], 1600)  # JK1 has two lines worth 1400, but its header is 1000.
+        self.assertEqual(stats['linked'], 1)
+        self.assertEqual(stats['days'], [dict(day=START[:10], positive=2, due_cents=1600, linked=1)])
+        self.assertEqual(result['next_offset'],1)
+        self.assertEqual(result['rows'][0]['lines'],2)
+        self.assertNotIn('received', result['rows'][0])
+        self.assertEqual(match.read(self.path,dict(scope='receiving',limit='1',offset='1'))['rows'][0]['order_no'],'JK2')
+        self.assertEqual(match.read(self.path,dict(scope='receiving',keyword='002'))['receiving']['due_cents'],1000)
+        self.assertEqual(match.read(self.path,dict(scope='receiving',day=END[:10]))['total'],0)
+        self.assertEqual(match.read(self.path,dict(scope='receiving',status='matched'))['total'],1)
+        self.assertEqual(match.read(self.path,dict(scope='receiving',status='missing'))['total'],1)
+
+    def test_latest_order_activity_does_not_inflate_receiving_or_follow_filters(self):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE lines SET status='1010',ordered_at=? WHERE order_no='JK1'",(END,))
+        params=dict(scope='receiving')
+        s=match.read(self.path,params)['receiving']
+        self.assertEqual(s['last_order_day'],dict(day=END[:10],total=1,completed=0))
+        self.assertEqual(s['last_positive_day'],START[:10])
+        self.assertEqual((s['positive'],s['due_cents']),(1,600))
+        for f in (dict(day=START[:10]),dict(keyword='JK2')):
+            self.assertNotIn('last_order_day',match.read(self.path,{**params,**f})['receiving'])
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE lines SET status='9090'")
+            db.execute("UPDATE delivery SET due_cents=0")
+        s=match.read(self.path,params)['receiving']
+        self.assertEqual(s['last_order_day'],dict(day=END[:10],total=1,completed=1))
+        self.assertEqual(s['last_positive_day'],'')
+
+    def test_receiving_never_pulls_cancelled_conflicting_unknown_or_zero_headers(self):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE lines SET status='5010' WHERE web_order_no='001'")
+            db.execute("UPDATE delivery SET due_cents=NULL WHERE order_no='JK2'")
+        pending = match.read(self.path,dict(scope='receiving'))['receiving']
+        self.assertEqual((pending['completed'],pending['positive'],pending['unknown']),(1,0,1))
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE delivery SET due_cents=0 WHERE order_no='JK2'")
+        pending = match.read(self.path,dict(scope='receiving'))['receiving']
+        self.assertEqual((pending['positive'],pending['unknown'],pending['zero']),(0,0,1))
+        self.assertEqual(match.read(self.path,{})['total'],2)
+
+    def test_receiving_rejects_invalid_filter_combinations_and_mixed_brand(self):
+        for q in [dict(scope='other'),dict(day=START[:10]),dict(scope='receiving',day='2026-02-29')]:
+            with self.assertRaises(ValueError):
+                match.read(self.path,q)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE lines SET source_brand='品牌甲'")
+            db.execute("UPDATE lines SET source_brand='品牌乙' WHERE web_order_no='001'")
+        data=match.read(self.path,dict(scope='receiving'))
+        self.assertEqual(data['rows'][0]['brand'],'')
+        self.assertEqual(match.read(self.path,dict(scope='receiving',keyword='品牌甲'))['total'],1)
+
     def test_reject_out_of_scope_params(self):
         for params in [dict(offset='-1'), dict(limit='101'), dict(status='x'), dict(keyword='x' * 121),
                        dict(keyword=['a']), dict(company='12')]:

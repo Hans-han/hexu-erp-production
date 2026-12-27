@@ -2,16 +2,18 @@
 from qa.month_export import E, ZipFile, Path, ROOT, collections, Decimal, sqlite3, json
 from jky_local_catalog import store
 from collections import Counter,defaultdict
-def read(file,keys,sheet=1):
+def read(file,keys,sheet=1,*,optional=()):
+ required=set(keys)
+ allowed=required.union(optional)
  with ZipFile(file) as z,z.open('xl/worksheets/sheet%d.xml'%sheet) as stream:
   cols=None
   for _,row in E.iterparse(stream):
    if not row.tag.endswith('}row'):continue
    if cols is None:
-    cols={c.get('r').rstrip('0123456789'):''.join(c.itertext()).strip() for c in row if ''.join(c.itertext()).strip() in keys}
-    if len(cols)!=len(keys) or set(cols.values())!=set(keys):raise ValueError('导出缺列')
+    cols={c.get('r').rstrip('0123456789'):''.join(c.itertext()).strip() for c in row if ''.join(c.itertext()).strip() in allowed}
+    if len(cols)!=len(set(cols.values())) or not required.issubset(cols.values()):raise ValueError('导出缺列或重复列')
    else:
-    values=dict.fromkeys(keys,'')
+    values=dict.fromkeys(cols.values(),'')
     for c in row:
      col=c.get('r').rstrip('0123456789')
      if col in cols:

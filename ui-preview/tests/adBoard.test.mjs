@@ -77,10 +77,21 @@ test('看板联动筛选、排行、预警及明细，管理员按客户核对�
   const old={window:globalThis.window,document:globalThis.document,IS_REACT_ACT_ENVIRONMENT:globalThis.IS_REACT_ACT_ENVIRONMENT,
     readBoard:globalThis.readBoard}
   const business={day:'2026-12-23',company_id:'11',margin:12345,net:34000,paid:7500,accounts:{101:7500},orders:1,lines:1}
-  let comparisons=0,feed='full',evidenceReads=0
+  let comparisons=0,feed='full',evidenceReads=0,priorLibrary=false
+  const materialDay=shift(day,-1)
+  const video={account_id:'101',material_id:'900000000000000007',first:true,quality:null,cost_cents:200}
+  const library={state:'ready',day:materialDay,scope:'fangzhou_video_library',accounts:3,available_days:[materialDay],
+    first_rows:10,quality_rows:2,first_cents:2100,quality_cents:350,overlap_cents:300,
+    rows:[...Array.from({length:9},(_,i)=>({...video,material_id:String(i+1)})),
+      {...video,quality:true,cost_cents:300},{...video,account_id:'202,303',first:false,quality:true,name:'方舟素材长视频标题仅供演示以查看点击展开和截断的显示效果',cost_cents:50}]}
   Object.assign(globalThis,{window:w,document:w.document,IS_REACT_ACT_ENVIRONMENT:true,readBoard:url=>{
     if(url.startsWith('/api/local-video-material-evidence?')){
       evidenceReads++
+      if(priorLibrary){
+        if(url==='/api/local-video-material-evidence?day='+materialDay)return library
+        assert.equal(url,'/api/local-video-material-evidence?day='+day)
+        return {day,state:'missing',available_days:[materialDay]}
+      }
       assert.equal(url,'/api/local-video-material-evidence?day='+day)
       return {state:'ready',day,scope:'fangzhou_video_library',first_cents:76011,quality_cents:33307,first_rows:61,quality_rows:35,accounts:5}
     }
@@ -106,11 +117,11 @@ test('看板联动筛选、排行、预警及明细，管理员按客户核对�
   const all=s=>[...w.document.querySelectorAll(s)]
   const click=el=>act(async()=>el.click())
   let opened,route,selected
-  function Demo({watch=true,role='viewer',local=false}){
+  function Demo({watch=true,role='viewer',local=false,scope={}}){
     const [directory,set]=React.useState({q:'',activeOnly:false,open:[]})
     const [date,pick]=React.useState(day)
     selectAdsDay(date)
-    return React.createElement(Ads,{session:{today:day,role,localContext:local?'acceptance':undefined,desk_access:watch?['/api/ad-monitor','/api/sales-desk']:[]},route:{page:'ads'},
+    return React.createElement(Ads,{session:{today:day,role,...scope,localContext:local?'acceptance':undefined,desk_access:watch?['/api/ad-monitor','/api/sales-desk']:[]},route:{page:'ads'},
       day:date,setDay:v=>{selected=v;pick(v)},directory,update:patch=>set(prev=>({...prev,...patch})),
       go:next=>{route=next},openDesk:(key,context)=>{opened={key,context}}})
   }
@@ -194,6 +205,9 @@ test('看板联动筛选、排行、预警及明细，管理员按客户核对�
     await click(all('.ab-metrics button')[1])
     assert.match(query('.ab-chart').textContent,/不计算占比/)
     await act(async()=>root.render(React.createElement(Demo,{key:'local-sales',role:'sales',local:true})))
+    for(const scope of [{ad_scoped:true},{modules:[]},{full_suite:true}]){
+      await act(async()=>root.render(React.createElement(Demo,{key:JSON.stringify(scope),role:'admin',local:true,scope})))
+    }
     assert.equal(evidenceReads,0)
     await act(async()=>root.render(React.createElement(Demo,{key:'local-admin',role:'admin',local:true})))
     assert.ok(evidenceReads>0)
@@ -204,11 +218,52 @@ test('看板联动筛选、排行、预警及明细，管理员按客户核对�
     await click(all('.ab-metrics button')[2])
     assert.match(query('.ab-chart').textContent,/方舟素材库小计（非 2 户全量） ¥333\.07/)
     assert.deepEqual(all('.ab-metrics strong').map(el=>el.textContent),['¥200.00','未取得','未取得'])
+    assert.match(query('.am-list').textContent,/素材明细缺失/)
+    priorLibrary=true
+    await act(async()=>root.render(React.createElement(Demo,{key:'recent-library',role:'admin',local:true})))
+    assert.equal(query('.am-list'),null)
+    await click(all('.ab-metrics button')[1])
+    assert.match(query('.am-list').textContent,/查看最近记录 2026-12-23/)
+    assert.match(query('.am-list').textContent,/当日尚未取得/)
+    await click(query('.am-header button'))
+    assert.equal(all('.am-list tbody tr').length,8)
+    assert.match(query('.am-list tbody').textContent,/900000000000000007账户甲/)
+    assert.match(query('.am-list tbody').textContent,/优质待核/)
+    assert.doesNotMatch(query('.am-list tbody').textContent,/账户乙/)
+    await click(all('.am-list nav button')[1])
+    assert.equal(all('.am-list tbody tr').length,2)
+    await click(all('.ab-metrics button')[2])
+    assert.equal(all('.am-list tbody tr').length,2)
+    assert.match(query('.am-list').textContent,/回到看板日 2026-12-24/)
+    assert.match(query('.am-list tbody').textContent,/账户乙/)
+    assert.match(query('.am-list tbody').textContent,/多账户合计 · 2 户/)
+    assert.match(query('.am-list').textContent,/千川优质.*AD 优质/)
+    assert.match(query('.am-list').textContent,/库内小计 ¥3\.50/)
+    assert.match(query('.am-list .am-name').getAttribute('title'),/方舟素材长视频标题/)
+    await click(query('.am-list .am-name'))
+    assert.equal(query('.am-list .am-name').getAttribute('aria-expanded'),'true')
+    await click(query('.am-list summary'))
+    assert.equal(query('.am-list details').open,true)
+    await click(query('.am-list input[type=checkbox]'))
+    assert.equal(all('.am-list tbody tr').length,1)
+    assert.doesNotMatch(query('.am-list tbody').textContent,/账户乙/)
+    assert.deepEqual(all('.ab-metrics strong').map(el=>el.textContent),['¥200.00','未取得','未取得'])
+    await click(query('.am-header button'))
+    assert.equal(query('.am-list table'),null)
     const priorReads=evidenceReads
     const localPicker=query('select[aria-label="筛选广告客户"]')
     await act(async()=>{localPicker.value='22';localPicker.dispatchEvent(new w.Event('change',{bubbles:true}))})
     assert.equal(evidenceReads,priorReads)
+    assert.equal(query('.am-list'),null)
     assert.doesNotMatch(query('.ab-chart').textContent,/方舟素材库小计/)
+    initializeAds({source:'qianchuan_agent',days:{[materialDay]:[
+      ['101','历史名称','22','客户乙',10000,false]
+    ]}})
+    await act(async()=>root.render(React.createElement(Demo,{key:'no-ad-report',role:'admin',local:true})))
+    assert.equal(query('.ab-metrics'),null)
+    await click(query('.am-header button'))
+    assert.match(query('.am-list tbody').textContent,/历史名称/)
+    assert.doesNotMatch(query('.am-list tbody').textContent,/账户甲/)
   }finally{
     await act(async()=>root.unmount())
     dom.window.close()

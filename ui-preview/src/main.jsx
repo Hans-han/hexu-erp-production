@@ -81,7 +81,7 @@ async function start(){
     }
     // An explicit ad deep link can fetch its code while the verified snapshot is in flight.
     // Other workspaces keep the ad module lazy.
-    if(hasModule(s,'ads')&&['#ads','#brand-spend'].includes(location.hash))void loadAdReports().catch(()=>{})
+    if(hasModule(s,'ads')&&['#ads','#brand-spend','#ad-materials'].includes(location.hash))void loadAdReports().catch(()=>{})
     let error='', snapshot=''
     if(!agent_feed||!hasModule(s,'ads'))initializeAds(null,today)
     else try{

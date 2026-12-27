@@ -75,9 +75,16 @@ function InventoryDetail({row,feature,links,book,save,close,go,warning,filters,s
   </>:<><p>{row.sku} · {row.barcode||'条码未提供'} · {row.unit||'单位未提供'}</p>
    {row.parts.map((p,i)=><div className="between lop-part" key={i}>{p.warehouse}<b>可用 {value(p.available)} {row.unit}</b></div>)}
    {refill&&<>
+    {row.web_stock&&<section className="lop-explain">
+      <strong>分仓导出 · {summary.web_stock?.downloaded_at}</strong>
+      <p>现存 {value(row.web_stock.current)} · 可用 {value(row.web_stock.available)} · 锁定待发 {value(row.web_stock.locked)} · 采购在途 {value(row.web_stock.purchasing)} {row.unit}</p>
+      <small>锁定待发已扣减，未占用待发需另核。导出缺货主编号，仅用于比对。</small>
+    </section>}
     <h3>各平台完单数量</h3>
+    {row.restored_lines>0&&<p className="sub">{number(row.restored_lines)} 行从吉客云商品档案、价目表与库存核实条码或单位。原单保持不变。</p>}
     {row.channels?.length?row.channels.map(p=><div className="between lop-part" key={p.name}>{p.name||'平台未提供'}<b>{value(p.qty)}</b></div>):<p>没有可核实的渠道销量。</p>}
-    {row.suggested!=null?<p>目标量 {value(row.target)}，取安全下限 {filters.floor} 和日均完单量 ×（覆盖 {filters.days} 天 ＋ 交期 {row.lead_days} 天）向上取整的较大值。</p>:<p className="live-warn">{row.status}</p>}
+    {row.suggested!=null?<p>目标量 {value(row.target)}，取安全下限 {filters.floor} 和日均完单量 ×（覆盖 {filters.days} 天 ＋ 交期 {row.lead_days} 天）向上取整的较大值。</p>:<p className="live-warn">{row.scope_issue||row.status}</p>}
+    {row.purchasing!=null&&<p>库存接口采购在途 {value(row.purchasing)} {row.unit} · {row.on_time==null?'待核预计到货日，暂不抵扣。':'按明细到货日分开抵扣。'}</p>}
     <p>建议量 {value(row.suggested)} · 目标量 ＋ 未占用待发 {value(row.pending)} − 可用 {value(row.available)} − 交期内在途 {value(row.on_time)}，最低为零。</p>
     <p className="sub">交期后到货 {value(row.later)} 不抵扣。{summary.platform&&'已选择平台筛选，计算仍按全渠道共用库存。'}</p>
     {links.length>0&&<><h3>关联辅料需求</h3><MaterialUnits {...{links,refs,row}} count={qty}/></>}
@@ -172,7 +179,23 @@ export default function InventoryOperations({feature,openFeature,go}){
     {Object.entries(data?.statuses||{}).map(([s,n])=><option key={s} value={s}>{s}（{n}）</option>)}
    </select>
   </form>
-  {refill&&summary.blocked&&<p role="status" className="lop-explain">{summary.blocked}，暂不计算建议数量。缺采不计为零。</p>}
+  {refill&&summary.web_stock?.state==='partial'&&<div className="lop-explain">
+    <strong>分仓导出</strong> · 下载于 {summary.web_stock.downloaded_at}，仅 {summary.web_stock.warehouses} 仓。单独比对，不更新全量库存时间。
+    {!filters.platform&&['分仓导出','分仓数量变化'].map((key,i)=><Button key={key} kind={filters.status===key?'primary':'link'}
+      onClick={()=>{type('');change({status:filters.status===key?'':key,query:'',warehouse:''})}}>
+      {filters.status===key?'返回全部':(i?'数量变化':'查看明细')+'（'+number(data?.statuses?.[key])+'）'}</Button>)}
+  </div>}
+  {refill&&summary.web_stock?.state==='invalid'&&<p role="status" className="lop-explain">分仓导出与现有库存未核齐，已暂停展示该份导出。</p>}
+  {refill&&summary.restored_items>0&&<p className="sub">
+   {summary.platform?'所选平台':'全部仓库'} · 已核销量 {number(summary.matched)} 项，其中 {number(summary.restored_items)} 项由商品档案补齐 · 待发、在途和交期齐全 {number(summary.supply_verified)} 项
+  </p>}
+  {refill&&summary.blocked&&<div role="status" className="lop-explain">
+    <strong>暂停补货试算</strong> · {(summary.blockers||[summary.blocked]).join('、')}。缺采不计为零。
+    {data?.statuses?.['仓库或规格待核']>0&&<Button kind="link" onClick={()=>{
+      const active=filters.status==='仓库或规格待核'
+      type('');change({status:active?'':'仓库或规格待核',query:'',warehouse:''})
+    }}>{filters.status==='仓库或规格待核'?'返回全部':'查仓库与规格差异（'+number(data.statuses['仓库或规格待核'])+'）'}</Button>}
+  </div>}
   {refill&&summary.platform&&<p className="lop-explain">仅显示在该平台有匹配销量的仓库商品。目标和建议仍按所有平台合计计算。</p>}
   {loading?<p className="empty">正在读取{feature}…</p>:readError?<p className="empty" role="alert">{readError} <Button onClick={retry}>重试</Button></p>:data?.state==='unconfigured'?
    <p className="empty">{after?'尚无已接入的售后来源，无法核实退款状态。':'未读取到库存快照，暂不能核对。'}</p>:data&&<>
@@ -191,8 +214,9 @@ export default function InventoryOperations({feature,openFeature,go}){
         <><td><b>{item.goods_name}</b><div className="sub">{item.sku} · {item.unit}</div></td>
          {!refill&&<td>{item.spec||'—'}<div className="sub">{item.barcode}</div></td>}
          <td>{item.warehouses.join('、')}</td>
-         {refill&&<td>{value(item.sold)}<div className="sub">{filters.platform?'所选平台 '+value(item.platform_sold):item.channels?.map(c=>(c.name||'平台待核')+' '+c.qty).join(' · ')}</div></td>}
-         <td>{value(item.available)}</td>
+         {refill&&<td>{value(item.sold)}{item.restored_lines>0&&<small className="sub"> · 档案补齐</small>}<div className="sub">{filters.platform?'所选平台 '+value(item.platform_sold):item.channels?.map(c=>(c.name||'平台待核')+' '+c.qty).join(' · ')}</div></td>}
+         <td>{item.web_stock?<><b>导出 {value(item.web_stock.available)}</b>
+           <div className="sub">原库存 {value(item.available)} · 采购在途 {value(item.web_stock.purchasing)}</div></>:value(item.available)}</td>
          <td>{refill?<><b>{value(item.suggested)}</b><div className="sub">{item.status}</div></>:links.length?'已绑定 '+links.length+' 项':item.status}</td></>}
        <td><Button kind="link" onClick={()=>{warn('');edit(item)}}>{after?'核对':refill?'试算明细':'绑定辅料'}</Button></td>
       </tr>

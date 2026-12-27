@@ -194,6 +194,14 @@ def _stats(doc,orders,refs,*,decisions=None):
         if decisions is not None:
             decisions[line_id]=(kind,reason)
     for line_id,row in orders.items():
+        # Aggregate-only callers can supply ordinal keys, while drill-down
+        # passes a real line-ID index and must never attach to another row.
+        if isinstance(line_id,str) and row.get('line_id',line_id)!=line_id:
+            mark(line_id,'conflicts','销售明细 ID 与原始记录不一致')
+            continue
+        if not row['order_no'] or not row['web_order_no']:
+            mark(line_id,'unmatched','缺网店订单号' if not row['web_order_no'] else '缺吉客云订单编号')
+            continue
         pair,product=key(row)
         stats['dual_lines']+=int(pair in pair_counts)
         candidates=lookup.get((pair,product))
@@ -215,6 +223,10 @@ def _stats(doc,orders,refs,*,decisions=None):
             conflict='组合装需核对母子件分摊'
         elif len(web)!=1:
             conflict='销售导出有多条相同明细' if web else '销售导出缺对应商品行'
+        elif web[0].get('商品行 ID') and web[0]['商品行 ID']!=row.get('line_id',line_id):
+            conflict='销售导出明细 ID 不一致'
+        elif web[0].get('网店子订单号') and web[0]['网店子订单号']!=row.get('web_sub_order_no'):
+            conflict='销售导出网店子订单号不一致'
         elif web[0]['订单状态']!='已完成':
             conflict='销售导出未确认完单'
         elif not web[0]['销售渠道']:

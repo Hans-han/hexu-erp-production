@@ -8,6 +8,7 @@ from threading import Lock
 from copy import deepcopy
 import sqlite3
 
+import full_runtime
 import jky_financial as fin
 import jky_settlement as settlement
 import order_snapshot as snap
@@ -67,7 +68,7 @@ def _state(stamp):
 
 def _settlements(folder):
     target = folder / local.SETTLEMENTS
-    if not target.exists():
+    if not full_runtime.readable(local.SETTLEMENTS) or not target.exists():
         return None
     data = fin._read_json(_file(target))
     fin._require(type(data) is dict and set(data) == {'company', 'start', 'end', 'rows'})
@@ -107,6 +108,10 @@ def read_settlement(path, query):
 
 def _evidence(folder):
     sources = _observations(folder)
+    if not full_runtime.readable(local.HISTORY):
+        return {k:_meta() for k in KINDS}, {}, {}
+    if not full_runtime.readable(local.SETTLEMENTS):
+        sources['settlement'] = _meta()
     by_order, by_settlement = defaultdict(list), defaultdict(list)
     archives = doc = None
     try:
@@ -139,7 +144,7 @@ def _evidence(folder):
                 rows = doc['sources']['sales']['rows']
                 sales = {r['bill_no']: r for r in rows}
                 fin._require(len(rows) == len(sales))
-                links = local.load_links(folder)
+                links = local.load_links(folder) if full_runtime.readable(local.LINKS) else []
                 if links:
                     # Avoid pairing links from a concurrent replacement snapshot.
                     fin._require(local._sales_key(fin._load(target)) == local._sales_key(doc))
@@ -220,7 +225,7 @@ def _judge(row, status, settlements, bills, sources):
     return 'matched', '三方金额一致'
 
 
-def _orders(db, out, *, history=False):
+def _orders(db, out, *, history=False, receiving=False):
     meta, = db.execute('SELECT format,start,end,observed_at,size FROM snapshot')
     if history:
         from qa.local_wms import _history_coverage
@@ -240,13 +245,18 @@ def _orders(db, out, *, history=False):
     join = 'LEFT JOIN delivery d USING(order_no)' if delivery else ''
     header = 'd.company,d.due_cents' if delivery else "'' AS company,NULL AS due_cents"
     fields = snap.line_columns(meta['format'])
+    # Identify one order before joining header-level amounts, even on multi-line exports.
+    # A mixed-brand order must not prefill the brand from just one of its lines.
+    extra = """, min(goods_name) AS product, count(*) AS lines,
+                   CASE WHEN min(coalesce(source_brand,''))=max(coalesce(source_brand,''))
+                     THEN min(source_brand) END AS brand""" if receiving else ''
     return db.execute(f"""
         WITH orders AS (
             SELECT order_no, max(ordered_at) AS ordered_at, max(source_client) AS customer,
                    group_concat(DISTINCT nullif(web_order_no,'')) AS web,
                    CASE WHEN min(status)=max(status) AND min(ordered_at)=max(ordered_at)
                      AND min(source_client)=max(source_client) THEN min(status) END AS status,
-                   CASE WHEN count(sale_cents)=count(*) THEN sum(sale_cents) END AS sale_cents
+                   CASE WHEN count(sale_cents)=count(*) THEN sum(sale_cents) END AS sale_cents{extra}
             FROM (SELECT {fields} FROM lines)
             GROUP BY order_no
         )
@@ -305,6 +315,7 @@ def _historic_due(db,path,orders=None):
         return {}
 
 _recent=None
+_receiving_recent=None
 _recent_lock=Lock()
 
 
@@ -324,10 +335,16 @@ def _files(path):
 
 
 def read(path, params):
-    global _recent
+    global _recent, _receiving_recent
     # One row per Jackyun trade, restricted at the finance route.
-    fin._require(type(params) is dict and not set(params) - {'offset', 'limit', 'keyword', 'status'}
+    fin._require(type(params) is dict and not set(params) - {'offset', 'limit', 'keyword', 'status', 'scope', 'day'}
                  and all(type(v) is str for v in params.values()))
+    receiving = params.get('scope') == 'receiving'
+    day = params.get('day', '')
+    fin._require(('scope' not in params or receiving) and ('day' not in params or
+                 receiving and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}',day)))
+    if day:
+        fin._time(day+' 00:00:00')
     offset, limit = params.get('offset', '0'), params.get('limit', '25')
     keyword, status = params.get('keyword', ''), params.get('status') or 'all'
     fin._require(re.fullmatch(r'[0-9]{1,6}', offset) and re.fullmatch(r'[0-9]{1,3}', limit)
@@ -342,10 +359,11 @@ def read(path, params):
     # reuse a window after new settlement evidence or a source replacement.
     key=None
     if not by_order and not by_settlement and path.name in ('orders-partial.sqlite3','orders-six.sqlite3'):
-        key=(_files(path),sources,keyword)
+        key=(_files(path),sources,keyword,receiving,day)
         with _recent_lock:
-            if _recent and _recent[0]==key:
-                _,windows=_recent
+            recent=_receiving_recent if receiving else _recent
+            if recent and recent[0]==key:
+                _,windows=recent
                 start,window=windows.get(status,(0,None))
             else:
                 window=None
@@ -368,7 +386,27 @@ def read(path, params):
                 'SELECT order_no,web_order_no,ordered_at,status,sku,qty,amount FROM import_issues ORDER BY ordered_at DESC LIMIT 50')]
         history_due=_historic_due(db,path)
         out.update(due_known=0,reasons={})
-        for item in _orders(db, out, history=path.name in ('orders-partial.sqlite3','orders-six.sqlite3')):
+        track_latest=receiving and not (day or keyword)
+        latest=None
+        if receiving:
+            summary=out['receiving']=dict(completed=0,positive=0,unknown=0,zero=0,due_cents=0,
+                                         with_customer=0,linked=0,days=[])
+            days={}
+
+        for item in _orders(db, out, history=path.name in ('orders-partial.sqlite3','orders-six.sqlite3'),receiving=receiving):
+            # The cursor already contains one row per order, newest first. Count
+            # the latest day before applying completion and positive-due rules.
+            if track_latest:
+                stamp=(item['ordered_at'] or '')[:10]
+                if latest is None and stamp:
+                    latest=summary['last_order_day']=dict(day=stamp,total=0,completed=0)
+                if not stamp or latest['day']!=stamp:
+                    track_latest=False
+                else:
+                    latest['total']+=1
+                    latest['completed']+=int(item['status']=='9090')
+            if receiving and (item['status']!='9090' or (day and (item['ordered_at'] or '')[:10]!=day)):
+                continue
             no = item['order_no']
             docs = by_order.get(no, ())
             refs = [doc['settle_no'] for doc in docs]
@@ -376,13 +414,19 @@ def read(path, params):
             numbers = [bill['bill_no'] for bill in bills]
             web = item['web'].split(',') if item['web'] else []
             if keyword and not any(keyword in s.casefold() for s in
-                                   (no, item['company'], item['customer'], *web, *refs, *numbers) if s):
+                                   (no, item['company'], item['customer'], *web, *refs, *numbers,
+                                    item['brand'] if receiving else None) if s):
                 continue
             due = item['due_cents']
             recovered=due is None and no in history_due
             if recovered:due=history_due[no]
-            if due is not None:out['due_known']+=1
             fin._require(due is None or type(due) is int and 0 <= due <= 10**13)
+            if receiving:
+                summary['completed']+=1
+                if due is None or not due:
+                    summary['unknown' if due is None else 'zero']+=1
+                    continue
+            if due is not None:out['due_known']+=1
             row = dict(order_no=no, web_order_nos=sorted(web), ordered_at=item['ordered_at'],
                        customer=item['customer'], company=item['company'], sale_cents=item['sale_cents'],
                        due_cents=due, settlement_nos=refs, settlement_cents=None, bill_nos=numbers,
@@ -394,6 +438,15 @@ def read(path, params):
                     row['status'],row['reason']='review','历史应收金额需复核'
             elif no in history_due and due!=history_due[no]:
                 row['status'],row['reason']='review','历史应收与当前金额不一致'
+            if receiving:
+                row.update(product=item['product'],lines=item['lines'],brand=item['brand'] or '')
+                stamp=(row['ordered_at'] or '')[:10]
+                daily=days.setdefault(stamp,dict(day=stamp,positive=0,due_cents=0,linked=0))
+                for results in (summary,daily):
+                    results['positive']+=1
+                    results['due_cents']+=due
+                    results['linked']+=int(bool(refs))
+                summary['with_customer']+=int(bool(row['customer']))
             reason=row['reason']
             out['reasons'][reason]=out['reasons'].get(reason,0)+1
             counts['all'] += 1
@@ -403,17 +456,24 @@ def read(path, params):
                     if counts[group]<=250:pages[group].append(row)
             elif status in ('all', row['status']) and offset < counts[status] <= offset + (250 if key else limit):
                 out['rows'].append(row)
+    if receiving:
+        fin._require(summary['due_cents']<=2**53-1)
+        summary['days']=[days[k] for k in sorted(days,reverse=True)]
+        if latest:
+            summary['last_positive_day']=summary['days'][0]['day'] if summary['days'] else ''
     if pages:out['rows']=pages[status]
     out['total'] = counts[status]
     if key and _files(path)==key[0]:
         with _recent_lock:
-            windows=_recent[1] if _recent and _recent[0]==key else {}
+            recent=_receiving_recent if receiving else _recent
+            windows=recent[1] if recent and recent[0]==key else {}
             if pages:
                 for k,items in pages.items():
                     windows[k]=(0,deepcopy(dict(out,total=counts[k],rows=items)))
             else:
                 windows[status]=(offset,deepcopy(out))
-            _recent=(key,windows)
+            if receiving:_receiving_recent=(key,windows)
+            else:_recent=(key,windows)
         out['rows']=out['rows'][:limit]
     out['next_offset'] = offset + limit if offset + limit < counts[status] else None
     return out

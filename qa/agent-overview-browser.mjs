@@ -33,7 +33,8 @@ async function run(width) {
       customer:'同名公司',cost_cents:11102,bid_cents:10900,month_cost_cents:14002,reported_days:3};
     const feeds={
       '2026-12-14':[base,{...base,advertiser_id:'91100000000002128',advertiser_name:'乙店',cost_cents:200,bid_cents:100,month_cost_cents:320},
-        {...base,advertiser_id:'91100000000004128',advertiser_name:'丙店',company_id:companyB,cost_cents:39,bid_cents:30,month_cost_cents:92,mismatch:true},
+        {...base,advertiser_id:'91100000000004128',advertiser_name:'丙店',company_id:companyB,cost_cents:39,bid_cents:30,month_cost_cents:92},
+        {...base,advertiser_id:'91100000000006128',advertiser_name:'归属异常店',company_id:companyB,cost_cents:520,bid_cents:88,month_cost_cents:520,mismatch:true},
         {...base,advertiser_id:'91100000000005128',advertiser_name:'外贸店',company_id:'55555',customer:'杭州样例 <img src=x> 电子商务股份有限公司',cost_cents:0,bid_cents:0,month_cost_cents:0}],
       '2026-12-15':[{...base,cost_cents:1234,bid_cents:815,month_cost_cents:15236}],
     };
@@ -70,15 +71,17 @@ async function run(width) {
   const light=await readable();
   assert.equal(await day.inputValue(),'2026-12-14');
   assert.equal(await count(),'3');
-  assert.equal(await $('tbody tr').count(),4);
+  assert.equal(await $('tbody tr').count(),5);
   if(width<600)assert.equal(await $('td[data-label="客户"]').first().evaluate(el=>getComputedStyle(el,'::before').content),'"客户"');
   assert.equal(await fits(),true);
   await clients.locator('strong').click();
   assert.equal(await clients.getAttribute('aria-expanded'),'true');
-  assert.equal(await $('tbody tr').count(),3);
+  assert.equal(await $('tbody tr').count(),4);
   assert.equal(await $('button[data-toggle="'+companyB+'"]').count(),1);
+  assert.deepEqual(await amount($('tr:has(> td button[data-toggle="'+companyB+'"])')),['1','0.39','0.30','0.92']);
+  assert.deepEqual(await amount($('tr:has(> td button[data-toggle="pending"])')),['1','5.20','0.88','5.20']);
   assert.deepEqual(await amount(groupA),['2','113.02','110.00','143.22']);
-  assert.match(await $('.rc-client-heading').textContent(),/2026-12-14 · 3 家客户 · 4 个账户/);
+  assert.match(await $('.rc-client-heading').textContent(),/2026-12-14 · 3 家客户 · 5 个账户 · 1 户归属待核/);
   await detailsA.click();
   assert.equal(await detailsA.getAttribute('aria-expanded'),'true');
   assert.equal(await $('.rc-sub').count(),2);
@@ -89,6 +92,7 @@ async function run(width) {
   await detailsA.click();
   assert.equal(await $('.rc-sub').count(),0);
   await q.fill('同名');
+  assert.equal(await $('button[data-toggle="pending"]').count(),0);
   assert.equal(await count(),'2');
   await q.fill(companyA);
   assert.equal(await count(),'1');
@@ -124,7 +128,7 @@ async function run(width) {
   await page.evaluate(async()=>{location.hash='#board?date=2026-12-14';await window.render('board')});
   assert.deepEqual(await readable(),light);
   assert.equal(await fits(),true);
-  assert.equal(await $('tbody tr').count(),3);
+  assert.equal(await $('tbody tr').count(),4);
   await detailsA.click();
   assert.equal(await $('.rc-sub').count(),2);
   await capture('board');

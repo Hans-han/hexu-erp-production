@@ -13,9 +13,9 @@ const delegated=['绑定产品辅料管理','补货建议','全平台补货建�
 const featureHelp={
   产品管理:'按商品档案查创建时间，缺失时可在本页补录。',
   平台订单:'按吉客云订单去重，合并订单可展开查各商品的网店单号。',
-  订单管理:'按双单号、商品或仓库核对订单。差异和跟进仅记入本机。',
+  订单管理:'按双单号、商品或仓库核对订单。差异和跟进保存在当前账套。',
   自发货管理:'按订单核对发货方式并登记备货进度。此处列出候选单，不推断发货方式。',
-  订单标发:'核对审核结果、物流状态、承运商和运单号。仅保存本机凭据，不通知平台。',
+  订单标发:'核对审核结果、物流状态、承运商和运单号。仅保存账套凭据，不通知平台。',
   订单规则:'先选状态或仓库，再保存条件并试算。确认后可为命中订单生成个人待办。',
   运营计划:'新增计划自动进入运营待办。也可从下方选择订单安排跟进。',
   运营待办:'个人跟进和原单分开显示。完成跟进不会更改吉客云审核或发货状态。',
@@ -110,7 +110,7 @@ function Workspace({feature,openFeature,go,lookup}){
   const rule=rules&&visible.find(v=>v.id===preview)
   const anchor=React.useRef()
   function change(values){trial('');notify('');select(prev=>({...prev,offset:0,...values}))}
-  async function record(next,message='已保存到本机'){
+  async function record(next,message='已保存至当前账套'){
     if(locked||writing.current)return false
     if(next.length>2000){warn('当前账号的运营记录已达容量限制，请先整理历史记录。');return false}
     writing.current=true
@@ -123,7 +123,7 @@ function Workspace({feature,openFeature,go,lookup}){
     const draft=personalRecord(kind,editing?.row?.key!=null?editing.row:null,values,prior)
     if(kind==='订单规则'&&visible.some(item=>sameRule(item,draft))){warn('已有相同规则，请直接试算。');return}
     const next=[draft,...drafts.filter(v=>v.id!==draft.id)]
-    if(await record(next,isPlan(kind)?'已加入个人跟进，可在运营待办查看。':'已保存到本机')){
+    if(await record(next,isPlan(kind)?'已加入个人跟进，可在运营待办查看。':'已保存至当前账套')){
       edit(null)
       if(kind===feature&&!rules)toggle(true)
       if(kind==='订单规则')trial(draft.id)
@@ -148,16 +148,16 @@ function Workspace({feature,openFeature,go,lookup}){
       {openFeature&&!product&&feature!=='运营待办'&&<Button kind="link" onClick={()=>openFeature('运营待办')}>运营待办</Button>}</div>}
     {list&&!reading&&!loadError&&<div className="lop-drafts" aria-busy={saving}>
       {plan?<TaskList rows={visible} {...{record,drafts,locked,go}} edit={item=>begin(null,item.feature,item)}/>:<>
-      {!visible.length&&<p className="sub">暂无本地记录。</p>}
+      {!visible.length&&<p className="sub">暂无个人记录。</p>}
       {visible.map(d=><div className="between lop-part" key={d.id}>
         <div style={{flex:'1 1 240px',minWidth:0}}>
           <Tag>{d.review||d.action}</Tag>{' '}<b>{d.goods_name}</b>
           <div className="sub">{[d.status,d.warehouse,d.order_from&&d.order_from+' 至 '+d.order_to,d.created?.replace('T',' '),
-            d.sku,d.order_no&&'销售单 '+d.order_no,d.note,d.evidence&&'本机凭据 '+d.evidence].filter(Boolean).join(' · ')}</div>
+            d.sku,d.order_no&&'销售单 '+d.order_no,d.note,d.evidence&&'账套凭据 '+d.evidence].filter(Boolean).join(' · ')}</div>
         </div>
         <div className="row">{rules&&<Button kind="link" onClick={()=>{type('');change({query:'',...ruleFilters(d)});choose(d.action);trial(d.id)}}>试算匹配</Button>}
           {d.order_no&&go&&<Button kind="link" onClick={()=>go({page:'trade',view:'orders',q:d.order_no})}>查看销售单</Button>}
-          <Button disabled={locked} kind="link" onClick={()=>record(drafts.filter(v=>v.id!==d.id),'已移除本机记录')}>移除</Button></div>
+          <Button disabled={locked} kind="link" onClick={()=>record(drafts.filter(v=>v.id!==d.id),'已移除个人记录')}>移除</Button></div>
       </div>)}</>}
     </div>}
     {plan&&<h3 className="lop-queue">{feature==='运营待办'?'待跟进原单':'从订单安排跟进'}</h3>}
@@ -192,13 +192,20 @@ function Workspace({feature,openFeature,go,lookup}){
     {rule&&d&&!loading&&!error&&<RulePreview key={rule.id} {...{rule,drafts,locked}} data={d} clear={()=>trial('')}
       generate={tasks=>record([...tasks,...drafts],'已生成 '+tasks.length+' 条运营待办')}/>}
     {loading?<p className="empty" role="status">正在查询…</p>:error||!d?<p role="alert" className="empty">{error} <Button onClick={retry}>重试</Button></p>:
-      d.state==='unconfigured'?<p className="empty">本机缺少可用快照。</p>:<>
+      d.state==='unconfigured'?<div className="empty" role="status">
+        {product?'未取得吉客云商品和库存快照，请检查库存采集。':'未取得吉客云订单快照，请检查销售单采集。'}
+        <Button kind="link" onClick={()=>go({page:'trade',view:product?'stock':'orders'})}>{product?'查库存来源':'查销售单来源'}</Button>
+      </div>:<>
       {!product&&summary.coverage&&<p className="lop-explain">吉客云订单已采 {summary.coverage.days} / {summary.coverage.expected} 天 · 数据截至 {when(d.coverage_end)}
         {!summary.coverage.archive&&' · 归档待核'}{ship&&d.state==='stale'&&' · 快照已过期，仅供核对'}</p>}
       <div className="between lop-count"><span role="status">{number(d.total)} {product?'项':'单'}
-        <small>{d.observed_at?'　'+(d.state==='stale'?'历史快照':'本机快照')+' '+when(d.observed_at):'　系统账本'}</small></span>
+        {!product&&summary.start&&summary.end&&<small>　吉客云 {summary.start.slice(0,10)} 至 {summary.end.slice(0,10)}</small>}
+        <small>{d.observed_at?'　'+(d.state==='stale'?'历史快照':'账套快照')+' '+when(d.observed_at):'　系统账本'}</small></span>
         <Pager {...{offset,total:d.total,jump}}/></div>
-      {!d.rows.length?<div className="empty">{filtered?'没有匹配项，请调整筛选。':'当前范围暂无可处理记录。'}</div>:
+      {!d.rows.length?<div className="empty" role="status">
+        {filtered?'没有匹配项，请调整筛选。':product?'当前吉客云库存快照未列出商品，请核对仓库与采集范围。':'当前吉客云订单范围没有可处理记录，请核对原单状态。'}
+        {!filtered&&<Button kind="link" onClick={()=>go({page:'trade',view:product?'stock':'orders'})}>{product?'查看吉客云库存':'查看吉客云销售单'}</Button>}
+      </div>:
       <div className="table-wrap"><table aria-label={feature+'列表'}><thead><tr>{headers.map(k=><th key={k}>{k}</th>)}<th>操作</th></tr></thead>
         <tbody>{d.rows.map(r=>{
           const saved=visible.find(v=>v.code===String(r.key)||(!plan&&r.order_no&&v.order_no===r.order_no))

@@ -12,7 +12,7 @@ import React,{useState} from 'react'
 import ArchiveLink from './ArchiveLink.jsx'
 import {Button, Drawer, Tabs, Tag, money, WorkspaceContext} from './ui.jsx'
 import {api, post, useRead} from './liveApi.js'
-import {orderStatus as label,OrderLogistics,ProductSource,SourceFacts,ReviewIssues,OrderDisplayBrand,OriginalGoodsMeta} from './OrderSource.jsx'
+import {orderStatus as label,OrderLogistics,ProductSource,SourceFacts,ReviewIssues,OrderDisplayBrand,OriginalGoodsMeta,DistributionTerms} from './OrderSource.jsx'
 import NameReview,{NameDesk} from './NameReview.jsx'
 import InvoicePool from './InvoicePool.jsx'
 import SalesAttribution from './SalesAttribution.jsx'
@@ -117,7 +117,7 @@ function Source({data,filters,search,choose,session}){
    <div className="table-wrap"><table>
     <thead><tr><th>订单编号 / 网店订单号</th><th>商品 / SKU</th><th>状态</th><th>件数</th><th>商品销售金额</th></tr></thead>
     <tbody>{a.rows.map(r=><tr key={r.line_id}><td><Button kind="link" onClick={()=>choose(r)}>{r.order_no}</Button><br/>网店 {r.web_order_no||'未提供'}<br/>{r.ordered_at.slice(0,10)}</td>
-     <td>{r.client||r.source_client||(r.line_id?<Button kind="link" aria-label={'客户待核对，查看订单 '+r.order_no+' '+r.sku} onClick={()=>review(r)}>客户待核对 ›</Button>:'客户待核对')}<br/>{r.goods_name}<br/>{r.sku} {r.spec}
+     <td>{r.client||r.distribution?.client||r.source_client||(r.line_id?<Button kind="link" aria-label={'客户待核对，查看订单 '+r.order_no+' '+r.sku} onClick={()=>review(r)}>客户待核对 ›</Button>:'客户待核对')}<br/>{r.goods_name}<br/>{r.sku} {r.spec}
       <ProductSource row={r}/><OrderDisplayBrand row={r} compact/><ReviewIssues issues={r.review_issues} open={r.line_id?()=>review(r):null}/></td>
      <td><OrderLogistics compact row={r} session={session}/></td><td>{r.qty} {r.unit}</td><td>{money(r.sale_cents)}</td></tr>)}</tbody>
    </table></div>
@@ -133,6 +133,7 @@ function Source({data,filters,search,choose,session}){
 
 function StaffOrder({data,row,save}) {
  const {line,rules,rates}=data
+ const [terms]=useState(data.distribution)
  const day=row.ordered_at.slice(0,10)
  const plans=rules.filter(r=>r.sku===row.sku&&(!r.starts||r.starts<=day&&day<=r.ends))
  const [form,set]=useState(()=>({
@@ -146,6 +147,7 @@ function StaffOrder({data,row,save}) {
    <p>{line.sku} · {line.price_source} · 供货 {money(line.supply)} / 对下 {money(line.sale)}</p>
    <p>已登记，请切换至售后工单。改价、成本和开票资料由财务管理。</p></div>
  if(data.live?.stale||['5010','5020','5030','4121','4122'].includes(row.status))return <p role="alert">订单正在取消、已取消或快照超过 24 小时，暂不能登记。</p>
+ if(data.distribution_hold||terms?.token!==data.distribution?.token)return <p role="alert">{data.distribution_hold||'分销关系已变化，请刷新订单。'}</p>
  if(!plans.length)return <p className="sd-hint">该 SKU 在下单日没有适用的客户价格，请联系财务维护价目表后重新读取。</p>
  return <>
   <h3>选择已定价方案</h3>
@@ -159,7 +161,7 @@ function StaffOrder({data,row,save}) {
   {match&&(match.sale*row.qty!==row.sale_cents||!match.supply||!match.sale)&&<p role="alert" className="sd-warn">原单销售金额缺失、对下合计不符或存在零价，请由财务核实差异。</p>}
   {match&&<p className="sd-hint">{match.starts?'活动价':'基础价'} · SKU {row.sku} · 供货 {money(match.supply)} / 对下 {money(match.sale)}</p>}
   <Button kind="primary" disabled={!match||!form.platform.trim()||!form.brand.trim()||match.sale*row.qty!==row.sale_cents||!match.supply||!match.sale} onClick={()=>save('line',()=>({
-    ...form,sku:row.sku,signature:data.live.signature,supply:match.supply,sale:match.sale,confirm_variance:false
+    ...form,sku:row.sku,signature:data.live.signature,distribution_token:terms?.token,supply:match.supply,sale:match.sale,confirm_variance:false
   }))}>按方案登记订单</Button>
  </>
 }
@@ -174,8 +176,20 @@ function PricingGuide({row,p,draft}){
  </div>
 }
 
+function ReconfirmDistribution({token,line,save}){
+ const [reason,setReason]=useState('')
+ const [checked,setChecked]=useState(false)
+ return <div className="sd-hint stack">
+   <strong>复核分销关系</strong>
+   <span>{line.client} · {line.sku} · {money(line.sale)} × {line.source.qty} 件</span>
+   <label>复核依据<input value={reason} maxLength={200} onChange={e=>{setReason(e.target.value);setChecked(false)}} placeholder="填写核对依据，如合同编号"/></label>
+   <label><span><input type="checkbox" checked={checked} onChange={e=>setChecked(e.target.checked)}/> 已核对客户、商品、数量及单价。保留原核价和进项凭证，重新选择开票需求及抬头。</span></label>
+   <Button kind="primary" disabled={!checked||!reason.trim()} onClick={()=>save('distribution_rebind',()=>({review_key:token,confirmed:checked,reason:reason.trim()}))}>确认沿用原价</Button>
+ </div>
+}
+
 function priceDraftKey(data){
- return !data?.line&&data?.live?.signature&&JSON.stringify([data.live.signature,data.assignment,data.suggestion,data.customer_price_book])
+ return !data?.line&&data?.live?.signature&&JSON.stringify([data.live.signature,data.assignment,data.suggestion,data.customer_price_book,data.distribution])
 }
 
 export function Line({data,row,save,pricing,thenIncoming=false,priceInput}){
@@ -184,18 +198,25 @@ export function Line({data,row,save,pricing,thenIncoming=false,priceInput}){
  const key=priceDraftKey(data)
  const book=data.customer_price_book
  const hint=!line&&data.rights.finance?data.suggestion:null
+ // An existing assignment, formal quote or booked price always takes precedence.
+ const [terms]=useState(data.distribution)
+ const [reviewed,confirmReview]=useState(false)
+ const relation=!line&&terms?.linked&&!data.live?.stale?terms:null
+ const customer=line?.client??(data.assignment?.client||hint?.client||relation?.client||row.source_client||'')
+ const suggested=relation?.consistent&&customer===relation.client&&(!data.assignment||data.assignment.sku===row.sku)&&hint?.sale==null&&!book?.suggested
+   ?relation.price_cents:null
  const [initial]=useState(()=>({
    business_type:line?.business_type||'',confirm_variance:false,apply_costs:false,
-   client:line?.client??data.assignment?.client??hint?.client??row.source_client??'',
+   client:customer,
    brand:line?.brand??data.assignment?.brand??(hint?.brand||row.source_brand||data.source_calibration?.brand||''),
    platform:line?.platform??data.assignment?.platform??hint?.platform??row.source_platform??'',
    sku:line?.sku??data.assignment?.sku??hint?.sku??row.sku,
-   supply:yuan(line?.supply??hint?.supply),sale:yuan(line?.sale??hint?.sale),freight:yuan(line?.freight),
+   supply:yuan(line?.supply??hint?.supply),sale:yuan(line?.sale??hint?.sale??suggested),freight:yuan(line?.freight),
    packing:yuan(line?.packing),other:yuan(line?.other),note:line?.note||'',stale_ok:false
  }))
  const [p,update]=useState(()=>key&&priceInput?.current?.key===key?priceInput.current.fields:initial)
  function set(next,restoring=false){
-   if(!restoring&&book?.suggested&&p.platform.trim()!==next.platform.trim()&&
+   if(!restoring&&(book?.suggested||suggested)&&p.platform.trim()!==next.platform.trim()&&
       next.platform.trim()!==initial.platform.trim()&&next.sale===initial.sale){
      next.sale=''
    }
@@ -204,10 +225,13 @@ export function Line({data,row,save,pricing,thenIncoming=false,priceInput}){
      const rule=matchingRule(next)||pricingPreview(data,row,next).contract
      const original=next.sku.trim()===initial.sku.trim()&&next.client.trim()===initial.client.trim()
      next.supply=original?initial.supply:rule?yuan(rule.supply):''
-     next.sale=original&&(!book?.suggested||next.platform.trim()===initial.platform.trim())?initial.sale:rule?yuan(rule.sale):''
+     next.sale=original&&(!(book?.suggested||suggested)||next.platform.trim()===initial.platform.trim())?initial.sale:rule?yuan(rule.sale):''
      if(line&&next.note===initial.note&&!original)next.note=''
    }
-   if(['sku','client','brand','platform','supply','sale','note'].some(k=>p[k]!==next[k]))next.confirm_variance=false
+   if(['sku','client','brand','platform','supply','sale','note'].some(k=>p[k]!==next[k])){
+     next.confirm_variance=false
+     confirmReview(false)
+   }
    if(p.apply_costs&&['client','brand','platform','business_type','freight','packing','other'].some(k=>p[k]!==next[k]))next.apply_costs=false
    if(key&&priceInput){
      const fields={...next,confirm_variance:false,apply_costs:false,stale_ok:false}
@@ -235,14 +259,22 @@ export function Line({data,row,save,pricing,thenIncoming=false,priceInput}){
     line?.invoice_request?.status==='pending'?'开票申请待审核，请在开票池退回申请后再调整核价。':
     line?.tickets.length||line?.invoice||line?.invoice_history?.some(i=>i.issued)||line?.receivable||['5010','5020','5030','4121','4122'].includes(row.status)?
       '取消中、已取消或已有应收、售后、开票记录的明细已锁定。':''
- const locked=!!lockReason
+ const termsChanged=terms?.token!==data.distribution?.token
+ const identityConflict=terms&&(!terms.linked||(!terms.consistent&&!terms.manual_review))
+ const manual=terms&&!identityConflict&&(!(terms.source_ok??terms.consistent)||!p.sale.trim()||Number(p.sale)!==terms.price_cents/100)
+ const wrongCustomer=terms?.linked&&(p.client.trim()!==terms.client||p.sku.trim()!==terms.sku)
+ const locked=!!lockReason||termsChanged||!!identityConflict||!!data.distribution_lock
  const compact=hint&&['client','brand','platform','sku'].every(k=>initial[k])&&
     !hint.conflicts.some(issue=>/客户|品牌|平台|货号/.test(issue))
  return <>
   <div className="between ca-heading"><h3>{line?'已登记 · '+line.price_source:'核对订单价格'}</h3>
     <Button kind="link" onClick={pricing}>价目表与费率</Button></div>
+  {termsChanged?<p role="alert" className="sd-warn">分销关系已更新，请重新打开订单。</p>:
+    identityConflict?<p role="alert" className="sd-warn">{terms.state}，请先在分销客户关系中复核。</p>:
+    data.distribution_hold&&<p role="status" className="sd-warn">{data.distribution_hold}</p>}
   <fieldset className="sd-grid" disabled={!!locked} data-price-draft={key&&priceInput?true:undefined}>
     <PriceOrigin suggestion={hint} line={line} priceLabels={sourceLabels} form={p} initial={initial} reset={()=>set({...p,note:initial.note,...Object.fromEntries(['client','brand','sku','platform','supply','sale'].map(k=>[k,initial[k]])),confirm_variance:false},true)}/>
+    {line?.price_check?.sale_quote&&<small className="sd-wide">保存时引用{line.price_check.sale_quote.evidence}，供货价单独核对。</small>}
     {line?.price_check?.sale_book_revision&&<small className="sd-wide">保存时引用客户售价档案 #{line.price_check.sale_book_revision}，供货价单独核对。</small>}
     {book&&<div className="sd-wide sd-hint">
       <strong>{book.state!=='match'||['client','sku','platform'].some(k=>p[k]!==initial[k])||(p.sale&&p.sale!==yuan(book.sale))
@@ -265,7 +297,11 @@ export function Line({data,row,save,pricing,thenIncoming=false,priceInput}){
     {f('supply','供货参考价',{money:true})}{f('sale','销售价',{money:true})}
     {!line&&<PricingGuide {...{row,p}} draft={data.incoming_draft}/>}
     <LineChecks {...{data,row,p,set,matched,yuan}}/>
-    {f('note','备注',{placeholder:'修正 SKU 或改价请写明原因'})}
+    {wrongCustomer&&<small role="alert" className="sd-wide sd-warn">客户或 SKU 与分销协议不一致，请先核对归属。</small>}
+    {f('note','备注',{placeholder:manual?'填写人工复核原因':'修正 SKU 或改价请写明原因'})}
+    {manual&&<label className="sd-wide sd-warn"><span>
+      <input type="checkbox" checked={reviewed} onChange={e=>confirmReview(e.target.checked)}/> 我已核实价格差异并填写原因。仅保存本行核价，分销价核对通过后再申请开票。
+    </span></label>}
     <details className="sd-wide ca-extra" open={line?true:undefined}><summary>业务类型及内部费用{!line&&'（选填）'}</summary>
      <div className="sd-grid">{f('business_type','业务类型',{placeholder:'可选，按内部成本规则填写'})}
       {f('freight','行运费（元）',{money:true})}{f('packing','行包装费（元）',{money:true})}
@@ -273,11 +309,13 @@ export function Line({data,row,save,pricing,thenIncoming=false,priceInput}){
     <small className="sd-wide">本次保存按{rate?yuan(rate.bps)+'% 估算手续费':'未配置费率处理，手续费待填'}。运费和费用按整行填写，无费用请输入 0。改价仅保存在 ERP。</small>
     {!line&&data.live?.stale&&<label className="sd-wide"><span><input type="checkbox" checked={p.stale_ok} onChange={e=>set({...p,stale_ok:e.target.checked})}/> 已核实超过 24 小时的原始单据。同步前仅存档，暂不汇总、处理售后或申请开票</span></label>}
     {!locked&&<div className="row sd-wide">
-      <Button kind="primary" onClick={()=>save('line',()=>({...p,signature:data.live?.signature,...(hint?.signature?{prefill_signature:hint.signature}:{}),...(reuseBook?{price_book_revision:book.revision}:{}),supply:value(p.supply),sale:value(p.sale),
+      <Button kind="primary" disabled={!!wrongCustomer||!!manual&&(!reviewed||!p.note.trim())}
+        onClick={()=>save('line',()=>({...p,distribution_token:terms?.token,...(manual?{confirm_distribution:reviewed}:{}),signature:data.live?.signature,...(hint?.signature?{prefill_signature:hint.signature}:{}),...(reuseBook?{price_book_revision:book.revision}:{}),supply:value(p.supply),sale:value(p.sale),
           freight:value(p.freight,true),packing:value(p.packing,true),other:value(p.other,true)}))}>{thenIncoming?'保存核价，继续登记进项':'保存订单核价'}</Button>
     </div>}
   </fieldset>
   {locked&&<small>{lockReason}</small>}
+  {data.distribution_rebind&&!termsChanged&&<ReconfirmDistribution key={data.distribution_rebind} token={data.distribution_rebind} {...{line,save}}/>}
   {line&&<div className="sd-hint">已保存 · 销售原额 {money(data.totals.gross)} · 供货参考额 {money(data.totals.supply_total)} · 手续费 {amount(data.totals.fee)} · 预计毛利 {amount(data.totals.margin)}
     <SavedCheck line={line} detail/>
     {data.price_history?.length>0&&<details className="ca-price-log">
@@ -834,7 +872,7 @@ function SalesWorkspace({session,order,close,initial,stage='all',onCollection,ba
        return
      }
      if(['receivable','receipt_return','after','adjustment_submit','adjustment_decide','invoice_correct','invoice_review','recheck'].includes(action))window.dispatchEvent(new Event('hexu:receivables'))
-     say(({source_supplier_mapping:'供货方映射已保存在本地 ERP，未回写吉客云。',source_cost_override:'成本修正已保存在本地 ERP，未回写吉客云。',invoice_need:'开票需求已保存，未提交申请。',incoming_draft:'进项草稿已保存。可关闭窗口，价格齐了再继续核价。',incoming_draft_clear:'进项草稿已清除。',incoming_invoice:'进项票已保存，未提交下游开票。请按票号核对整票金额。',contract_price:'已保存合同价格及上下游依据。',cost_rule:'成本规则已保存。',remove_cost_rule:'已停用成本规则，历史核价不变。',alias_review:'四方品名已保存，已带入本行开票核对。',alias_remove:'映射已解除，已保留原单。',attribution:'已保存销售归属。',group_submit:'已提交归团，待独立复核。',group_decide:body.decision==='approved'?'已归团，未生成重复订单。':'已驳回归团申请。',group_release:'已解除人工归团，请核对当前排期。',
+     say(({distribution_rebind:'已复核分销关系，原价和进项凭证未变。请重新选择开票需求及抬头。',source_supplier_mapping:'供货方映射已保存在本地 ERP，未回写吉客云。',source_cost_override:'成本修正已保存在本地 ERP，未回写吉客云。',invoice_need:'开票需求已保存，未提交申请。',incoming_draft:'进项草稿已保存。可关闭窗口，价格齐了再继续核价。',incoming_draft_clear:'进项草稿已清除。',incoming_invoice:'进项票已保存，未提交下游开票。请按票号核对整票金额。',contract_price:'已保存合同价格及上下游依据。',cost_rule:'成本规则已保存。',remove_cost_rule:'已停用成本规则，历史核价不变。',alias_review:'四方品名已保存，已带入本行开票核对。',alias_remove:'映射已解除，已保留原单。',attribution:'已保存销售归属。',group_submit:'已提交归团，待独立复核。',group_decide:body.decision==='approved'?'已归团，未生成重复订单。':'已驳回归团申请。',group_release:'已解除人工归团，请核对当前排期。',
        return_submit:'已登记回库凭据，待独立复核。',return_decide:body.decision==='approved'?'已核准回库凭据，未改变库存。':'已驳回回库凭据。',
        adjustment_submit:'跨期调整已提交，等待另一位财务或管理员核准。',adjustment_decide:body.decision==='approved'?'已核准当期调整，请查看发票与应收处理进度。':'已驳回申请，原单保持不变。',receipt_return:'已登记凭证退回，请核实剩余超收或确认调整余额。',invoice_correct:'已登记更正凭证，原票已留存，请核对销项和应收。',invoice_review:'已复核原票。',invoice_withdraw:'旧申请已撤回并留档，未调用外部开票。',invoice_handoff:'已记录财务交接，尚未确认实票。',retail:'统一零售价已保存，仅 ERP 生效，未同步吉客云。',receivable:'已更新应收池，销售可按单认领。',invoice_total:'已确认整票金额。',invoice_issued:'下游实票已登记，请查看三方核对结果。',recheck:'复核已登记，今日可纳入对账。',rule:'价格已保存',rate:'费率已保存',line:'已保存核价',after:'售后工单已保存',title:'抬头已保存',invoice:data.line?.invoice_request?.status==='pending'?'审核通过，已进入待开票清单。':'财务已确认，已进入待开票清单，尚未实际开票。'})[action])
      retry()
@@ -932,6 +970,7 @@ function SalesWorkspace({session,order,close,initial,stage='all',onCollection,ba
        <div className="sd-refs"><span>订单编号　<b>{row.order_no}</b></span>
         {source.web_order_no&&<span>网店订单号　<b>{source.web_order_no}</b></span>}
         {row.ordered_at&&<span>{row.ordered_at}</span>}</div>
+       <DistributionTerms terms={data.distribution}/>
        <OriginalGoodsMeta row={{...source,sku:row.sku}} archive={!limited&&<ArchiveLink order={row.order_no} party={data.line?.client} invoice={data.line?.invoice?.in_no}/>}/>
        <ProductSource row={source} showWarehouse={false} showCategory/>
        <OrderDisplayBrand row={source} compact/>
@@ -984,6 +1023,11 @@ function SalesWorkspace({session,order,close,initial,stage='all',onCollection,ba
       {(edit||limited)&&<div className="sd-sections"><Tabs label="商品行业务" value={shownSection} onChange={switchSection} options={tabs}/>
         {!limited&&<Button kind="soft" onClick={()=>switchSection(costing?'sale':'price')}>{costing?'销售与售后':'核价与进项'}</Button>}
       </div>}
+      {data.line&&data.distribution_hold&&finance&&data.rights.finance&&['incoming','aliases','invoice','receivable'].includes(section)&&
+        <div role="status" className="sd-hint between">
+          <span>分销关系待核 · 请核对客户、结算主体和协议价</span>
+          <Button kind="soft" onClick={()=>switchSection('price')}>{data.distribution_rebind?'复核分销关系':'查看核价'}</Button>
+        </div>}
       <div className="sd-handoff-target" ref={handoffFocus} tabIndex={-1} aria-label="本单处理区域"/>
       {shownSection==='price'&&finance&&data.rights.finance&&<SourceCalibration key={row.line_id+'-'+data.version} {...{data,edit,save}}/>}
       {['incoming','aliases'].includes(section)&&finance&&<ProductInfo {...{data,row}}/>}
@@ -1037,7 +1081,7 @@ function SalesWorkspace({session,order,close,initial,stage='all',onCollection,ba
        section==='incoming'&&finance&&data.rights.finance?<IncomingInvoice {...{data,save,value,edit}}
          guard={mappingGuard} onPrice={()=>switchSection('priceIncoming')} openNames={()=>{say('');fail('');sub('aliases')}}/>:
        section==='aliases'&&data.line&&finance&&data.rights.finance?<section className="sd-section">
-        <FourNames key={data.version} line={data.line} options={data.alias_options} save={save} edit={edit&&!data.line.invoice} draftInvoice={data.incoming_draft}/>
+        <FourNames key={data.version} line={data.line} options={data.alias_options} save={save} edit={edit&&!data.line.invoice&&!data.distribution_hold} draftInvoice={data.incoming_draft}/>
         <div className="row"><Button onClick={()=>switchSection('incoming')}>查看进项票</Button>
         {data.line.invoice_need!=='none'&&<Button kind="soft" onClick={()=>switchSection('invoice')}>去财务开票</Button>}</div>
        </section>:

@@ -50,7 +50,9 @@ def record(result, code):
     return next(iter(found)) if len(found)==1 else None
 
 
-def cache(folder=ROOT, *, now=None):
+def cache(folder=None, *, now=None):
+    if folder is None:
+        folder = ROOT
     try:
         with os.fdopen(os.open(Path(folder)/FILE,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
             st=os.fstat(f.fileno())

@@ -42,13 +42,15 @@ def watches(db,auth,data,path,check=None):
         if op=='pin':db.execute('INSERT OR IGNORE INTO focus_pin VALUES(?,?)',(owner,ref))
         else:
             # Preserve today's receipt, even if only the reminder time changed.
-            if not db.execute('''INSERT INTO focus_watch(owner,token,clock,minimum,channel,binding)
-                       VALUES(?,?,?,?,?,?)
+            if not db.execute('''INSERT INTO focus_watch(owner,token,clock,minimum,channel,binding,auto_archive)
+                       VALUES(?,?,?,?,?,?,?)
                        ON CONFLICT(owner,token) DO UPDATE SET clock=excluded.clock,
                           minimum=excluded.minimum,channel=excluded.channel,binding=excluded.binding,
+                          auto_archive=COALESCE(?,focus_watch.auto_archive),archive_failures=0,
                           lease=0,attempt=''
                        WHERE focus_watch.attempt='' OR focus_watch.lease<=?''',
-                       (owner,ref,clock,threshold,channel,binding,int(time.time()))).rowcount:
+                       (owner,ref,clock,threshold,channel,binding,data.get('autoArchive',False),
+                        data.get('autoArchive'),int(time.time()))).rowcount:
                 raise server.ResponseError(409,'报告正在处理，请稍后再调整订阅')
     if op=='unpin':db.execute('DELETE FROM focus_pin WHERE owner=? AND token=?',(owner,ref))
     if op=='stop':
@@ -63,8 +65,9 @@ def watches(db,auth,data,path,check=None):
     pins=[dict(ref=t,text=q) for t,q in db.execute('SELECT token,question FROM focus_pin JOIN assistant_history USING(owner,token) WHERE owner=? ORDER BY seq DESC',(owner,))]
     return dict(**focus_worker.options(db,auth),pins=pins,watches=[dict(ref=r['token'],clock=r['clock'],minimum=r['minimum'],day=r['last_day'],
                         feishu=r['channel']=='feishu',rehearsal=r['channel']=='preview',
+                        autoArchive=bool(r['auto_archive']),archiveNote=r['archive_note'],
                         state=r['state'],checkedAt=r['checked'],note=r['note'],preview=r['preview'],
-                        unread=bool(r['last_day'] and not r['seen']),text=r['question']) for r in db.execute(sql,(owner,))])
+                        unread=bool(r['checked'] and not r['seen']),text=r['question']) for r in db.execute(sql,(owner,))])
 
 
 def staff(db,rows):
