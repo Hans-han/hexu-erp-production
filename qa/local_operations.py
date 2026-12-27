@@ -11,7 +11,7 @@ import sqlite3
 import stat
 
 import order_snapshot as snap
-from qa import jky_full_stock as stock, local_wms as wms, local_platform_after as platform_after, local_restock_evidence as restock
+from qa import jky_full_stock as stock, local_wms as wms, local_platform_after as platform_after, local_restock_evidence as restock, restock_catalog, restock_web
 
 PRODUCTS={'产品管理','绑定产品辅料管理','补货建议','全平台补货建议'}
 ORDERS={'平台订单','订单管理','自发货管理','订单规则','订单标发','运营计划','运营待办'}
@@ -206,9 +206,14 @@ def _stock(root,orders,feature,days,floor,platform=''):
     refs={k:_binding_ref(parts) for k,parts in by_sku.items()}
     demand=defaultdict(dict)
     platforms=set()
+    restored=Counter()
     interval=None
     if '补货' in feature:
-        inbound, supply_gap=restock.read(root,stamp,restock.fingerprint(catalog))
+        digest=restock.fingerprint(catalog)
+        inbound,supply_gap=restock.read(root,stamp,digest,catalog=catalog)
+        web_rows,web_summary=restock_web.read(root,catalog,digest)
+        if web_summary:
+            out['summary']['web_stock']=web_summary
         with wms._open(orders) as idx:
             meta=idx.summary
             start,end=map(snap.date_time,(meta['start'],meta['end']))
@@ -225,32 +230,45 @@ def _stock(root,orders,feature,days,floor,platform=''):
                 interval=(stop-begin).days
                 if interval>0:
                     dimension="coalesce(nullif(inventory_warehouse_name,''),warehouse_name)" if per_warehouse else "''"
+                    # Reference lookups only enrich missing fields in this read.
+                    # Never modify the original order, stock or price records.
+                    refs_auto=restock_catalog.strong_matches(root,catalog['rows'])
+                    context="goods_name,trade_sku,trade_spec,trade_unit" if refs_auto else "'','','',''"
                     sql=f"""SELECT sku,{dimension},barcode,spec,unit,coalesce(trim(source_platform),''),sum(qty),
-                        sum(CASE WHEN combo_role<>'' OR combo_sku<>'' THEN 1 ELSE 0 END)
+                        sum(CASE WHEN combo_role<>'' OR combo_sku<>'' THEN 1 ELSE 0 END),{context},count(*)
                         FROM (SELECT {idx.columns} FROM main.lines)
                         WHERE status='9090' AND ordered_at>=? AND ordered_at<? AND sku<>''
-                        GROUP BY 1,2,3,4,5,6"""
-                    for code,warehouse,barcode,spec,unit,channel,qty,combo in idx.db.execute(sql,(str(begin),str(stop))):
-                        entry=demand[code,warehouse].setdefault((barcode,spec,unit),{})
-                        entry[channel]=(qty,combo)
+                        GROUP BY 1,2,3,4,5,6,9,10,11,12"""
+                    for code,warehouse,barcode,spec,unit,channel,qty,combo,name,tsku,tspec,tunit,n in idx.db.execute(sql,(str(begin),str(stop))):
+                        key=restock_catalog.restore(refs_auto,code,name,barcode,spec,unit,tsku,tspec,tunit,combo)
+                        if key!=(barcode,spec,unit):
+                            restored[code,warehouse]+=n
+                        entry=demand[code,warehouse].setdefault(key,{})
+                        previous,old_combo=entry.get(channel,(0,0))
+                        entry[channel]=(qty+previous,combo+old_combo)
                         if channel:
                             platforms.add(channel)
                     out['summary'].update(days=interval,first=str(begin),last=str(stop-timedelta(days=1)))
             out.update(platforms=sorted(platforms))
             out['summary'].update(platform=platform,stock_scope='warehouse',cover_days=days,minimum=floor)
+            # Keep the primary status stable for existing table filters, while
+            # explaining every independent missing input before users retry.
+            blockers=[]
             if out['state']=='stale':
-                out['summary']['blocked']='库存快照超过 4 小时'
-            elif not interval or interval<1:
-                out['summary']['blocked']='没有连续、完整的下单日'
-            elif coverage and not coverage['archive']:
-                out['summary']['blocked']='归档订单尚未核齐'
-            elif snap.date_time(stamp).date()<stop:
-                out['summary']['blocked']='库存快照早于销量统计截止'
-            elif snap.date_time(stamp).date()>stop+timedelta(days=1):
-                out['summary']['blocked']='销量统计与库存快照相隔超过一天'
-
-    if '补货' in feature and not out['summary'].get('blocked') and supply_gap:
-        out['summary']['blocked']=supply_gap
+                blockers.append('库存快照超过 4 小时')
+            if not interval or interval<1:
+                blockers.append('没有连续、完整的下单日')
+            if coverage and not coverage['archive']:
+                blockers.append('归档订单尚未核齐')
+            if interval and interval>0:
+                if snap.date_time(stamp).date()<stop:
+                    blockers.append('库存快照早于销量统计截止')
+                elif snap.date_time(stamp).date()>stop+timedelta(days=1):
+                    blockers.append('销量统计与库存快照相隔超过一天')
+            if supply_gap:
+                blockers.append(supply_gap)
+            if blockers:
+                out['summary'].update(blocked=blockers[0],blockers=blockers)
 
     warehouses=defaultdict(set)
     for r in catalog['rows']:
@@ -276,7 +294,20 @@ def _stock(root,orders,feature,days,floor,platform=''):
             variants=demand.get((sku,whs[0]),{}) if unique else {}
             ident=(head['skuBarcode'],head['skuName'],head['unitName'])
             channels=variants.get(ident,{}) if len(variants)==1 and all(ident) else {}
-            if any(combo for _,combo in channels.values()):
+            scope_issue=''
+            if not same or len(parts)!=1:
+                scope_issue='同一仓库的货主或库存记录不唯一'
+            elif not sku or len(identities[sku])!=1:
+                scope_issue='货号缺失或对应多个库存 SKU'
+            elif not whs[0] or len(warehouses[whs[0]])!=1:
+                scope_issue='仓库名称缺失或对应多个仓库编号'
+            elif len(variants)>1:
+                scope_issue='同仓同货号存在多种条码、规格或单位组合'
+            elif variants and not channels:
+                fields=[name for name,a,b in zip(('条码','规格','单位'),ident,next(iter(variants))) if not a or a!=b]
+                scope_issue='库存与订单的'+'、'.join(fields)+'缺失或不一致'
+            elif any(combo for _,combo in channels.values()):
+                scope_issue='组合装需先核对套装与单件的换算关系'
                 channels={}
             if platform and platform not in channels:
                 continue
@@ -284,8 +315,26 @@ def _stock(root,orders,feature,days,floor,platform=''):
             # Platforms share one warehouse stock balance. Allocate it only once.
             breakdown=[dict(name=c,qty=v[0]) for c,v in sorted(channels.items(),key=lambda pair:(-pair[1][0],pair[0]))]
             evidence=inbound.get((head['ownerId'],head['warehouseId'],key,head['unitName']))
+            # Warehouse exports are a separate observation, never a source of
+            # authority for available stock, lead time or new purchase advice.
+            web=web_rows.get((head['ownerId'],head['warehouseId'],key))
+            if web and len(parts)==1:
+                item['web_stock']=web
+                if (web['changed'] or web['purchase_conflict']
+                        or evidence and web['purchasing']!=evidence[2]+evidence[3]):
+                    item['supply_issue']='分仓导出与原库存或在途明细不一致'
+                    evidence=None
+            purchasing=head.get('purchasingQuantity')
+            supply_conflict=bool(evidence and purchasing is not None and (
+                type(purchasing) is not int or purchasing != evidence[2]+evidence[3]))
+            if supply_conflict:
+                evidence=None
+            if type(purchasing) is int and 0<=purchasing<2**53 and len(parts)==1:
+                item['purchasing']=purchasing
+            if supply_conflict:
+                item['supply_issue']='采购在途总量与已核明细不一致'
             status=('仓库或规格待核' if not unique or (variants and not channels) else '可用库存待核' if available is None
-                    else '销售仓库待核' if (sku,'') in demand else out['summary'].get('blocked')
+                    else '销售仓库待核' if (sku,'') in demand else item.get('supply_issue') or out['summary'].get('blocked')
                     or ('无匹配销量依据' if sold is None else '该仓 SKU 未核待发、在途或交期' if evidence is None else ''))
             lead,pending,on_time,later=evidence if evidence is not None else (None,None,None,None)
             target=max(floor,(sold*(days+lead)+interval-1)//interval) if not status else None
@@ -293,6 +342,10 @@ def _stock(root,orders,feature,days,floor,platform=''):
             if qty is not None and max(target,qty)>=2**53:
                 qty=target=None
                 status='数量超出范围，需人工复核'
+            if sold is not None and restored[sku,whs[0]]:
+                item['restored_lines']=restored[sku,whs[0]]
+            if scope_issue:
+                item['scope_issue']=scope_issue
             item.update(sold=sold,platforms=sum(bool(c) for c in channels) if channels else None,channels=breakdown,
                         platform_sold=channels[platform][0] if platform else None,target=target,suggested=qty,
                         lead_days=lead,pending=pending,on_time=on_time,later=later,
@@ -301,7 +354,11 @@ def _stock(root,orders,feature,days,floor,platform=''):
             item['status']='资料冲突' if available is None or len(created)>1 else '可用不足' if available<=0 else '有可用量'
         rows.append(item)
     if '补货' in feature:
-        out['summary']['matched']=sum(r['sold'] is not None for r in rows)
+        out['summary'].update(matched=sum(r['sold'] is not None for r in rows),
+            restored_lines=sum(r.get('restored_lines',0) for r in rows),
+            restored_items=sum('restored_lines' in r for r in rows),
+            scope_pending=sum(r['status']=='仓库或规格待核' for r in rows),
+            supply_verified=sum(r['lead_days'] is not None for r in rows))
     rows.sort(key=lambda r:(-(r.get('suggested') or 0),r.get('sold') is None,-(r.get('sold') or 0),
                             r.get('available') or 0,r['sku'],r['key']))
     return rows,out
@@ -491,10 +548,17 @@ def report(root,orders,query):
             rows=[r for r in rows if r['created_at'] and (not low or low<=r['created_at'][:10])
                   and (not high or r['created_at'][:10]<=high)]
     statuses=Counter(r['status'] for r in rows)
+    stock_filter=None
+    if feature.endswith('补货建议') and out['summary'].get('web_stock',{}).get('state')=='partial':
+        visibility={'分仓导出':lambda r:'web_stock' in r,
+                    '分仓数量变化':lambda r:r.get('web_stock',{}).get('changed',False)}
+        for key,test in visibility.items():
+            statuses[key]=sum(test(row) for row in rows)
+        stock_filter=visibility.get(query.get('status'))
     warehouses=sorted({name for r in rows for name in r['warehouses'] if name})
     term=query.get('query','').strip().casefold()
     selected=[r for r in rows if (not query.get('warehouse') or query['warehouse'] in r['warehouses'])
-              and (not query.get('status') or query['status']==r['status'])
+              and (stock_filter(r) if stock_filter else (not query.get('status') or query['status']==r['status']))
               and (not term or any(term in str(r.get(k,'')).casefold() for k in (
                   'order_no','web_order_no','sku','sku_id','goods_name','spec','barcode','kind','case_id','web_sub_order_no')))]
     if feature.endswith('补货建议'):

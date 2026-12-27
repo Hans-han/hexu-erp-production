@@ -15,8 +15,9 @@ export default function ReceiptReview({period,go,tasks,stale,memory,transit=fals
  const taskID=row=>(transit?'quote-review-':'receipt-review-')+row.line_id
  const labels=transit?transitLabels:kinds
  const samples=receiptSamples&&!transit&&period.observations?.state==='ready'
- const options=samples?{...kinds,observed:'已抽查单价'}:kinds
- const counts=samples?{...period.pending_receipts,observed:period.observations.matched}:period.pending_receipts
+ const verified=period.delivery_checks?.corroborated_lines
+ const options={...kinds,...(verified>0?{corroborated:'结算金额相符'}:{}),...(samples?{observed:'已抽查单价'}:{})}
+ const counts={...period.pending_receipts,corroborated:verified,...(receiptSamples&&samples?{observed:period.observations.matched}:{})}
  // A previously selected filter must not survive when this build or snapshot lacks it.
  const [stored,change]=useState(()=>prior?.through===period.coverage_end?prior.query:{kind:'all',offset:0,q:''})
  const query=Object.hasOwn(options,stored.kind)?stored:{kind:'all',offset:0,q:stored.q}
@@ -28,6 +29,8 @@ export default function ReceiptReview({period,go,tasks,stale,memory,transit=fals
  const {offset,kind}=query
  const ok=data?.state==='ready'&&data.coverage_end===period.coverage_end&&data.start===period.start&&data.end===period.end&&
     data.offset===offset&&Array.isArray(data.rows)&&Number.isSafeInteger(data.total)&&data.total>=0&&
+    (kind!=='corroborated'||(query.q?data.total<=verified:data.total===verified)&&
+       data.rows.every(r=>r.kind==='matched'&&!r.movement))&&
     (!transit||data.total===period.differences+period.conflicts&&data.rows.length===Math.min(size,data.total-offset)&&
     data.rows.every(row=>row.kind==='conflict'||row.kind==='difference'&&Number.isSafeInteger(row.offer)&&Number.isSafeInteger(row.sale)))
  const ids=new Set(book.rows.map(r=>r.id))
@@ -55,6 +58,7 @@ export default function ReceiptReview({period,go,tasks,stale,memory,transit=fals
    </p></>:<>
   <h3>采购入库核对</h3>
   <p>按双单号和商品行核对。入库关联不确认供货价，补证待办仅自己可见。</p>
+  {kind==='corroborated'&&<p className="lop-explain">按整单核对供应商结算金额与入库剩余金额，金额相符仍须核实采购单价和进项票。</p>}
   {receiptSamples&&samples&&kind==='observed'&&<p className="lop-explain"><strong>仅开发验收</strong>
     {period.observations.api_checked_at&&<> · {period.observations.api_checked_at.slice(0,16)} 已用吉客云 API 复核 {number(period.observations.sample)} 行入库价，均未成本核算、未结算。</>}
     入库价不能代替已核算供货价，不计入送审。</p>}

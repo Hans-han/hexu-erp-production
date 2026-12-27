@@ -36,6 +36,10 @@ export function workspaceSession(session){
 }
 
 export function canVisit(session,r){
+  if(r.page==='distribution')return session.localContext==='acceptance'&&!session.full_suite&&!session.ad_scoped&&!session.ai_reader&&session.username?.toLowerCase()!=='preview'&&['admin','sales'].includes(session.role)&&['sales','my_clients','my_quotes'].every(k=>hasModule(session,k))&&!!session.desk_access?.includes('/api/sales-desk')
+  if(r.page==='auto-review')return !session.financeRehearsal&&session.localContext==='acceptance'&&!session.full_suite&&!session.ad_scoped&&!session.ai_reader&&
+    (session.role==='sales'&&canVisit(session,{page:'crosscheck'})&&hasModule(session,'sales')||canVisit(session,{page:'structure'}))
+  if(r.page==='exceptions')return !session.financeRehearsal&&canVisit(session,{page:'structure'})
   if(r.page==='structure')return session.username==='localadmin'&&session.localContext==='acceptance'&&!session.full_suite&&canVisit(session,{page:'suite'})
   if(session.role==='sales'&&r.page==='trade'&&r.view==='performance'&&!hasModule(session,'performance'))return false
   if(r.page==='suite')return canViewLogistics(session) && !!session.agent_feed && !!session.desk_access?.includes('/api/collection-desk')

@@ -1,14 +1,15 @@
 """No network: both delivery branches use only local sinks."""
 from contextlib import ExitStack, closing
 from datetime import datetime
-import json, os, tempfile, threading
+import json, os, sqlite3, tempfile, threading
 from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
-from qa import assistant_history, focus, focus_worker as worker
-import server, trade
+from qa import assistant_history, focus, focus_archive, focus_worker as worker
+import local_archive, sales_scope, server, trade
 
+RESTORE = worker.agent_brief.respond
 REPORT = {'card':{'metrics':[['订单数',5],['明细行',6],['商品件数',7],['已知销售额（元）',81.23]],
                   'source':'吉客云快照 2026-12-24 · 管理员 · 全部日期 · 全部状态 · 保密客户',
                   'rows':[['不外发明细']]},'answer':'不外发模型回答'}
@@ -45,6 +46,158 @@ class WorkerTest(TestCase):
         self.stack.enter_context(patch.object(worker,'production',return_value=True))
         self.stack.enter_context(patch.object(worker.delivery,'enabled',return_value=True))
         self.resolve = self.stack.enter_context(patch.object(worker.feishu,'target',return_value=self.target))
+
+    def archive_fixture(self):
+        self.root = server.dbpath().parent/'archive'
+        self.gen.return_value = dict(REPORT, card=dict(REPORT['card'],
+            kind='brief',title='销售订单 · 按品牌',columns=['品牌','单量'],rows=[['测试品牌',5]],
+            total=9, archive=dict(brand='测试品牌',month='2026-01',party='测试客户'),
+            coverage=dict(days=1,expected=2,missing=2,through='2026-01-01')))
+
+    def files(self, actor='localadmin'):
+        return local_archive.handle(self.root,actor,dict(action='list'))['items']
+
+    def test_archive_opt_in_and_guards(self):
+        self.archive_fixture()
+        self.assertRaises(ValueError,self.schedule,autoArchive=1)
+        self.assertRaises(ValueError,self.schedule,autoArchive=True,actor='other')
+        self.assertTrue(self.schedule()['archiveReady'])
+        self.assertFalse(self.status()['autoArchive'])
+        worker.run_due(None)
+        self.assertFalse(self.root.exists())
+        self.real_mock()
+        self.assertRaises(server.ResponseError,self.schedule,autoArchive=True)
+        self.assertFalse(self.schedule(feishu=True)['archiveReady'])
+        self.send.assert_not_called()
+
+    def test_actual_refresh_rolling_window_with_isolated_orders(self):
+        self.root = server.dbpath().parent/'archive'
+        path = self.root.parent/'fixture.sqlite3'
+        with closing(sqlite3.connect(path)) as src:
+            src.executescript("""
+                CREATE TABLE snapshot(start,end,observed_at,size);
+                INSERT INTO snapshot VALUES('2024-01-01 00:00:00','2024-01-02 23:59:59','2024-01-03 00:00:00',2);
+                CREATE TABLE lines(ordered_at,order_no,sale_cents,qty,source_brand,sku,goods_name,
+                                   spec,barcode,combo_role,goods_type,source_client);
+                INSERT INTO lines VALUES('2024-01-01 10:00:00','one',200,1,'甲牌','1','甲','','','','','甲公司'),
+                                        ('2024-01-02 10:00:00','two',300,2,'乙牌','2','乙','','','','','乙公司');
+            """)
+        self.gen.side_effect=RESTORE
+        text='昨天订单按品牌销售额'
+        plan=worker.agent_brief.parse(text,{}, {})
+        self.ref=assistant_history.history(self.auth,'save',entry=dict(text=text,plan=plan))
+        self.schedule(autoArchive=True)
+        for day,brand,client in ((2,'甲牌','甲公司'),(3,'乙牌','乙公司')):
+            now = datetime(2024,1,day,9,0,tzinfo=trade.TZ)
+            with patch.object(trade,'today',return_value=now.date()):
+                self.assertTrue(worker.process(self.db,path,now))
+                self.assertFalse(worker.process(self.db,path,now))
+            self.assertEqual(self.status()['note'],'1 单')
+            item=self.files()[0]
+            self.assertEqual((item['brand'],item['party'],item['month']),(brand,client,'2024-01'))
+        self.assertEqual(len(self.files()),2)
+        self.send.assert_not_called()
+
+    def test_archive_exact_refresh_once_per_day(self):
+        self.archive_fixture()
+        self.schedule(preview=True,autoArchive=True)
+        self.assertEqual(worker.run_due(None),1)
+        self.gen.assert_called_once()
+        self.assertTrue(self.gen.call_args[0][1]['archive'])
+        item, = self.files()
+        self.assertEqual((item['party'],item['brand'],item['month']),('测试客户','测试品牌','2026-01'))
+        self.assertIn('1/9 行', item['note'])
+        rows = local_archive.handle(self.root,'localadmin',
+            dict(action='read',id=item['id'],version=1,purpose='preview'))['rows']
+        self.assertIn(['测试品牌','5'],rows)
+        self.assertIn(['订单数','5'],rows)
+        self.assertNotIn('模型回答',str(rows))
+        self.assertIn('已存入',self.status()['archiveNote'])
+        self.assertNotIn('测试品牌',self.status()['preview'])
+        self.schedule(preview=True,autoArchive=True,minimum=1)
+        self.assertEqual(worker.run_due(None),0)
+        from datetime import timedelta
+        self.assertTrue(worker.process(self.db,None,datetime.now(trade.TZ)+timedelta(days=1)))
+        self.assertEqual(len(self.files()),2)
+        self.send.assert_not_called()
+
+    def test_archive_retry_survives_lost_ack_and_manual_edits(self):
+        self.archive_fixture()
+        self.schedule(autoArchive=True)
+        store=focus_archive.store
+        def lost(*args):
+            store(*args)
+            raise OSError('receipt lost')
+        with patch.object(focus_archive,'store',side_effect=lost):
+            self.assertEqual(worker.run_due(None),1)
+        self.assertEqual(self.status()['state'],'归档待重试')
+        self.assertEqual(worker.run_due(None),0)
+        item, = self.files()
+        local_archive.handle(self.root,'localadmin',dict(action='save',id=item['id'],
+            expected=item['updated'],batch='人工编辑',title='保留我的标题'))
+        self.gen.return_value['card']['rows']=[['不同版本',1]]
+        self.db.execute('UPDATE focus_watch SET lease=0')
+        self.db.commit()
+        self.assertEqual(worker.run_due(None),1)
+        self.assertEqual(self.status()['state'],'站内已提醒')
+        item, = self.files()
+        self.assertEqual((item['title'],item['version']),('保留我的标题',1))
+        self.send.assert_not_called()
+
+    def test_archive_failure_bounded_and_no_lost_alert(self):
+        self.archive_fixture()
+        self.schedule(autoArchive=True)
+        with patch.object(focus_archive,'store',side_effect=OSError('full')) as store:
+            for _ in range(3):
+                self.db.execute('UPDATE focus_watch SET lease=0')
+                self.db.commit()
+                self.assertEqual(worker.run_due(None),1)
+            self.assertEqual(worker.run_due(None),0)
+            self.assertEqual(store.call_count,3)
+        self.assertIn('归档失败',self.status()['archiveNote'])
+        self.assertEqual(self.status()['state'],'站内已提醒')
+        self.assertTrue(self.status()['unread'])
+        self.send.assert_not_called()
+
+    def test_no_archive_until_threshold_or_coverage(self):
+        self.archive_fixture()
+        self.schedule(autoArchive=True,minimum=7)
+        self.assertEqual(worker.run_due(None),1)
+        self.assertFalse(self.root.exists())
+        self.gen.return_value['card']['coverage']['days']=0
+        self.gen.return_value['card']['metrics']=[['订单数',None]]
+        self.db.execute("UPDATE focus_watch SET last_day=''")
+        self.db.commit()
+        self.assertEqual(worker.run_due(None),1)
+        self.assertEqual(self.status()['state'],'等待数据')
+        self.assertTrue(self.status()['unread'])
+        self.assertFalse(self.root.exists())
+
+    def test_sales_archive_private_and_revoked_mid_run(self):
+        self.archive_fixture()
+        server.maintain_user(self.db,'amy','local-tests-only-123','sales')
+        user=dict(self.db.execute("SELECT id,name,'sales' role,0 ad_scoped FROM erp_users WHERE name='amy'").fetchone())
+        self.auth=user,sales_scope.for_user(self.db,user,orders=True)
+        self.ref=assistant_history.history(self.auth,'save',entry=dict(text='测试订单',plan={}))
+        self.assertTrue(self.schedule(autoArchive=True)['archiveReady'])
+        self.assertEqual(worker.run_due(None),1)
+        actor='sales:'+str(user['id'])
+        self.assertEqual(len(self.files(actor)),1)
+        self.assertFalse(self.files())
+        self.ref=assistant_history.history(self.auth,'save',entry=dict(text='新的报告',plan={}))
+        self.schedule(autoArchive=True)
+        def restrict(grant):
+            self.db.execute('INSERT OR REPLACE INTO staff_sales_modules VALUES(?,?,1)',
+                            (user['id'],json.dumps(['sales','order_assistant',grant])))
+            self.db.commit()
+            return self.gen.return_value
+        self.gen.side_effect=lambda *args:restrict('orders_excel')
+        self.assertEqual(worker.run_due(None),1)
+        self.assertRaises(server.ResponseError,self.schedule,autoArchive=True)
+        restrict('materials')
+        self.assertRaises(server.ResponseError,self.schedule,autoArchive=True)
+        self.assertEqual(len(self.files(actor)),1)
+        self.send.assert_not_called()
 
     def test_missing_period_is_not_a_zero_sale(self):
         self.schedule(preview=True)

@@ -15,7 +15,7 @@ import os
 from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from qa import jky_month as month
+from qa import jky_month as month, order_line_identity
 from jky_local_catalog import ROOT
 import order_snapshot as snap
 from sales_amounts import _parse_cents
@@ -38,6 +38,7 @@ def read(file,*,optional=()):
                     raise ValueError('请使用销售单合并货品导出')
             else:
                 values=dict.fromkeys(fields,'')
+                if '商品行 ID' not in selected.values():values.pop('商品行 ID',None)
                 for cell in row:
                     col=cell.get('r','').rstrip('0123456789')
                     if col in selected:
@@ -73,20 +74,19 @@ def known(folder):
             shipping[info['order_no']]=info
         for row in part['rows']:
             sources[row['line_id']]=row
-    index=collections.defaultdict(list)
-    for r in sources.values(): index[row_key(r)].append(r)
-    return index,shipping
+    return order_line_identity.Index(sources.values()),shipping
 
 
 def parse(file,start,end,folder,*,strict=False,quarantine=None):
     reference,shipping=known(folder)
     orders,rows,seen={},[],collections.Counter()
+    resolved=[]
     excluded=set()
     if quarantine is not None:
         for v in read(file):
             qty=Decimal(v['数量'])
             if qty<=0 or qty!=int(qty):excluded.add(snap._text(v['订单编号']))
-    for v in read(file):
+    for v in read(file,optional=order_line_identity.OPTIONAL):
         no=snap._text(v['订单编号'])
         web=snap._single_number(v['网店订单号'])
         status=STATUS[v['订单状态'].replace('-','')]
@@ -115,21 +115,33 @@ def parse(file,start,end,folder,*,strict=False,quarantine=None):
             source_logistics=snap._label(v['物流状态']),source_dispatch=snap._label(v['发货单状态']),
             company='',due_cents=_parse_cents(v['应收合计']))
         if orders.setdefault(no,info)!=info: raise ValueError('同一订单重复表头不一致')
+        record.update(order_line_identity.details(v))
+        supplied=v.get('商品行 ID','')
+        if '商品行 ID' in v and not supplied:
+            raise ValueError('商品行 ID 列不能部分留空')
+        old=reference.resolve(record,supplied)
+        if old and not start<=old['ordered_at']<=end:
+            if supplied: raise ValueError('商品行 ID 的下单时间超出导出范围')
+            old=None
+        if old:seen[old['line_id']]+=1
+        resolved.append((old,supplied))
         rows.append(record)
-        seen[row_key(record)]+=1
     seq=collections.Counter()
-    for r in rows:
-        key=row_key(r)
-        prior=reference.get(key,[])
-        if len(prior)==seen[key]==1 and (not prior[0]['web_order_no'] or prior[0]['web_order_no']==r['web_order_no']):
-            old=prior[0]
-            if start<=old['ordered_at']<=end and (not r['ordered_at'] or old['ordered_at']==r['ordered_at']):
-                r['ordered_at']=old['ordered_at']
-                r['line_id']=old['line_id']
-                for field in ('barcode','source_client','source_platform','source_brand','source_salesperson','web_sub_order_no'):
-                    r[field]=old.get(field,'')
-        if not r.get('line_id'):
-            identity=json.dumps([key,r['web_order_no'],r['spec'],r['gift']])
+    for r,(old,supplied) in zip(rows,resolved):
+        if old and seen[old['line_id']]==1:
+            r['ordered_at']=old['ordered_at']
+            r['line_id']=old['line_id']
+            for field in ('barcode','unit','source_client','source_platform','source_brand','source_salesperson','web_sub_order_no'):
+                if not r.get(field):r[field]=old.get(field,'')
+        elif supplied:
+            raise ValueError('同一商品行 ID 被多条销售明细引用')
+        else:
+            # Local IDs for rows without verifiable source links. Include available
+            # sub-order and product evidence so reordering variants cannot swap IDs.
+            fields=[row_key(r),r['web_order_no'],r['spec'],r['gift']]
+            detail=[r.get(k,'') for k in order_line_identity.DETAILS.values()]
+            if any(detail): fields.append(detail)
+            identity=json.dumps(fields)
             seq[identity]+=1
             r['line_id']=snap.source_key('jackyun.sale.export',identity,str(seq[identity]))
     grouped=collections.defaultdict(list)

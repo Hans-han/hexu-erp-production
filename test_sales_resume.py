@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import order_snapshot as snap
+import sales_delivery
 import sales_reader as reader
 from test_order_reader import sample, reply
 
@@ -49,7 +50,7 @@ class SalesResume(unittest.TestCase):
         self.calls.append(params)
         assert len(self.calls)<=20 and params['pageSize']<=200
         assert params['scrollId']==('PRIVATE-CURSOR' if params['pageIndex'] else '')
-        assert set(params['fields'].split(','))==set(snap.FIELDS)
+        assert set(params['fields'].split(','))==set(snap.FIELDS) | set(sales_delivery.FIELDS)
         rows=[r for r in self.records if params['startModified']<=r['gmtModified']<=params['endModified']]
         start=params['pageIndex']*params['pageSize']
         meta={'totalResults':len(rows)} if self.totals else {}

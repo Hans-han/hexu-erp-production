@@ -69,7 +69,8 @@ def _load(who, *, aggregate=False):
     if os.environ.get('ERP_REBATE_AGENT_ID', '').strip() and feed.get('agent_id', feed.get('agent')) is None:
         raise ValueError('日报缺少代理商归属')
     live_compact_ads.project(feed)  # Validate dates, identities, unique account-days and safe totals.
-    return str(feed.get('agent_id') or feed.get('agent') or ''), feed['days']
+    days = {d: list(agent_feed.ownership_rows(rows)) for d, rows in feed['days'].items()}
+    return str(feed.get('agent_id') or feed.get('agent') or ''), days
 
 
 def _editable(who, agency):
@@ -313,6 +314,8 @@ def _balance(meta, evidence, synced, day, now):
 
 def _yesterday(row, day, now):
     values = dict(grant=None, bid_balance_cents=None, monitor_observed_at=None, roi2_split_issue=None)
+    if qc_spend.local_fangzhou(row):
+        return values
     try:
         observed = datetime.fromisoformat(row.get('monitor_observed_at'))
         if (observed.utcoffset() != timedelta(hours=8) or observed > now
@@ -354,6 +357,10 @@ def _details(row, split, day, now):
     cost = row['cost_cents']
     bid, bid_grant = row.get('bid_cents'), row.get('bid_grant_cents')
     bill_grant, bill_paid = row.get('bill_grant_mf'), row.get('bill_non_grant_mf')
+    if qc_spend.local_fangzhou(row):
+        # The local totals-only export cannot validate any older split, bid
+        # or wallet observation, even when its amount coincides exactly.
+        split = bid = bid_grant = bill_grant = bill_paid = None
     for v in (bid, bid_grant, bill_grant, bill_paid):
         if v is not None:
             agent_feed._require_safe_cents(v, '千川分项金额')
@@ -416,12 +423,18 @@ def _ad_row(account_id, history, dates, evidence, now, materials, *, observation
     yesterday = costs[-1]
     previous = costs[-2] if len(costs) >= 2 else None
     complete = sum(v is not None for v in costs)
-    return dict(account_id=account_id, customer=owner['customer'], company_id=owner['company_id'],
+    pending = {day: amount for day, rec, amount in zip(dates, history, costs) if rec and rec['mismatch']}
+    mismatch = any(r['mismatch'] for r in actual)
+    changed = len({r['company_id'] for r in actual}) > 1
+    # Preserve account source totals. Never compare two owners' daily spend.
+    comparable = (None not in (previous, yesterday) and not any(r['mismatch'] for r in history[-2:])
+                  and history[-1]['company_id'] == history[-2]['company_id'])
+    return dict(account_id=account_id, customer='归属待核' if owner['mismatch'] else owner['customer'],
+                company_id=owner['company_id'], pending_days=list(pending), pending_cents=_total(pending.values()),
                 name=owner['advertiser_name'], latest=details[-1], yesterday_cents=yesterday,
                 previous_cents=previous,
-                diff_cents=None if None in (previous, yesterday) else yesterday - previous,
-                mismatch=any(r['mismatch'] for r in actual),
-                changed=len({r['company_id'] for r in actual}) > 1,
+                diff_cents=yesterday - previous if comparable else None,
+                mismatch=mismatch, changed=changed,
                 obsolete=any(d.get('obsolete') for d in details),
                 standard_issues={day:d['standard_split_issue'] for day,d in zip(dates,details)
                                  if d.get('standard_split_issue')},
@@ -438,6 +451,7 @@ def _runway(row, balance, owner_ok):
     row['threshold_cents'] = None if total is None else (total * 2 + 3) // 7
     row['alert'] = None
     if not owner_ok or row['mismatch'] or row['changed']:
+        row['avg_cents'] = row['threshold_cents'] = None
         status = '核对归属'
     elif total is None:
         status = '缺日报'

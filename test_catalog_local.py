@@ -40,3 +40,23 @@ class Catalog(unittest.TestCase):
  def test_quote_errors(self):
   self.assertEqual(reader.page(lambda *_:dict(code=0,msg='未查询到符合条件的报价单或报价单货品'),reader.QUOTE,{}),([] ,{}))
   with self.assertRaises(ValueError):reader.page(lambda *_:dict(code=0,msg='failed'),reader.QUOTE,{})
+
+class ReadTransport(unittest.TestCase):
+ def test_catalog_requests_are_fixed_origin_bounded_and_metered(self):
+  from unittest.mock import patch
+  from qa import jky_budget as meter
+  with patch.object(reader.api,'gateway') as gateway,patch.object(reader.api,'_body',return_value=b'x'),patch.object(meter,'budget',return_value=dict(day='2026-12-27')) as budget,patch.object(meter,'check',side_effect=lambda _,doc,day:doc):
+   reply=gateway.return_value.getresponse.return_value
+   reply.status=200
+   reply.getheader.side_effect=lambda k,default:default
+   reply.read.return_value=b'{"code":200,"result":{"data":[]}}'
+   self.assertEqual(reader._read({},reader.QUOTE,{},history=True)['code'],200)
+   budget.assert_called_once_with(reader.ROOT,action='reserve',history=True)
+   self.assertEqual(gateway.return_value.request.call_args.args[:2],('POST',reader.api.PATH))
+   reply.status=302
+   with self.assertRaises(OSError):reader._read({},reader.QUOTE,{})
+   reply.status=200
+   for raw in (b'',b'{"code":200,"code":200}',b'{"value":NaN}'):
+    reply.read.return_value=raw
+    with self.assertRaises(ValueError):reader._read({},reader.QUOTE,{})
+   with self.assertRaises(ValueError):reader._read({},'oms.customerQuotation.add',{})

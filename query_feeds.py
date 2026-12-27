@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from agent_feed import ownership_rows
 from decimal import Decimal
 import re
 from typing import Any, Dict, List, Tuple
@@ -179,7 +180,9 @@ def advertising(
             continue
         matched = False
         day_cost = 0
-        for r in day_rows:
+        for r in ownership_rows(day_rows):
+            if r["mismatch"]:
+                r = dict(r, customer="归属待核", company_id="")
             if q_lower and not (
                 q_lower in r["customer"].lower()
                 or q_lower in r["advertiser_name"].lower()

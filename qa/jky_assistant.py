@@ -210,6 +210,11 @@ def preview_intent(text):
 def request(env,method):
     auth=access(env,method)
     payload=server.parse_json(env,max_size=4096)
+    if 'nav' in payload:
+        from qa import agent_navigation
+        result=agent_navigation.respond(auth,payload,env)
+        access(env,method,auth)
+        return 200,server.json_bytes(result),'application/json',[('Cache-Control','private, no-store')]
     if 'focus' in payload and (os.getenv('ERP_LOCAL_CONTEXT')=='acceptance' or full_runtime.automation()):
         if full_runtime.automation() and payload.get('focus') not in ('pin','unpin','tick','schedule','seen','stop','list'):
             raise server.ResponseError(403,'正式报表仅允许配置本人订阅')
@@ -231,7 +236,13 @@ def request(env,method):
         return 200,server.json_bytes(result),'application/json',[('Cache-Control','private, no-store')]
     if ('message' in payload and os.getenv('ERP_LOCAL_CONTEXT')=='acceptance' and not full_runtime.enabled()
             and ('brief' not in payload or payload['brief']=='ask')):
-        from qa import agent_finance
+        from qa import agent_finance, agent_review
+        mode=agent_review.intent(payload['message'])
+        if mode:
+            path,proxy=env['hexu.real_agent']
+            result=agent_review.respond(path,auth,payload,mode,proxy,lambda: access(env,method,auth))
+            access(env,method,auth)
+            return 200,server.json_bytes(result),'application/json',[('Cache-Control','private, no-store')]
         view=agent_finance.intent(payload['message'])
         if view:
             agent_finance.authorize(auth)
@@ -265,7 +276,19 @@ def request(env,method):
         return 200,server.json_bytes(result),'application/json',[('Cache-Control','private, no-store')]
     if 'batch' in payload:
         from qa import agent_brand
-        if payload['batch'] in ('handoff','resolve'):
+        if payload['batch']=='review':
+            from qa import agent_review
+            result=agent_review.selection(env['hexu.real_agent'][0],auth,payload)
+        elif payload['batch']=='ad_excel':
+            from qa import agent_ad_excel
+            result=agent_ad_excel.read(auth,payload)
+        elif payload['batch']=='ad_status':
+            if (set(payload)!={'batch'} or auth[0]['role']!='admin' or auth[1] is not None
+                    or auth[0]['ad_scoped'] or not server.business_desks.allowed(auth[0],server.business_desks.MONITOR)):
+                raise server.ResponseError(403,'当前账号无法查看采集状态')
+            import qc_intraday
+            result=qc_intraday.status()
+        elif payload['batch'] in ('handoff','resolve'):
             from qa import agent_tasks
             result=agent_tasks.update(env['hexu.real_agent'][0],auth,payload,lambda:access(env,method,auth))
         else:

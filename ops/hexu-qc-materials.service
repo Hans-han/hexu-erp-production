@@ -1,6 +1,7 @@
 [Unit]
 Description=Collect verified Qianchuan video spend for the previous Beijing day
 After=hexu-agent-report.service network-online.target
+Wants=hexu-agent-report.service
 ConditionPathExists=/etc/hexu-qianchuan/video.json
 ConditionPathExists=/etc/hexu-qianchuan/video.env
 
@@ -10,7 +11,7 @@ User=hexu-qianchuan
 WorkingDirectory=/opt/hexu-erp-training/current
 EnvironmentFile=/etc/hexu-qianchuan/video.env
 Environment=PYTHONNOUSERSITE=1 ERP_AGENT_FILE=/var/lib/hexu-agent-reports/daily.json ERP_QC_MATERIAL_FILE=/var/lib/hexu-agent-reports/video/spend.json
-ExecStart=/usr/bin/python3 -B qc_material_collect.py --config /etc/hexu-qianchuan/video.json --collect
+ExecStart=/usr/bin/python3 -B qc_material_collect.py --config /etc/hexu-qianchuan/video.json --collect --missing-only
 TimeoutStartSec=16min
 UMask=0077
 NoNewPrivileges=true

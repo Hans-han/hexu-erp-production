@@ -152,7 +152,7 @@ def profit(feed, data, *, contract_db=None):
     elif has_acc:
         selected = {str(raw_acc).strip()}
 
-    all_rows = ((d, r) for d, rows in sorted(days.items()) for r in rows if r.get("advertiser_id"))
+    all_rows = ((d, r) for d, rows in sorted(days.items()) for r in agent_feed.ownership_rows(rows) if r.get("advertiser_id"))
     call_data = dict(data)
     is_auto = call_data.get("algorithm") == "auto_2026"
     provided = [k for k in _DATE_KEYS if call_data.get(k) not in (None, "")]

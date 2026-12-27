@@ -56,6 +56,26 @@ def _enabled():
     return bool(os.getenv('ERP_EMPLOYEE_REPORTS') == '1' and links._config() and delivery.enabled())
 
 
+def _daily_ready(summary, who):
+    """Wait for optional inputs only for selected subscribers, without granting access."""
+    if summary.get('total_cents') is None:
+        return False
+    required = {s.strip() for s in os.getenv('ERP_QC_DAILY_REQUIRE','').split(',') if s.strip()}
+    users = {s.strip() for s in os.getenv('ERP_QC_DAILY_REQUIRE_USERS','').split(',') if s.strip()}
+    if not required or (users and who['name'] not in users):
+        return True
+    fields = {
+        'standard': ('standard_cents','promotion_cents'),
+        'full_video': ('full_first_cents','full_quality_cents'),
+        'materials': ('promotion_cents','first_cents','quality_cents','overlap_cents'),
+        'split': ('grant_cents','non_grant_cents','standard_grant_cents','standard_non_grant_cents'),
+    }
+    if not required <= fields.keys():
+        raise ValueError('日报必备项目设置无效')
+    return (summary.get('mismatch_accounts') == 0 and
+            all(summary.get(k) is not None for group in required for k in fields[group]))
+
+
 def _can_report(db, who):
     return (agent_read.report_allowed(who, False)
             and staff_modules.permits(staff_modules.selection(db, who), '/api/report-delivery', {}, {}))
@@ -142,7 +162,7 @@ def _report_status(db, uid, binding, kind, daily_time):
         return dict(detail, status='closed', message='本期自动检查已结束，未查到发送回执，请在 ERP 核对。')
     if checked:
         hints = dict(changed='数据已更新，与已发日报不一致，暂缓发送 Excel，请在 ERP 核对。',
-                     waiting='昨日消耗尚未报齐，等待下次检查。', unavailable='报表读取异常，请核对数据同步。',
+                     waiting='昨日日报所需数据尚未报齐，等待下次检查。', unavailable='报表读取异常，请核对数据同步。',
                      blocked='本次未发送，请核对账号、权限、绑定和推送配置。')
         if checked[1] in hints:
             return dict(detail, status=checked[1], message=hints[checked[1]])
@@ -401,7 +421,7 @@ def _deliver(db, uid, kind, when, expected_binding=None, daily=None):
                     return 'waiting'
                 snapshot = ad_monitor._day_snapshot(db, who, today - ONE, when)
                 summary = ad_monitor._day_totals(today - ONE, when, snapshot)
-                if summary['total_cents'] is None:
+                if not _daily_ready(summary, who):
                     return 'waiting'
                 hashes = {delivery._fingerprint(delivery.render(card(summary,legacy_day_comparison=legacy)))
                           for legacy in (False,True)}
@@ -419,7 +439,7 @@ def _deliver(db, uid, kind, when, expected_binding=None, daily=None):
                 s = ad_monitor.summary(db, who, kind, today.isoformat())
             if s['start'] != start or s['kind'] != kind:
                 raise ValueError('报表周期不一致')
-            if kind == 'day' and s['total_cents'] is None:
+            if kind == 'day' and not _daily_ready(s, who):
                 return 'waiting'
             message, end = card(s), s['end']
 

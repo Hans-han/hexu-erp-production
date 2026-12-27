@@ -67,7 +67,11 @@ export async function salesJourney({w,query,find,inp,press,until,wait,close,resp
   suggested.querySelector('button').click()
   const field=label=>Array.from(document.querySelectorAll('dialog.sales-desk[open] label')).find(el=>el.firstChild?.textContent===label)?.querySelector('input')
   await until(()=>field('下游客户'),'自动预填核价')
-  const filled=()=>['下游客户','品牌','销售平台','核对 SKU','采购价','销售价'].map(k=>field(k).value)
+  const filled=()=>['下游客户','品牌','销售平台','核对 SKU','供货参考价','销售价'].map(k=>{
+    const input=field(k)
+    assert.ok(input,'核价字段缺失：'+k)
+    return input.value
+  })
   const expected=['青禾优选','澄光护理','店铺直销','CH-050','56.00','98.00']
   assert.deepEqual(filled(),expected)
   await inp(field('下游客户'),'其他客户')

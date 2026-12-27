@@ -162,7 +162,7 @@ def _summary(path,stamp):
     start,end,coverage,eligible,rows = _orders(path,refs,active)
     unpaired = _unpaired(rows,refs)
     repeats = Counter(source._key(r) for r in rows if r['gift']!=1)
-    checks = refs._replace(quotes={},api={})
+    checks = refs._replace(quotes={},api={},archive={})
     valid = None
     counts = Counter()
     exceptions = []

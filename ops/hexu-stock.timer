@@ -1,0 +1,10 @@
+[Unit]
+Description=Read-only Jackyun inventory delta and active SKU verification
+
+[Timer]
+OnCalendar=*-*-* 00,04,08,12,16,20:05:00 Asia/Shanghai
+Persistent=false
+Unit=hexu-stock.service
+
+[Install]
+WantedBy=timers.target

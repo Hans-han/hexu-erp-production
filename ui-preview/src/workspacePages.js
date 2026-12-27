@@ -1,7 +1,7 @@
 // Only stable module names go in the URL. Account filters and order lines stay in memory.
 const paths={
-  structure:'structure',
-  my_clients:'my-clients',my_quotes:'my-quotes',repurchase:'repurchase',sales_follow:'sales-follow',my_products:'sales-products',crosscheck:'sales-check',archive:'materials',names:'invoice-names',staff:'staff',settings:'settings',helper:'assistant',model:'ai-settings',
+  structure:'structure', exceptions:'exceptions','auto-review':'auto-review',
+  distribution:'distribution-customers',my_clients:'my-clients',my_quotes:'my-quotes',repurchase:'repurchase',sales_follow:'sales-follow',my_products:'sales-products',crosscheck:'sales-check',archive:'materials',names:'invoice-names',staff:'staff',settings:'settings',helper:'assistant',model:'ai-settings',
   feishu:'feishu','feishu-setup':'feishu-setup',contracts:'rebate-contracts',products:'product-library'
 }
 const deskParents={'sales-desk':'trade','ad-monitor':'ads','collection-desk':'finance'}

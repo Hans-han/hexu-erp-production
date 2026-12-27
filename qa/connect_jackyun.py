@@ -76,7 +76,7 @@ def preflight(*, window=False):
     except (OSError,ValueError,KeyError,TypeError):
         raise ValueError('请先确认本机的五笔抽查订单') from None
     # No credentials or HTTP request. Check the official TLS endpoint before opening Keychain.
-    with closing(http.client.HTTPSConnection(audit.api.HOST,timeout=8)) as gateway:
+    with closing(audit.api.gateway(8)) as gateway:
         gateway.connect()
 
 

@@ -9,6 +9,7 @@ import {salesNames} from './salesModuleLabels.js'
 import {catalogue,filterRows,salesDesk} from './structureModel.js'
 import './structure.css'
 
+const SalesGapReview=React.lazy(()=>import('./SalesGapReview.jsx'))
 const ReceiptReview=React.lazy(()=>import('./ReceiptReview.jsx'))
 
 const tabs=[['flow','业务流程'],['modules','功能目录'],['data','数据与后台'],['roles','岗位权限']]
@@ -173,6 +174,7 @@ function TransitQuotes({req,period,memory,go,hidden}){
 function FinanceEvidence({orders,go,hidden,memory}){
  // Sources mounts only on the administrator's data tab. No report load on home or workflow pages.
  const [review,openReview]=useState(memory.receiptOpen===orders.coverage_end)
+ const [gapsOpen,toggleGaps]=useState(memory.gapsOpen===orders.coverage_end)
  const req=useRead('/api/local-finance-evidence',{auto:true})
  const transit=useRead('/api/local-transit-quotes',{auto:true})
  const d=req.data
@@ -186,6 +188,14 @@ function FinanceEvidence({orders,go,hidden,memory}){
     {d.start} 至 {d.end} · 完单非赠品 {number(d.lines)} 行 · 已核价 {number(d.priced)} 行 · 已登记进项 {number(d.registered)} 行
     {(d.stale||req.stale)&&' · 数据已过期，仅供核对'}
   </Note>
+  {(d.zero_amount>0||['web','api'].includes(d.quote_source)&&(d.customer_missing>0||d.no_offer>0))&&<>
+    <Button kind="soft" aria-expanded={gapsOpen} onClick={()=>{memory.gapsOpen=gapsOpen?null:d.coverage_end;toggleGaps(!gapsOpen)}}>
+     {gapsOpen?'收起客户与报价缺项':'查客户与报价缺项'}
+    </Button>
+    {gapsOpen&&<React.Suspense fallback={<p role="status">正在读取缺项…</p>}>
+      <SalesGapReview key={[d.coverage_end,d.zero_amount,d.customer_missing,d.no_offer].join('/')} period={d} {...{go,memory}} stale={req.stale||d.stale}/>
+    </React.Suspense>}
+  </>}
   {d.pending_receipts?.state==='ready'&&<>
     <Button kind="soft" aria-expanded={review} onClick={()=>{memory.receiptOpen=review?null:orders.coverage_end;openReview(!review)}}>{review?'收起采购核对':'逐单查采购入库'}</Button>
     {review&&<React.Suspense fallback={<p role="status">正在读取采购关联…</p>}>

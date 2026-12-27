@@ -9,6 +9,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import qc_collect as qc
+import oauth_profile
 from test_qc_collect import FakeResponse, _make_bid
 
 
@@ -91,6 +92,69 @@ class StandardReport(unittest.TestCase):
             self.assertEqual(row['roi2_cost'],400)
             self.assertEqual(row['standard_issue'],'unavailable')
             self.assertNotIn('standard_cents',row)
+
+    def many(self, fail=None):
+        ids = list(range(1001, 1128))
+        self.config = dict(account_ids=list(map(str, ids)), unit='fen', require_all=True)
+        self.called = []
+        def api(path, params):
+            if path == '2/agent/advertiser/select':
+                page = params['page']
+                return dict(advertiser_ids=ids[(page-1)*100:page*100],
+                            page_info=dict(page=page,total_number=len(ids),total_page=2))
+            if path == '2/agent/adv/bidding/list/query':
+                batch = json.loads(params['filtering'])['advertiser_ids']
+                return dict(data=[_make_bid(90,aid) for aid in batch],
+                            page_info=dict(has_more=False,cursor=0))
+            if path == '2/agent/adv/cost_report/list/query':
+                return dict(list=[],page_info=dict(page=1,total_number=0))
+            self.assertEqual(path, PATH)
+            aid = params['advertiser_id']
+            self.called.append(aid)
+            if aid == fail:
+                raise qc.CollectError('failure')
+            return dict(advertiser_id=aid,date=DAY,stat_cost=aid-1001)
+        return api
+
+    def test_three_batches_do_not_round_or_omit_zero(self):
+        api = self.many()
+        snap = qc.fetch_day(DAY,90,api,standard_report=self.config)
+        self.assertEqual(self.called, list(range(1001,1128)))
+        self.assertEqual([r['standard_cents'] for r in snap['bids']],list(range(127)))
+        self.assertEqual(qc.standard_coverage(snap,self.config),dict(
+            accounts=127,requested=127,verified=127,batches=3,all_accounts=True,owner_conflicts=0))
+        snap['bills'] = [dict(adv_id=1001,company_id=999,first_agent_id=90,attribution_date=DAY)]
+        self.assertEqual(qc.standard_coverage(snap,self.config)['verified'],126)
+
+    def test_late_failure_preserves_previous_daily_file(self):
+        api = self.many()
+        original = qc.fetch_day(DAY,90,api,standard_report=self.config)
+        qc.save_day_snapshot(self.state,original)
+        target = self.state/'days'/(DAY+'.json')
+        before = target.read_bytes()
+        api = self.many(fail=1125)
+        def http(method,path,params,*args,**kwargs):
+            return api(path,params)
+        with patch.object(qc.mo,'_PROFILE',oauth_profile.get_profile('qianchuan')), \
+                patch.object(qc,'_load_agent_config',return_value=(90,self.config)), \
+                patch.object(qc,'_get_valid_access_token',return_value='fixture'), \
+                patch.object(qc,'_verify_agent_authorization'), patch.object(qc,'_http_call',side_effect=http):
+            with self.assertRaisesRegex(qc.CollectError,'未替换'):
+                qc.run_collect(DAY,state_dir=self.state,min_request_interval=0)
+        self.assertEqual(self.called,list(range(1001,1126)))
+        self.assertEqual(target.read_bytes(),before)
+        self.assertFalse((target.parent/'history').exists())
+
+    def test_require_all_stops_on_a_new_account_before_supplemental_calls(self):
+        api = self.many()
+        self.config['account_ids'].pop()
+        with self.assertRaisesRegex(qc.CollectError,'未覆盖'):
+            qc.fetch_day(DAY,90,api,standard_report=self.config)
+        self.assertFalse(self.called)
+        for cfg in (dict(self.config,require_all='true'),
+                    dict(self.config,account_ids=list(map(str,range(1,202))))):
+            with self.assertRaises(qc.CollectError):
+                qc._standard_config(cfg)
 
     def test_secure_config_and_http_get_only(self):
         cfg=self.state/'agent.json'

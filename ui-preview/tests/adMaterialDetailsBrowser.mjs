@@ -25,6 +25,12 @@ try{
  for(const [key,card] of [['first',first],['quality',quality]]){
   await card.click()
   const details=page.locator('.ab-chart')
+  if(evidence.promotion_reference){
+   await page.getByRole('region',{name:'同日参考占比'}).waitFor()
+   await page.getByRole('table',{name:key==='first'?'方舟首发素材明细':'方舟千川优质素材明细'}).waitFor()
+   assert.match(await page.locator('.am-filters').textContent(),new RegExp('匹配 '+evidence[key+'_rows']+' 条'))
+   continue
+  }
   await details.getByRole('heading',{name:'素材消耗占比',exact:true}).waitFor()
   if(evidence.state==='ready'){
    const amount=(evidence[key+'_cents']/100).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})

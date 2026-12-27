@@ -167,6 +167,24 @@ class LocalFinanceTest(unittest.TestCase):
         self.assertEqual(['模拟客户'], fin.customer_directory(self.history, '11')['names'])
         self.assertEqual([], fin.customer_directory(self.history, '12')['names'])
 
+    def test_nullable_directory_metadata_still_checks_role_and_company(self):
+        def directory(method, params, *args, **kwargs):
+            payload=self.reply(method, params, *args, **kwargs)
+            if method==api.CONTACTS:
+                payload['result']['pageInfo']=None
+                payload['result']['data'][0].update(changes)
+            return payload
+        self.api.side_effect=directory
+        changes={}
+        self.assertEqual(self.collect()['customer_balance'],1)
+        for changes,flag in [({'role':'3'},'role_mismatches'),({'companyInfoList':[]},'missing_affiliations')]:
+            result=self.collect()
+            self.assertEqual((result['customer_balance'],result['supplier_balance']),('validation','validation'))
+            report=fin._read_json(self.root/'finance-check.json')
+            self.assertTrue(report['contacts1']['null_page_info'])
+            self.assertEqual(report['contacts1'][flag],1)
+            self.assertNotIn('DO-NOT-KEEP',str(report))
+
     def test_scope_fails_closed(self):
         for params in [dict(pageIndex=1, pageSize=20), dict(pageIndex=0, pageSize=20, other=''),
                        dict(pageIndex=False, pageSize=20), dict(pageIndex=0, pageSize=21)]:

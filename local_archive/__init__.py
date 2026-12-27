@@ -1,7 +1,7 @@
 """Offline, actor-scoped document storage. No network, OCR, or filesystem paths from clients."""
 import base64
 import binascii
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
 import io
@@ -417,6 +417,42 @@ def _run(db, actor, action, payload, upload):
     return result
 
 
+@contextmanager
+def _transaction(root, *, readonly=False, timeout=8):
+    with closing(sqlite3.connect(_private_db(root), timeout=timeout)) as db, db:
+        db.row_factory = sqlite3.Row
+        db.execute('PRAGMA foreign_keys=ON')
+        db.execute('PRAGMA trusted_schema=OFF')
+        db.executescript(_SCHEMA)
+        db.execute('BEGIN' if readonly else 'BEGIN IMMEDIATE')
+        yield db
+
+
+def save_scheduled(root, actor, batch, fields, file):
+    """Internal worker only. Commit the receipt and document atomically.
+
+    A new export can have a different digest after a crash or snapshot update.
+    Neither a renamed document nor a user-edited batch should duplicate it.
+    """
+    if not actor or actor != _text(actor,180) or not batch or batch != _text(batch,120):
+        raise ValueError('请确认资料归属和报表批次')
+    meta = _metadata(dict(fields, kind='系统生成报表', batch=batch), {})
+    upload = _file(file)
+    # Called while the worker holds a short-lived authorization lock. Defer
+    # contention to the scheduler instead of blocking other ERP operations.
+    with _transaction(root, timeout=0.1) as db:
+        db.execute('''CREATE TABLE IF NOT EXISTS scheduled_reports(
+            actor TEXT NOT NULL,batch TEXT NOT NULL,document INTEGER REFERENCES documents(id),
+            PRIMARY KEY(actor,batch))''')
+        prior = db.execute('SELECT document FROM scheduled_reports WHERE actor=? AND batch=?',
+                           (actor,batch)).fetchone()
+        if prior:
+            return _get(db,actor,prior[0])
+        item = _save(db,actor,None,meta,upload,from_report=True)
+        db.execute('INSERT INTO scheduled_reports VALUES(?,?,?)',(actor,batch,item['id']))
+        return item
+
+
 def handle(root: Path, actor: str, payload: dict) -> dict:
     """The caller supplies an authenticated local actor and a dedicated private directory."""
     if not isinstance(actor, str) or not actor or actor != _text(actor, 180):
@@ -426,12 +462,7 @@ def handle(root: Path, actor: str, payload: dict) -> dict:
         raise ValueError('本机资料操作无效')
     upload = _file(payload['file']) if action == 'save' and payload.get('file') is not None else None
     try:
-        with closing(sqlite3.connect(_private_db(root), timeout=8)) as db, db:
-            db.row_factory = sqlite3.Row
-            db.execute('PRAGMA foreign_keys=ON')
-            db.execute('PRAGMA trusted_schema=OFF')
-            db.executescript(_SCHEMA)
-            db.execute('BEGIN' if action in ('list', 'detail') else 'BEGIN IMMEDIATE')
+        with _transaction(root,readonly=action in ('list','detail')) as db:
             return _run(db, actor, action, payload, upload)
     except (sqlite3.Error, OSError):
         raise ValueError('无法读写本机资料库，请检查目录权限、磁盘空间或稍后重试') from None

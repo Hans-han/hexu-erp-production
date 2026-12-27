@@ -5,6 +5,8 @@ import {FIRST_DAY,spend,shift} from './model.js'
 import {completeSum,spendDifference} from './adRunway.js'
 import {useRead} from './liveApi.js'
 import {percent} from './adMonitorRows.js'
+import AdMaterials,{materialURL} from './AdMaterials.jsx'
+import {materialDays,materialList} from './adMaterialRows.js'
 import {boardMetrics,fullHistory,rankedSpend,incompleteRoster} from './adBoard.js'
 
 const labels={full:'全域推广',amount:'推广总消耗',grant:'赠款消耗',paid:'非赠款消耗',first:'首发素材',quality:'优质素材'}
@@ -150,16 +152,31 @@ function DailyBusiness({company,day,rows,metrics,groups}){
 export default function AdBoard({rows,companies,day,setDay,watch,isToday,balances,accounts,directory,update,onAccount,canCompare,localEvidence}){
   const [compact,setCompact]=useState(false)
   const evidenceScope=Boolean(localEvidence&&canCompare&&watch&&!accounts&&!directory.customer&&!directory.q?.trim()&&!directory.activeOnly)
-  const fetched=useRead(evidenceScope?'/api/local-video-material-evidence?'+new URLSearchParams({day}):'')
+  const fetched=useRead(evidenceScope?materialURL(day):'')
   const snapshot=fetched.data
   const official=evidenceScope&&!fetched.stale&&snapshot?.day===day&&snapshot.state==='ready'&&
     snapshot.scope==='fangzhou_video_library'&&Number.isSafeInteger(snapshot.accounts)&&snapshot.accounts>0?snapshot:null
+  const latestLibraryDay=materialDays(fetched.stale?null:snapshot,day)[0]
+  const verifiedLibrary=useMemo(()=>materialList(official,day,rows),[official,day,rows])
+  const showLibrary=key=>materialMetric(key)&&metrics[key]==null&&!metrics.evidence[key].known&&
+    verifiedLibrary&&official[key+'_rows']>0
+  function materialLink(key){
+    const count=official?.[key+'_rows']
+    if(verifiedLibrary&&count>0){
+      const pct=official.promotion_reference?.[key+'_bps']
+      const caption=Number.isSafeInteger(pct)&&pct>=0&&pct<=10000&&metrics.amount===official.promotion_reference.total_cents?
+        ' · 参考占比 '+(pct/100).toFixed(2)+'%':''
+      return showLibrary(key)?'方舟小计 · '+count+' 条'+caption:'查看方舟 '+count+' 条'
+    }
+    if(latestLibraryDay&&latestLibraryDay!==day)return '查看方舟 · '+shortDate(latestLibraryDay)
+    return '查看素材明细'
+  }
   function officialMaterial(key){
     if(!official)return null
     const cents=official[key+'_cents'],count=official[key+'_rows']
     if(!Number.isSafeInteger(cents)||cents<0||!Number.isSafeInteger(count)||count<0)return null
     return <small>{metrics[key]==null?'方舟素材库小计（非 '+rows.length+' 户全量）':'方舟素材库小计（独立参考）'} {money(cents)}
-      {' · '+count+' 条素材账户记录，库内 '+official.accounts+' 户'}。口径未对齐，不计入占比。</small>
+      {' · '+count+' 条素材记录，库内 '+official.accounts+' 户'}。口径未对齐，不计入占比。</small>
   }
   const requested=watch?directory.adMetric||'full':'full'
   const absent=new Set(companies.filter(c=>incompleteRoster(c,day,spend)).map(c=>c.id))
@@ -176,7 +193,7 @@ export default function AdBoard({rows,companies,day,setDay,watch,isToday,balance
     companies.map(item=>({item,metrics:summarize(item.matches,absent.has(item.id))}))
   const yesterday=shift(day,-1)
   const delta=spendDifference(metrics.full,completeSum(rows.map(a=>a.mismatch?null:spend(a.id,yesterday))))
-  const notes={full:delta==null?'缺上日可比完整数据':'较上日 '+(delta>0?'+':'')+money(delta),
+  const notes={full:isToday&&evidenceScope&&official?.promotion_reference?'今日快照 · 非全天':delta==null?'缺上日可比完整数据':'较上日 '+(delta>0?'+':'')+money(delta),
     amount:metrics.split.standard.total===null?'标准推广仅部分可核':'标准 '+money(metrics.split.standard.total),
     grant:'标准及全域赠款合计',paid:'标准及全域非赠款合计',
     first:'占全推广 '+ratio(metrics.split.firstBps,metrics.amount),quality:'占全推广 '+ratio(metrics.split.qualityBps,metrics.amount)}
@@ -186,10 +203,11 @@ export default function AdBoard({rows,companies,day,setDay,watch,isToday,balance
     {watch&&<div className="ab-metrics" style={{'--ab-count':visible.length}} role="group" aria-label={day+' 推广指标'}>
       {visible.map(key=>
         <button key={key} type="button" aria-pressed={metric===key} onClick={()=>{setCompact(false);update({adMetric:key})}}>
-          <span>{labels[key]}</span><strong>{evidenceLabel(metrics,key,metrics[key])}</strong>
+          <span>{labels[key]}</span><strong>{showLibrary(key)?money(official[key+'_cents']):evidenceLabel(metrics,key,metrics[key])}</strong>
           {materialMetric(key)?(metrics[key]!=null?<small>{metrics.amount===0?'已核无消耗':notes[key]}</small>:
             metrics.evidence[key].known>0?<small>已核 {metrics.evidence[key].known} 户</small>:null):
             <small>{metrics[key]==null?evidenceCaption(metrics,key):notes[key]}</small>}
+          {evidenceScope&&materialMetric(key)&&<small className="am-view">{materialLink(key)} <IconChevronRight size={13}/></small>}
         </button>)}
     </div>}
     {watch&&components.length>0&&<div className="ab-verified-components" aria-label="分渠道已核数据">
@@ -199,12 +217,13 @@ export default function AdBoard({rows,companies,day,setDay,watch,isToday,balance
       })}
     </div>}
     {watch&&absent.size>0&&<small className="ab-coverage" role="status">
-      {absent.size} 家客户历史账户未报或已停用，完整合计待核。趋势仅含已列账户。
+      {absent.size} 家客户存在账户缺报、停用或归属待核，完整合计待核。趋势仅含已列账户。
     </small>}
     {watch&&metrics.split.coverage>0&&metrics.split.coverage<rows.length&&<small className="ab-coverage" role="status">
       标准与全域两项同时可核 {metrics.split.coverage} / {rows.length} 户；部分金额仅列已核小计。
     </small>}
-    <div className="ab-body" hidden={compact}>
+    {evidenceScope&&materialMetric(metric)&&!compact&&<AdMaterials key={day} {...{fetched,day,metric,rows}}/>}
+    <div className="ab-body" hidden={compact||Boolean(verifiedLibrary&&materialMetric(metric)&&official.promotion_reference&&metrics[metric]==null)}>
       {metric==='full'?<FullTrend {...{rows,day,setDay,update}} n={directory.trendDays||7}/>:
         <Composition {...{metrics,metric,day,officialMaterial}}/>}
       <Ranking {...{metric,day,groups,byAccount}} onDrill={item=>byAccount?onAccount(item):update({customer:item.id})}/>

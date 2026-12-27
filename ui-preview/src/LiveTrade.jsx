@@ -46,8 +46,12 @@ function useRead(url, revision, paused=false) {
 
 function Loading({result, retry, name}){
   if (!result) return <p className="empty" role="status">正在读取{name}…</p>
-  const absent = result.data?.state==='unavailable'
-  return <div className="empty" role="alert">{name}{absent?'尚未接入':'读取失败'}。<Button kind="link" onClick={retry}>重试</Button></div>
+  const source=result.data?.snapshot||result.data
+  const absent=['unavailable','unconfigured'].includes(source?.state)
+  return <div className="empty" role="alert">{name}{absent?'尚未接入':'读取失败'}。
+    {result.error|| (name==='销售单'&&(absent?'请检查吉客云销售单采集是否启用。':'吉客云订单记录暂未通过校验，请核对同步状态。'))}
+    {source?.observed_at&&<small> 快照 {time(source.observed_at)}</small>}
+    <Button kind="link" onClick={retry}>重试</Button></div>
 }
 
 function SalesWindow({data,session}) {
@@ -456,6 +460,13 @@ function SaleLines({openDesk,initial,route,pricing=false,alignment=false,day:glo
     return ()=>clearTimeout(timer)
   },[text,q,day])
   const rows=valid ? data.rows.map(orderRow) : []
+  const filtered=!!(text||q||client||audit&&audit!=='all'||scope!=='all'||alignment&&nameScope!=='all')
+  const clearFilters=()=>{
+    if(alignment)chooseScope('all')
+    else if(pricing)choosePriceScope('all')
+    else chooseOrderScope('all')
+    setAudit('all');setClient('');setText('');search('')
+  }
   return <section className="panel sales-list">
     <div className="panel-head">
       <div className="sw-heading"><h2>{alignment?'销售单与库存自动配对':pricing?'客户核价与进项':'吉客云销售单'}</h2>
@@ -484,12 +495,7 @@ function SaleLines({openDesk,initial,route,pricing=false,alignment=false,day:glo
         placeholder="订单编号、网店订单号、品名或 SKU" aria-describedby="sw-pair-guide" onChange={e=>setText(e.target.value)}/>
       <Button type="submit" kind="primary">搜索</Button>
       {!alignment&&!pricing&&canTrace&&<Button kind="soft" onClick={()=>setHistory(text.trim())}>查历史与结算</Button>}
-      {(text||q||client||audit&&audit!=='all'||scope!=='all'||alignment&&scopeChoice!==null&&nameScope!=='all')&&<Button kind="link" onClick={()=>{
-        if(alignment)chooseScope('all')
-        else if(pricing)choosePriceScope('all')
-        else chooseOrderScope('all')
-        setAudit('all');setClient('');setText('');search('')
-      }}>重置筛选</Button>}
+      {filtered&&<Button kind="link" onClick={clearFilters}>重置筛选</Button>}
       {day!==session.today&&<Button kind="link" onClick={()=>{setDay(session.today);jump(0,false)}}>截至今天</Button>}
     </form>
     <div className="sw-pair-guide" id="sw-pair-guide">双号精确查单　复制 Excel 两列，或输入「订单编号 空格 网店订单号」。</div>
@@ -520,7 +526,16 @@ function SaleLines({openDesk,initial,route,pricing=false,alignment=false,day:glo
           {!alignment&&!pricing&&<SalesCoverage data={data}/>}</div>
         <SalePager data={data} jump={jump}/>
       </div>
-      {rows.length===0?<div className="empty">{offset?'数据已更新，请返回首页。':review?'当前范围没有待复核明细。可切换到「全部订单」查看原单。':scope==='pending'?'当前范围没有待核价订单。':alignment&&nameScope==='check'?'没有待核对的品名。可切换到「全部」查看已匹配订单。':'没有匹配的明细，可调整客户、下单截止日或关键词。'}</div>:
+      {rows.length===0?<div className="empty" role="status">
+        {offset?'数据已更新，请返回首页。':review?'当前范围没有待复核明细。':scope==='pending'?'当前范围没有待核价订单。':
+          alignment&&nameScope==='check'?'没有待核对的品名。':filtered?'当前筛选没有匹配的明细。':
+          session.role==='sales'?'当前授权范围内未查到销售单。请主管核对订单归属或共享订单池权限。':
+          '当前吉客云快照内没有符合截止日期的订单。请核对采集范围。'}
+        {!offset&&<><div className="sub">下单截至 {day} · {usesOrderCalendar(session)?'下单':'修改'}时间范围 {time(data.start)} 至 {time(data.end)}</div>
+          {filtered&&<Button kind="link" onClick={clearFilters}>查看全部订单</Button>}
+          {!filtered&&!pricing&&!alignment&&canTrace&&<Button kind="link" onClick={()=>setHistory(text.trim())}>按单号查历史</Button>}
+        </>}
+      </div>:
         alignment?<NamePairs key={JSON.stringify([q,client,day,offset])} data={data} openDesk={inspect}/>:
         session.desk_writes?.includes('/api/sales-desk')?
         <InvoiceOrderRows key={JSON.stringify([q,client,pricing,scope,offset,day,audit,refresh])} {...{data,q,day,client,pricing,scope,offset,audit,openDesk:inspect,setDetail,session,memory,pauseOrders,go}}/>:
@@ -993,7 +1008,7 @@ function GroupStatement({group,open}){
   </section>
 }
 
-function GroupPlan({rows,session,go,initial,saved,onSaved,openDesk,pauseGroups}){
+function GroupPlan({rows,session,go,initial,saved,onSaved,openDesk,pauseGroups,canReadOrders}){
   const updated=saved&&rows.find(g=>g.code===saved.code)
   const [showReceipt,setShowReceipt]=useState(Boolean(updated))
   const [editor,setEditor]=useState('')
@@ -1077,7 +1092,9 @@ function GroupPlan({rows,session,go,initial,saved,onSaved,openDesk,pauseGroups})
       </div>
     </div>
     {saved&&!updated&&<p className="live-warn" role="alert">已提交，但当前列表未找到团号 {saved.code}。请核对团号，勿重复提交。</p>}
-    {visible.length===0?<div className="empty">{rows.length?'当前筛选范围内暂无团次。':'尚未登记团次。排期并添加商品后，系统按客户、品牌、SKU 和下单时间匹配已核价的吉客云销售单。'}</div>:<>
+    {visible.length===0?<div className="empty">{rows.length?'当前筛选范围内暂无团次。':'尚未登记团次。排期并添加商品后，系统按客户、品牌、SKU 和下单时间匹配已核价的吉客云销售单。'}
+        {canReadOrders&&<Button kind="link" onClick={()=>go({page:'trade',view:'orders'})}>查看吉客云销售单</Button>}
+      </div>:<>
       <p className="sub">{date||'全部日期'} · {number(visible.length)} 个团次 · 北京时间</p>
       <div className="table-wrap"><table aria-label="团次列表">
         <thead><tr><th>团次 / 团号</th><th>客户 / 品牌</th><th>档期</th><th>当前状态</th><th className="num">ERP 订单数</th></tr></thead>

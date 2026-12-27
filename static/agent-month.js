@@ -20,9 +20,9 @@ export async function renderMonth(ui) {
   let request, report;
   signal?.addEventListener('abort',()=>request?.abort(),{once:true});
   function account(r) {
-    const key=r.company_id+'-'+r.advertiser_id;
+    const key=(r.company_id||'pending')+'-'+r.advertiser_id;
     const expanded=open.has(key);
-    const warning=(r.other_days ? '<small>另有 '+r.other_days+' 天归属其他公司</small>' : '')+
+    const warning=(r.other_days ? '<small>另有 '+r.other_days+' 天归属其他公司或待核</small>' : '')+
       (r.unreported.length ? '<small class="rc-gap">无日报 '+days(r.unreported)+' 日</small>' : '')+
       (r.mismatch ? '<small class="rc-gap">归属有差异</small>' : '');
     const daily=expanded?r.entries.map(p=>{
@@ -46,8 +46,9 @@ export async function renderMonth(ui) {
     const rows=report.rows.filter(r=>matches(r,q.value));
     const groups=new Map();
     for(const r of rows) {
-      if(!groups.has(r.company_id)) groups.set(r.company_id,[]);
-      groups.get(r.company_id).push(r);
+      const id=r.mismatch?'pending':r.company_id;
+      if(!groups.has(id)) groups.set(id,[]);
+      groups.get(id).push(r);
     }
     const counts=new Set(rows.map(r=>r.advertiser_id));
     let html=day?'<div class="rc-origin">'+e(day.slice(0,8))+'01 至 '+e(day)+
@@ -58,17 +59,17 @@ export async function renderMonth(ui) {
       return;
     }
     const cards=[['月内已报全域',fmt(sum(rows,'cost_cents'))],['月内已报竞价',fmt(sum(rows,'bid_cents'))],
-      ['投放账户（去重）',counts.size],['客户数',groups.size]];
+      ['投放账户（去重）',counts.size],['客户数',groups.size-Number(groups.has('pending'))]];
     html+='<div data-summary>'+cards.map(([k,v])=>'<div>'+k+'<strong>'+v+'</strong></div>').join('')+'</div>';
     const companies=Array.from(groups,([id,items])=>({id,items,total:sum(items,'cost_cents')})).sort((a,b)=>b.total-a.total);
     body.innerHTML=html+'<div class="table-wrap"><table><thead><tr><th>客户 / 账户</th><th>账户 / 已报天数</th>'+
       '<th class="num">全域消耗</th><th class="num">竞价消耗</th><th>明细</th></tr></thead><tbody>'+
       companies.map(({id,items,total})=>{
         const expanded=open.has(id);
-        const customer=items.reduce((a,b)=>a.entries.at(-1).day>=b.entries.at(-1).day?a:b).customer;
+        const customer=id==='pending'?'归属待核（未计入客户）':items.reduce((a,b)=>a.entries.at(-1).day>=b.entries.at(-1).day?a:b).customer;
         const flags=[items.some(r=>r.other_days)&&'月内转户',items.some(r=>r.unreported.length)&&'部分日期无日报',
           items.some(r=>r.mismatch)&&'归属有差异'].filter(Boolean).join(' · ');
-        return `<tr><td data-label="客户"><b>${e(customer)}</b><small>${e(id)}</small><small class="rc-gap">${flags}</small></td>
+        return `<tr><td data-label="客户"><b>${e(customer)}</b><small>${id==='pending'?'':e(id)}</small><small class="rc-gap">${flags}</small></td>
           <td data-label="账户数">${items.length} 户</td><td class="num" data-label="月内全域">${fmt(total)}</td>
           <td class="num" data-label="月内竞价">${fmt(sum(items,'bid_cents'))}</td>
           <td data-label="明细"><button data-toggle="${id}" aria-expanded="${expanded}">${expanded?'收起账户':'查账户'}</button></td></tr>`+
@@ -85,7 +86,7 @@ export async function renderMonth(ui) {
       const data=await api('/api/reconcile?view=month'+(day?'&day='+encodeURIComponent(day):''),{signal:current.signal});
       if(current.signal.aborted || signal?.aborted)return;
       if(data.source!=='qianchuan_agent'||data.view!=='month'||(day&&day!==data.day)||
-        !Array.isArray(data.rows)||data.rows.some(r=>!/^\d+$/.test(r.company_id)||!/^\d+$/.test(r.advertiser_id)))throw Error();
+        !Array.isArray(data.rows)||data.rows.some(r=>!(r.mismatch===true&&r.company_id==='')&&!/^\d+$/.test(r.company_id)||!/^\d+$/.test(r.advertiser_id)))throw Error();
       report=data;
       state.day=date.value=data.day||'';
       el('latest').textContent=data.latest_day?'最近有数据（'+data.latest_day+'）':'最近有数据';

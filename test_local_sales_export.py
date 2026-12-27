@@ -15,7 +15,7 @@ def address(i):
 def sample(path,extra):
     day=datetime(2025,2,1)
     first=(day-datetime(1899,12,30)).days
-    header=['收货地址','手机']+list(source.FIELDS)+['备注']*10+list(extra)
+    header=['收货地址','手机']+list(source.FIELDS)+['备注']*10+[name for name in extra if name not in source.FIELDS]
     data={'收货地址':'private', '手机':'private','订单编号':'T001','网店订单号':'000001','订单状态':'已完成',
           '货品编号':'1','货品名称':'测试商品','数量':'1','金额':'10','单价':'10','应收合计':'10',
           '发货时间':str(first+0.75), '付款时间':str(first+0.5),**extra}
@@ -52,6 +52,40 @@ class SalesExport(unittest.TestCase):
             self.assertEqual(delivery['audited_at'],'2025-02-01 12:00:00')
             self.assertEqual(delivery['source_logistics'],'未开通物流轨迹')
             self.assertNotIn('private',str(result))
+
+    def test_no_transfer_of_customer_or_id_across_variants(self):
+        from unittest.mock import patch
+        from qa.order_line_identity import Index
+        with TemporaryDirectory() as folder:
+            file=Path(folder)/'sales.xlsx'
+            fields={'规格':'20ml','网店子订单号':'1001','货品条码':'0123','单位':'瓶','赠品':'否'}
+            raw=sample(file,fields)['rows'][0]
+            old=dict(raw,ordered_at='2025-02-04 10:52:59',source_client='甲公司',line_id='JKY-'+'1'*64)
+            with patch.object(source,'known',return_value=(Index([old]),{})):
+                valid=sample(file,{**fields,'商品行 ID':old['line_id']})['rows'][0]
+                self.assertEqual((valid['source_client'],valid['line_id']),('甲公司',old['line_id']))
+                for changed in (dict(规格='30ml'),dict(网店子订单号='1002'),dict(货品条码='0124'),
+                                dict(单位='盒'),dict(网店订单号=''),dict(赠品='是')):
+                    fresh=sample(file,{**fields,**changed})['rows'][0]
+                    self.assertNotEqual(fresh['line_id'],old['line_id'])
+                    self.assertFalse(fresh.get('source_client'))
+                    with self.assertRaises(ValueError):
+                        sample(file,{**fields,**changed,'商品行 ID':old['line_id']})
+
+    def test_no_disambiguation_by_amount_or_row_position(self):
+        from qa.order_line_identity import Index
+        row=dict(order_no='S1',web_order_no='W1',sku='S',goods_name='商品',spec='10g',
+                 qty=1,sale_cents=9900,gift=0)
+        first=dict(row,line_id='first',web_sub_order_no='01')
+        second=dict(row,line_id='second',web_sub_order_no='02',sale_cents=10000)
+        for items in ([first,second],[second,first]):
+            index=Index(items)
+            self.assertIsNone(index.resolve(row))
+            self.assertIs(index.resolve(dict(row,web_sub_order_no='01')),first)
+            self.assertIs(index.resolve(row,'first'),first)
+            with self.assertRaises(ValueError):
+                index.resolve(row,'second')
+        self.assertIsNone(Index([first,dict(second,web_sub_order_no='')]).resolve(dict(row,web_sub_order_no='01')))
 
     def test_reject_out_of_window(self):
         with TemporaryDirectory() as folder,self.assertRaisesRegex(ValueError,'超出所选范围'):

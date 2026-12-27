@@ -1,5 +1,6 @@
 """Local-only Jackyun directory reads. No user supplied URLs, secrets or writes."""
-import json,subprocess,urllib.request,sys
+import json,subprocess,sys
+from contextlib import closing
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import jackyun_api as api
@@ -11,20 +12,33 @@ DETAIL='oms.customerQuotation.queryOrderGoods'
 ORDER='oms.customerQuotation.queryOrder'
 BRAND='erp.brand.get'
 TYPES='erp.pricetype.get'
-class Direct(urllib.request.HTTPRedirectHandler):
- def redirect_request(self,*args): return None
+RECEIPTS='erp.storage.goodsdocin.v2'
+CRM='crm.customer.list.customized'
+INBOUND='erp-busiorder.goodsdocin.search'
+def _read(app,method,params,*,history=False):
+ if method not in (SKU,PRICE,QUOTE,DETAIL,ORDER,BRAND,TYPES,api.SALES,RECEIPTS,CRM,INBOUND,'erp.purch.get'):
+  raise ValueError('只允许读取吉客云目录与销售单')
+ from qa import jky_budget as meter
+ body=api._body(method,params,app)
+ day=meter.budget(ROOT,action="reserve",history=history)["day"]
+ with closing(api.gateway(25)) as conn:
+  conn.request('POST',api.PATH,body=body,headers={'Accept':'application/json',
+    'Accept-Encoding':'identity','Content-Type':'application/x-www-form-urlencoded; charset=UTF-8'})
+  with closing(conn.getresponse()) as res:
+   if res.status!=200 or res.getheader('Content-Encoding','identity').lower()!='identity':
+    raise OSError('吉客云目录查询连接异常')
+   raw=res.read(16000001)
+   if not raw or len(raw)>16000000 or res.getheader('Content-Length',str(len(raw)))!=str(len(raw)):
+    raise ValueError('吉客云目录响应长度异常')
+ return meter.check(ROOT,json.loads(raw,object_pairs_hook=api._unique,parse_float=str,
+                                    parse_constant=api._reject_constant),day)
 
 def connect(*,history=False):
  raw=subprocess.run(['/usr/bin/security','find-generic-password','-s','com.hexu.erp.jackyun.readonly','-a','Test erp','-w'],capture_output=True,timeout=900)
  if raw.returncode:raise RuntimeError('钥匙串未授权')
  app=json.loads(raw.stdout)
  def read(method,params):
-  if method not in (SKU,PRICE,QUOTE,DETAIL,ORDER,BRAND,TYPES,api.SALES): raise ValueError()
-  req=urllib.request.Request('https://'+api.HOST+api.PATH,api._body(method,params,app),headers={'Accept':'application/json'})
-  from qa import jky_budget as meter
-  day=meter.budget(ROOT,action="reserve",history=history)["day"]
-  with urllib.request.build_opener(Direct).open(req,timeout=25) as res:
-   return meter.check(ROOT,json.loads(res.read(16000001),object_pairs_hook=api._unique,parse_float=str),day)
+  return _read(app,method,params,history=history)
  return read
 
 import datetime as dt
@@ -42,7 +56,7 @@ def page(read,m,p):
  d=read(m,p)
  if m==QUOTE and str(d.get('code'))=='0' and d.get('msg')=='未查询到符合条件的报价单或报价单货品':return [],{}
  if str(d.get('code'))!='200':
-  print(m,str(d.get('msg'))[:130],flush=True)
+  print(m,'查询未成功',flush=True)
   raise ValueError('查询未成功 '+str(d.get('code')))
  r=d.get('result') or {}
  a=r.get('data')
@@ -78,9 +92,10 @@ def fetch(read,m):
 def quotes(read,rows,windows,field,on=None):
  import sqlite3
  from contextlib import closing
- with closing(sqlite3.connect((ROOT/'orders-export.sqlite3').as_uri()+'?mode=ro',uri=True)) as db:
-  start,end=[dt.date.fromisoformat(x[:10]) for x in db.execute('select min(ordered_at),max(ordered_at) from lines').fetchone()]
  if on:start=end=on
+ else:
+  with closing(sqlite3.connect((ROOT/'orders-export.sqlite3').as_uri()+'?mode=ro',uri=True)) as db:
+   start,end=[dt.date.fromisoformat(x[:10]) for x in db.execute('select min(ordered_at),max(ordered_at) from lines').fetchone()]
  head='quotationId quotationNo customerId customerName currencyCode quotationStatus quotationStatusExplain expirydateBegin expirydateEnd invalidTime priceFieldName priceTypeName channelId channelName quotationType'.split()
  detail='quotationId id skuId goodsId goodsNo goodsName barcode skuName quotedPrice sellPrice unit discountRate taxRate editStatusExplain'.split()
  day=start

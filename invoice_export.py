@@ -61,6 +61,7 @@ def review_candidates(db, selected, rights, states, titles, *, check_platform=Tr
     import sales_desk as desk
     issues = {}
     ready = []
+    lookup = desk.invoice_need.agreements(db) if selected else None
     for line in selected:
         key = line['source']['line_id']
         state = states[key]
@@ -69,7 +70,10 @@ def review_candidates(db, selected, rights, states, titles, *, check_platform=Tr
             issues[key] = '已关账'
         elif state['hold']:
             issues[key] = '待核原单'
-        elif check_platform and (platform_hold:=desk.invoice_need.platform_hold(line)):
+        elif hold := desk.invoice_need.agreement_block(lookup(line['source']) if lookup else None, line):
+            issues[key] = hold
+        # After handoff, a feed outage must not hide an invoice awaiting back-entry.
+        elif check_platform and not inv.get('handoff') and (platform_hold:=desk.invoice_need.platform_hold(line)):
             issues[key] = platform_hold
         elif (desk._invoice_flags(line, desk._totals(line))
               or inv.get('credits') or titles.get(inv['title']['id']) != inv['title']):

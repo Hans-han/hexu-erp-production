@@ -41,11 +41,11 @@ export async function renderReconcile(ui){
   const actual=()=>data.source==='qianchuan_agent';
   function cells(r,i){
     if(actual())return `<td><strong>${e(r.advertiser_name || r.customer)}</strong><small>${e(r.advertiser_id)}</small></td>
-      <td data-label="客户">${e(r.customer)}<small>${e(r.company_id)}${r.mismatch?' · 归属待核':''}</small></td>
+      <td data-label="客户">${r.mismatch?'归属待核':e(r.customer)+'<small>'+e(r.company_id)+'</small>'}</td>
       <td class="num" data-label="当日全域"><b>${e(money(r.cost_cents))}</b></td>
       <td class="num" data-label="当日竞价">${e(money(r.bid_cents))}</td>
       <td class="num" data-label="月内全域">${e(money(r.month_cost_cents))}<small>已报 ${e(r.reported_days)} 天</small></td>
-      <td><a class="btn secondary" href="#rebates?client=${encodeURIComponent(r.customer)}&amp;account=${encodeURIComponent(r.advertiser_id)}&amp;date=${e(r.day)}">试算返点</a></td>`;
+      <td>${r.mismatch?'暂不试算':`<a class="btn secondary" href="#rebates?client=${encodeURIComponent(r.customer)}&amp;account=${encodeURIComponent(r.advertiser_id)}&amp;date=${e(r.day)}">试算返点</a>`}</td>`;
 
     const diff=difference(r);
     const status=r.pending_approval?'<small>审批中 #'+e(r.pending_approval)+'</small>':

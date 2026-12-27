@@ -34,7 +34,8 @@ _SAFE_PATH_RE = re.compile(r"^[A-Za-z0-9_/-]+$")
 
 _STANDARD_REPORT = "v1.0/qianchuan/report/advertiser/get"
 _STANDARD_FIELDS = ("standard_day", "standard_cents", "standard_issue")
-_STANDARD_LIMIT = 50
+_STANDARD_BATCH = 50
+_STANDARD_LIMIT = 200
 _BID_FIELDS = (
     "agent_id",
     "advertiser_id",
@@ -134,8 +135,10 @@ def _fetch_advertiser_ids(agent_id, api):
             raise CollectError("账户清单页码不匹配")
         cur_total_number = _require_pos_int(page_info.get("total_number"), "账户总数无效")
         cur_total_page = _require_pos_int(page_info.get("total_page"), "账户总页数无效")
-        if cur_total_number > MAX_ADVERTISERS:
+        if cur_total_number > MAX_ADVERTISERS or cur_total_page > cur_total_number:
             raise CollectError("账户数量超出上限")
+        if not ids or len(ids) > PAGE_SIZE:
+            raise CollectError("账户清单分页为空或超出限制")
         if total_number is None:
             total_number = cur_total_number
             total_page = cur_total_page
@@ -385,14 +388,15 @@ def _standard_config(config):
     """Explicit, bounded owner-approved scope. No extra traffic on legacy installations."""
     if config is None:
         return (), None
-    if (not isinstance(config, dict) or set(config) != {"account_ids", "unit"}
+    if (not isinstance(config, dict) or set(config) - {"require_all"} != {"account_ids", "unit"}
+            or type(config.get("require_all", False)) is not bool
             or config["unit"] not in ("yuan", "fen")):
         raise CollectError("标准推广需明确账户清单与金额单位")
     ids = config["account_ids"]
     if (not isinstance(ids, list) or not 1 <= len(ids) <= _STANDARD_LIMIT
             or not all(isinstance(a, str) and re.fullmatch(r"[1-9][0-9]{0,18}", a) for a in ids)
             or len(ids) != len(set(ids))):
-        raise CollectError("标准推广账户清单须为 1 至 50 个不重复的投放 ID 字符串")
+        raise CollectError(f"标准推广账户清单须为 1 至 {_STANDARD_LIMIT} 个不重复的投放 ID 字符串")
     return tuple(map(int, ids)), config["unit"]
 
 
@@ -426,25 +430,62 @@ def _standard_amount(data, advertiser, day, unit):
     return int(cents)
 
 
-def _add_standard(bids, day, api, scope):
+def _add_standard(bids, day, api, scope, *, require_all=False):
     ids, unit = scope
     if not ids:
         return
     by_id = {b["advertiser_id"]: b for b in bids}
-    if not set(ids).issubset(by_id):
+    if not set(ids).issubset(by_id) or len(by_id) != len(bids):
         raise CollectError("标准推广账户超出当前代理商清单")
-    # Stop on the first failed supplemental call, without losing valid core data.
-    for index, advertiser in enumerate(ids):
-        try:
-            data = api(_STANDARD_REPORT, dict(
-                advertiser_id=advertiser, start_date=day, end_date=day, fields='["stat_cost"]',
-                filtering='{"marketing_goal":"ALL","order_platform":"QIANCHUAN","marketing_scene":"ALL"}'))
-            cents = _standard_amount(data, advertiser, day, unit)
-        except CollectError:
-            for pending in ids[index:]:
-                by_id[pending].update(standard_issue="unavailable", standard_day=day)
-            break
+    if require_all and set(ids) != by_id.keys():
+        raise CollectError("标准推广授权清单未覆盖全部账户，请复核新增或转移账户")
+    # The official endpoint accepts only one advertiser. Stage bounded groups
+    # under the same request pacer; do not expose even a successful prefix.
+    amounts = {}
+    try:
+        for start in range(0, len(ids), _STANDARD_BATCH):
+            for advertiser in ids[start:start + _STANDARD_BATCH]:
+                data = api(_STANDARD_REPORT, dict(
+                    advertiser_id=advertiser, start_date=day, end_date=day, fields='["stat_cost"]',
+                    filtering='{"marketing_goal":"ALL","order_platform":"QIANCHUAN","marketing_scene":"ALL"}'))
+                amounts[advertiser] = _standard_amount(data, advertiser, day, unit)
+    except CollectError:
+        for advertiser in ids:
+            by_id[advertiser].update(standard_issue="unavailable", standard_day=day)
+        return
+    for advertiser, cents in amounts.items():
         by_id[advertiser].update(standard_cents=cents, standard_day=day)
+
+
+def standard_coverage(snapshot, config):
+    """Safe counters for the scheduler. Missing data never becomes a zero spend."""
+    ids, _ = _standard_config(config)
+    day, agent = snapshot["day"], snapshot["agent_id"]
+    by_id = {}
+    for row in snapshot["bids"]:
+        aid = _require_pos_int(row.get("advertiser_id"))
+        if aid in by_id or row.get("agent_id") != agent:
+            raise CollectError("日报存在重复账户或代理商不符")
+        for field in ("roi2_cost", "stat_cost", "cash_cost", "grant_cost"):
+            if _require_nonneg_int(row.get(field)) >= 2**53:
+                raise CollectError("日报金额超限")
+        if row["cash_cost"] + row["grant_cost"] != row["stat_cost"]:
+            raise CollectError("日报竞价分项与合计不符")
+        by_id[aid] = row
+    conflicts = {bill["adv_id"] for bill in snapshot["bills"] if bill["adv_id"] in by_id
+                 and (bill["company_id"] != by_id[bill["adv_id"]]["company_id"]
+                      or bill["first_agent_id"] != agent or bill["attribution_date"] != day)}
+    verified = 0
+    for aid in ids:
+        row = by_id.get(aid, {})
+        amount = row.get("standard_cents")
+        if (aid not in conflicts and row.get("standard_day") == day and "standard_issue" not in row
+                and type(amount) is int and 0 <= amount < 2**53):
+            verified += 1
+    return dict(accounts=len(by_id), requested=len(ids), verified=verified,
+                batches=(len(ids) + _STANDARD_BATCH - 1) // _STANDARD_BATCH,
+                all_accounts=bool(ids) and verified == len(ids) == len(by_id),
+                owner_conflicts=len(conflicts))
 
 
 def fetch_day(day, agent_id, api, *, standard_report=None):
@@ -457,7 +498,7 @@ def fetch_day(day, agent_id, api, *, standard_report=None):
     advertiser_ids = _fetch_advertiser_ids(agent_id, api)
     bids = _fetch_bids(day, agent_id, advertiser_ids, api)
     bills = _fetch_bills(day, agent_id, api)
-    _add_standard(bids, day, api, scope)
+    _add_standard(bids, day, api, scope, require_all=bool(standard_report and standard_report.get("require_all")))
     return {
         "day": day,
         "agent_id": agent_id,
@@ -722,6 +763,8 @@ def save_day_snapshot(state_dir, snapshot):
         target = days_dir / f"{day}.json"
         existing = mo._read_private_json(target)
         if existing is not None:
+            if existing.get('day') != day or existing.get('agent_id') != canonical['agent_id']:
+                raise CollectError("已有快照的日期或代理商不符，未自动覆盖")
             try:
                 existing_canonical = _canonical_snapshot_payload(existing)
             except (KeyError, TypeError):
@@ -804,8 +847,10 @@ def run_collect(
             return _http_call(method, path, params, {"Access-Token": access_token}, pacer=pacer)
 
         snapshot = fetch_day(target_day, agent_id, _api, standard_report=standard_report)
-        if any("standard_issue" in bid for bid in snapshot["bids"]):
-            print("标准推广部分数据未能核实，已保留同日其他指标", file=sys.stderr)
+        coverage = standard_coverage(snapshot, standard_report)
+        if (coverage["requested"] != coverage["verified"]
+                or (standard_report and standard_report.get("require_all") and not coverage["all_accounts"])):
+            raise CollectError("标准推广未完整核实，未替换当日快照")
         status = save_day_snapshot(st_dir, snapshot)
 
         import qc_month
@@ -819,6 +864,7 @@ def run_collect(
         "day": target_day,
         "status": status,
         "bids": len(snapshot["bids"]),
+        "standard_coverage": coverage,
         "bills": len(snapshot["bills"]),
         "month": report_res["month"],
         "report_days": report_res["days"],

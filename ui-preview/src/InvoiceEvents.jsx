@@ -24,17 +24,17 @@ function Timeline({request}){
  </>
 }
 
-export default function InvoiceEvents({line,totals,canAct,save,value}){
+export default function InvoiceEvents({line,totals,canAct,save,value,platformHold}){
  const [p,set]=useState({action:'',out_no:'',credit_no:'',reference:'',amount:'',qty:'',confirmed:false,evidence:''})
  const invoice=line.invoice,issued=invoice?.issued,balance=invoice?.effective,history=line.invoice_history||[]
  const options=[]
  const diff=balance&&balance.amount>totals.net&&totals.net>0&&balance.qty>=line.invoice_qty
  const unchanged=balance&&balance.amount===totals.net&&balance.qty===line.invoice_qty
  if(canAct&&invoice&&!invoice.reversed){
-   if(invoice.review&&(!issued||unchanged))options.push('invoice_review')
+   if(!platformHold&&invoice.review&&(!issued||unchanged))options.push('invoice_review')
    if(issued)options.push('invoice_correct')
    else{
-     if(!invoice.review&&!invoice.handoff)options.push('invoice_handoff')
+     if(!platformHold&&!invoice.review&&!invoice.handoff)options.push('invoice_handoff')
      options.push('invoice_withdraw')
    }
  }
@@ -72,7 +72,7 @@ export default function InvoiceEvents({line,totals,canAct,save,value}){
   {invoice?.credits?.length>0&&<strong>冲减后销项净额 {money(balance.amount)} · {balance.qty} 件</strong>}
   {options.length>0&&<div>
    <div className="row">{options.map(key=><Button kind="soft" key={key} onClick={()=>choose(key)}>{p.action===key?'收起':title[key]}</Button>)}</div>
-   {p.action&&<div className="sd-hint">
+   {options.includes(p.action)&&<div className="sd-hint">
     <strong>{title[p.action]}</strong>
     <p className="sub">仅登记实际凭据，ERP 不向税务平台提交开票、撤回或红冲指令。</p>
     {correction&&<>

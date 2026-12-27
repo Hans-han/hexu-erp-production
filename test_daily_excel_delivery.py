@@ -130,6 +130,64 @@ class ExcelSchedule(unittest.TestCase):
         self.file.write_text(json.dumps(feed))
         self.assertEqual(job.run(daily.NOW), {'accepted':2})
 
+    def test_optional_daily_requirements_hold_both_outputs_until_covered(self):
+        self.subscribe(excel=True)
+        os.environ.update(ERP_QC_DAILY_REQUIRE='standard,materials',
+                          ERP_QC_DAILY_REQUIRE_USERS='staff')
+        self.assertEqual(job.run(DUE), {'waiting':2})
+        feed = json.loads(self.file.read_text())
+        row = feed['days'][daily.YESTERDAY][0]
+        row.update(promotion_day=daily.YESTERDAY,promotion_source='qianchuan_standard_api',
+                   standard_cents=0)
+        self.file.write_text(json.dumps(feed))
+        self.assertEqual(job.run(DUE+dt.timedelta(minutes=15)), {'waiting':2})
+        self.tls.assert_not_called()
+        self.assertFalse(self.db.execute('SELECT 1 FROM employee_sends').fetchall())
+        # Zero in both verified channels is sufficient. Missing data never was.
+        row['cost_cents'] = 0
+        self.file.write_text(json.dumps(feed))
+        self.assertEqual(job.run(DUE+dt.timedelta(minutes=30)), {'accepted':2})
+        self.assertFalse(job.run(daily.NOW))
+        self.assertEqual(self.tls.call_count,5)
+
+    def test_optional_guard_does_not_hold_an_unrelated_recipient(self):
+        self.subscribe(excel=True)
+        os.environ.update(ERP_QC_DAILY_REQUIRE='standard,full_video',
+                          ERP_QC_DAILY_REQUIRE_USERS='second')
+        self.assertEqual(job.run(DUE), {'accepted':2})
+        with self.assertRaises(ValueError):
+            with patch.dict(os.environ,ERP_QC_DAILY_REQUIRE='typo'):
+                job._daily_ready(dict(total_cents=1),dict(name='second'))
+
+    def test_late_materials_unlock_verified_127_account_report_once(self):
+        import agent_feed
+        import qc_material_collect as video
+        from test_agent_feed import _bid
+        from test_qc_material_collect import Provider
+
+        self.subscribe(excel=True)
+        os.environ.update(ERP_QC_DAILY_REQUIRE='standard,full_video,materials',
+                          ERP_QC_MATERIAL_FILE=str(self.file.with_name('video.json')))
+        ids = [str(180000000000000001+i) for i in range(127)]
+        bids = [dict(_bid(aid,10,20000,10000,15000,5000,agent_id=90),
+                     standard_cents=0,standard_day=daily.YESTERDAY) for aid in ids]
+        source = agent_feed.project([dict(day=daily.YESTERDAY,agent_id=90,bids=bids,bills=[])],90)
+        self.file.write_text(json.dumps(source))
+        self.assertEqual(job.run(DUE), {'waiting':2})
+        self.tls.assert_not_called()
+        config = dict(agent_id='90',advertiser_ids=ids,require_all=True,max_requests=1200)
+        with patch.object(video,'datetime') as clock:
+            clock.now.return_value = DUE
+            result = video.run_schedule(config,source,day=daily.YESTERDAY,enabled=True,get=Provider())
+        self.assertEqual(result['days'][0]['verified'],127)
+        self.assertEqual(job.run(DUE+dt.timedelta(minutes=15)), {'accepted':2})
+        self.assertEqual(job.run(DUE+dt.timedelta(minutes=30)), {})
+        self.assertEqual(self.tls.call_count,5)
+        payload = json.loads(next(c.kwargs['body'] for c in self.tls.return_value.request.call_args_list
+                                  if '/im/v1/messages?' in c.args[1]))
+        self.assertIn('55.50%', payload['content'])
+        self.assertIn('49.99%', payload['content'])
+
     def test_no_duplicate_card_if_upload_rejected(self):
         self.subscribe(excel=True)
         self.tls.return_value.getresponse.side_effect = [self.token,self.accept,self.token,

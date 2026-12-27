@@ -214,6 +214,22 @@ def _validate_feed(feed: Any) -> Dict[str, List[Dict[str, Any]]]:
     return days
 
 
+def ownership_rows(rows):
+    """Mark unresolved account-days without changing raw observations or amounts."""
+    names, ambiguous = {}, set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("无效的账户日报")
+        company, name = row.get("company_id"), row.get("customer")
+        if not isinstance(company, str) or not isinstance(name, str):
+            raise ValueError("无效的公司归属")
+        name = name.strip()
+        if not company or not name or names.setdefault(company, name) != name:
+            ambiguous.add(company)
+    for row in rows:
+        yield (dict(row, mismatch=True) if row.get("company_id") in ambiguous else row)
+
+
 def daily(feed: Dict[str, Any], day: Optional[str] = None) -> Dict[str, Any]:
     days = _validate_feed(feed)
     latest_day = max(days) if days else None
@@ -229,20 +245,20 @@ def daily(feed: Dict[str, Any], day: Optional[str] = None) -> Dict[str, Any]:
         for d in sorted(days):
             if d[:7] != month_prefix or d > target_day:
                 continue
-            for r in days[d]:
-                key = (r["advertiser_id"], r["company_id"])
+            for r in ownership_rows(days[d]):
+                key = (r["advertiser_id"], "" if r["mismatch"] else r["company_id"])
                 month_cost[key] = month_cost.get(key, 0) + r["cost_cents"]
                 month_bid[key] = month_bid.get(key, 0) + r["bid_cents"]
                 reported[key] = reported.get(key, 0) + 1
 
-        for r in sorted(days[target_day], key=lambda item: (item["customer"], item["advertiser_id"])):
-            key = (r["advertiser_id"], r["company_id"])
+        for r in sorted(ownership_rows(days[target_day]), key=lambda item: (item["customer"], item["advertiser_id"])):
+            key = (r["advertiser_id"], "" if r["mismatch"] else r["company_id"])
             rows_out.append(
                 {
                     "advertiser_id": r["advertiser_id"],
                     "advertiser_name": r["advertiser_name"],
                     "company_id": r["company_id"],
-                    "customer": r["customer"],
+                    "customer": "归属待核" if r["mismatch"] else r["customer"],
                     "cost_cents": r["cost_cents"],
                     "bid_cents": r["bid_cents"],
                     "mismatch": bool(r["mismatch"]),
@@ -271,8 +287,12 @@ def directory(feed: Dict[str, Any]) -> List[Dict[str, Any]]:
     name_history: Dict[str, List[str]] = {}
 
     for d in sorted(days):
-        for r in days[d]:
+        for r in ownership_rows(days[d]):
             adv_id = r["advertiser_id"]
+            if r.get("mismatch"):
+                records.pop(adv_id, None)
+                name_history.pop(adv_id, None)
+                continue
             adv_name = r["advertiser_name"]
             hist = name_history.setdefault(adv_id, [])
             if adv_name not in hist:
@@ -308,8 +328,11 @@ def historical_directory(
 
     latest_owner: Dict[str, Tuple[str, str]] = {}
     for d in sorted(days):
-        for r in days[d]:
-            latest_owner[r["advertiser_id"]] = (r["company_id"], r["customer"])
+        for r in ownership_rows(days[d]):
+            if r.get("mismatch"):
+                latest_owner.pop(r["advertiser_id"], None)
+            else:
+                latest_owner[r["advertiser_id"]] = (r["company_id"], r["customer"])
 
     records: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
     name_history: Dict[Tuple[str, str, str], List[str]] = {}
@@ -319,7 +342,9 @@ def historical_directory(
             continue
         if end_s is not None and d > end_s:
             continue
-        for r in days[d]:
+        for r in ownership_rows(days[d]):
+            if r.get("mismatch"):
+                continue
             adv_id = r["advertiser_id"]
             company_id = r["company_id"]
             customer = r["customer"]

@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import agent_feed
 import agent_month
+import query_feeds
 import test_staff_scope
 
 
@@ -40,6 +41,27 @@ class Month(unittest.TestCase):
         self.assertEqual(agent_month.read(data,'2026-12-02')['rows'][0]['other_days'],0)
         self.assertEqual(agent_month.read(data,'2026-10-31')['rows'],[])
         self.assertEqual(len(agent_feed.daily(data,'2026-12-04')['rows']),1)
+
+    def test_conflict_separate_from_verified_customer_and_assistant(self):
+        data = sample()
+        first = data['days']['2026-12-01'][0]
+        data['days'] = {
+            '2026-12-01': [dict(first, mismatch=True)],
+            '2026-12-02': [dict(first, cost_cents=230)],
+        }
+        pending, verified = agent_month.read(data)['rows']
+        self.assertEqual((pending['company_id'], pending['customer'], pending['cost_cents']), ('','归属待核',700))
+        self.assertEqual((verified['company_id'], verified['cost_cents']), ('10',230))
+        day, = agent_feed.daily(data)['rows']
+        self.assertEqual((day['month_cost_cents'],day['month_bid_cents'],day['reported_days']),(230,800,1))
+        args = dict(start='2026-12-01', date='2026-12-02')
+        _, all_rows = query_feeds.advertising(data,args)
+        self.assertEqual(sum(r['cost_cents'] for r in all_rows['rows']),930)
+        _, customer = query_feeds.advertising(data,dict(args,q=first['customer']))
+        self.assertEqual([r['cost_cents'] for r in customer['rows']],[230])
+        self.assertEqual(customer['chart']['points'],[['2026-12-01',None],['2026-12-02',230]])
+        self.assertTrue(data['days']['2026-12-01'][0]['mismatch'])
+        self.assertEqual(data['days']['2026-12-01'][0]['customer'],first['customer'])
 
     def test_reject_duplicate_bad_id_invalid_date_and_overflow(self):
         data=sample()

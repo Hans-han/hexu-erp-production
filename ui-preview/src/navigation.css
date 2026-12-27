@@ -1,0 +1,24 @@
+#erp-rail .rail-btn[data-more]{margin-top:6px;color:#c4dfd5;border:1px solid #d0ede028}
+#erp-rail .rail-btn[data-more]:hover{background:#ffffff14}
+#erp-rail .rail-btn:focus-visible{outline:2px solid #cdf9db;outline-offset:1px}
+#erp-rail .rail-group{gap:5px}
+#erp-rail:not([data-compact=true]) .rail-btn{min-height:42px}
+#erp-rail .rail-btn span{overflow-wrap:anywhere}
+.nav-mobile .rail-btn{min-width:0;overflow:hidden}
+.nav-mobile .rail-btn span{max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#search-results.hx-catalog{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;padding:6px 12px 14px}
+.hx-catalog .option-label{grid-column:1/-1;padding:12px 8px 4px;font-weight:600}
+.hx-catalog .option{padding:10px 8px;gap:7px;font-size:13px;min-width:0;min-height:40px}
+.hx-catalog .option svg{flex:none}
+.hx-catalog .name{overflow-wrap:anywhere}
+@media(max-width:560px){
+ #search-results.hx-catalog{grid-template-columns:repeat(2,minmax(0,1fr));padding-inline:6px}
+ .hx-search-tabs{flex-wrap:wrap;padding-inline:9px}
+ .hx-search-tabs button{padding-inline:8px}
+}
+@media(min-width:1200px) and (max-width:1500px){
+ :root:has(#erp-rail[data-compact=false] + .erp-frame[data-docked=true]){--nav:166px}
+ .erp-frame[data-docked=true] .finder{min-width:0;flex-shrink:1}
+ .erp-frame[data-docked=true] .finder span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+ .erp-frame[data-docked=true] .bar-tools .wide,.erp-frame[data-docked=true] .finder kbd{display:none}
+}

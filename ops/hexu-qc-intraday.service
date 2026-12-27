@@ -1,0 +1,27 @@
+[Unit]
+Description=Collect only temporary Qianchuan spend with no daily ledger access
+After=network-online.target
+ConditionPathExists=/etc/hexu-qianchuan/intraday.json
+ConditionPathExists=/etc/hexu-qianchuan/intraday.env
+ConditionPathExists=/var/lib/hexu-agent-reports/daily.json
+
+[Service]
+Type=oneshot
+User=hexu-qianchuan
+WorkingDirectory=/opt/hexu-erp-training/current
+EnvironmentFile=/etc/hexu-qianchuan/intraday.env
+Environment=PYTHONNOUSERSITE=1 ERP_AGENT_FILE=/var/lib/hexu-agent-reports/daily.json ERP_QC_INTRADAY_FILE=/var/lib/hexu-agent-reports/intraday/intraday.json
+ExecStart=/usr/bin/python3 -B qc_intraday.py --config /etc/hexu-qianchuan/intraday.json --collect
+TimeoutStartSec=15min
+Restart=no
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/hexu-agent-reports/intraday
+InaccessiblePaths=-/var/lib/hexu-qianchuan -/var/lib/hexu-preview
+PrivateTmp=true
+ProtectHome=true
+PrivateDevices=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LimitCORE=0

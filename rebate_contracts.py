@@ -1,5 +1,6 @@
 """Fixed-rate agency preview terms. Independent of ledger settlement policies."""
 from access import can_finance
+from agent_feed import ownership_rows
 import re
 from datetime import datetime
 
@@ -80,7 +81,7 @@ def _infer_company_id(feed, client: str, acct: str, start_date: str, end_date: s
         if not isinstance(recs, list):
             raise ValueError('报表记录格式无效')
         in_period = start_date <= day <= end_date
-        for r in recs:
+        for r in ownership_rows(recs):
             if not isinstance(r, dict):
                 raise ValueError('报表条目格式无效')
             if acct and r.get('advertiser_id') != acct:

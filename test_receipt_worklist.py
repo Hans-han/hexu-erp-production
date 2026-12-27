@@ -10,7 +10,7 @@ import order_snapshot as snap
 from qa import order_actions, pending_receipts as receipts, real_finance_check as check
 from qa import real_finance_evidence as evidence
 from qa.p0_wsgi import TestClient
-from test_invoice_source_review import export, line
+from test_invoice_source_review import export, line, quote
 import test_pending_receipts as fixtures
 
 
@@ -48,6 +48,56 @@ class ReceiptWorklist(unittest.TestCase):
 
     def read(self,**filters):
         return evidence.worklist(self.root,self.path,filters)
+
+    def test_sales_gaps_are_complete_searchable_and_independent_of_purchase(self):
+        # The short exception list on the dashboard deliberately stops at 50.
+        web=self.root/'quote-web.json'
+        self.publish(*(line(i,ordered_at=self.product['ordered_at']) for i in range(1,57)),
+                     line(57,ordered_at=self.product['ordered_at'],source_sale_unit_cents=0,sale_cents=0))
+        rows=[export(i,客户编号='' if i<=54 else 'unquoted-party') for i in range(1,58)]
+        rows[-1]['单价']='0'
+        web.write_text(json.dumps(dict(orders=rows,quotes=[quote()])))
+        with patch.object(receipts,'read',side_effect=AssertionError('unneeded purchase scan')):
+            result=self.read(kind='customer_missing',offset='50')
+            self.assertEqual((result['total'],len(result['rows'])),(54,4))
+            self.assertEqual(self.read(kind='no_offer')['total'],3)
+            order,=self.read(kind='no_offer',q='Ｗ５７')['rows']
+            self.assertEqual(order['line_id'],line(57)['line_id'])
+            self.assertNotIn('unquoted-party',json.dumps(order))
+            self.assertEqual(order['line_id'],self.read(kind='zero_amount')['rows'][0]['line_id'])
+            # Replacing evidence invalidates even a full, previously cached list.
+            web.write_text(json.dumps(dict(orders=rows,quotes=[])))
+            self.assertEqual(self.read(kind='no_offer')['state'],'missing')
+
+    def test_sales_export_amount_requires_full_order_and_does_not_expose_sample(self):
+        from qa import order_finance_hints as hints
+        self.f.item[28]='14.50'
+        self.f.build()
+        self.f.publish()
+        book=self.root/'headers.xlsx'
+        self.f.sheet(book,hints.FIELDS,[[self.product['order_no'],self.product['web_order_no'],
+             '已完成','否','0001','洗面奶','120g','2','10','20','14.50','','0','','']])
+        hints.publish(book,self.root)
+        from qa import exception_queue as queue
+        page=queue.report(self.root,self.path,dict(kind='paired'))
+        self.assertEqual((page['state'],page.get('total')),('ready',1))
+        gid=page['rows'][0]['group']
+        detail=queue.report(self.root,self.path,dict(kind='paired',group=gid))
+        self.assertEqual(detail['rows'][0]['line_id'],self.product['line_id'])
+        with closing(sqlite3.connect(self.ledger)) as db,db:
+            db.execute('DELETE FROM erp_settings')
+        self.assertEqual(queue.report(self.root,self.path,dict(kind='paired'))['state'],'unavailable')
+        with closing(sqlite3.connect(self.ledger)) as db,db:
+            db.execute("INSERT INTO erp_settings VALUES('local_jky_ledger','acceptance-v1')")
+        result=self.read(kind='corroborated')
+        self.assertEqual(result['total'],1)
+        order,=result['rows']
+        self.assertEqual(order['kind'],'matched')
+        self.assertNotIn('movement',order)
+        self.assertIn('尚不能认定成本',order['reason'])
+        self.assertEqual(self.read()['total'],1)
+        self.publish(self.product,self.other)
+        self.assertEqual(self.read(kind='corroborated')['total'],0)
 
     def test_multiline_order_task_binding_and_minimal_projection(self):
         self.publish(self.other,self.product)
@@ -220,6 +270,14 @@ class ReceiptWorklist(unittest.TestCase):
             obs.publish(self.f.detail,self.root,[('IN-001','S-001','0001','件',2,400,800,400,800,'平台A','未计算')])
         with check._workspace(self.path) as (path,admin):
             sales=check.tools._user(admin,'sales')
+            queue='/api/local-exceptions'
+            with patch('qa.exception_queue._build',side_effect=AssertionError('forbidden scan')):
+                self.assertEqual(TestClient().request(queue)['status'],403)
+                sales(queue,expected=403)
+                admin(queue,{},expected=403)
+                admin(queue+'?kind=unknown',expected=400)
+                admin(queue+'?offset=0&offset=10',expected=400)
+                admin(queue+'?offset=11',expected=400)
             with patch.object(evidence,'_receipt_index',side_effect=AssertionError('forbidden scan')):
                 self.assertEqual(TestClient().request(api)['status'],403)
                 sales(api,expected=403)

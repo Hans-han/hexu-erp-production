@@ -14,11 +14,14 @@ def read(feed, day=None):
     groups, observed = {}, defaultdict(set)
     grand = dict(cost_cents=0, bid_cents=0)
     for date in calendar:
-        for raw in days.get(date, ()):
+        for raw in agent_feed.ownership_rows(days.get(date, ())):
             adv, company = raw["advertiser_id"], raw["company_id"]
             if not all(re.fullmatch(r"[1-9][0-9]*", k) for k in (adv, company)):
                 raise ValueError("客户或账户编号无效")
             observed[adv].add(date)
+            if raw["mismatch"]:
+                company = ""
+                raw = dict(raw, customer="归属待核")
             key = company, adv
             if key not in groups:
                 groups[key] = dict(company_id=company, advertiser_id=adv, entries=[],

@@ -22,8 +22,9 @@ def init(db):
         PRIMARY KEY(line_id,identity))""")
 
 
-def _draft_key(row):
-    return row['line_id'], invoice_need._identity(row)
+def _draft_key(row, db=None):
+    terms = invoice_need.agreement(db, row) if db is not None else None
+    return row['line_id'], invoice_need._choice_identity(row, terms)
 
 
 def draft_status(db, keys):
@@ -39,7 +40,7 @@ def read_draft(db, live, line):
     if line and not invoice_need.matches_unpriced(line, row):
         return {}
     saved = db.execute('SELECT payload FROM sd_incoming_drafts WHERE line_id=? AND identity=?',
-                       _draft_key(row)).fetchone()
+                       _draft_key(row, db)).fetchone()
     if line and not saved:
         return {}
     cutoff = db.execute('SELECT closed_through FROM fin_control WHERE id=1').fetchone()
@@ -48,7 +49,7 @@ def read_draft(db, live, line):
 
 
 def remove_draft(db, row):
-    return db.execute('DELETE FROM sd_incoming_drafts WHERE line_id=? AND identity=?', _draft_key(row))
+    return db.execute('DELETE FROM sd_incoming_drafts WHERE line_id=? AND identity=?', _draft_key(row, db))
 
 
 def _transcribe(data):
@@ -79,7 +80,7 @@ def write_draft(db, who, data, today):
     if data.get('signature') != live['signature']:
         raise ValueError('原单已变化，请刷新后重新核对')
     row = live['row']
-    invoice_need.check_token(data, row)
+    invoice_need.check_token(data, row, invoice_need.agreement(db, row))
     line = desk._load(db, key)
     clear = data['action'] == 'incoming_draft_clear'
     if line and (not clear or not invoice_need.matches_unpriced(line, row)
@@ -101,7 +102,7 @@ def write_draft(db, who, data, today):
         else:
             db.execute("""INSERT INTO sd_incoming_drafts(line_id,identity,payload) VALUES(?,?,?)
                 ON CONFLICT(line_id,identity) DO UPDATE SET payload=excluded.payload""",
-                (*_draft_key(row), desk._json(entry)))
+                (*_draft_key(row, db), desk._json(entry)))
     except Exception:
         db.execute('ROLLBACK TO incoming_draft')
         raise

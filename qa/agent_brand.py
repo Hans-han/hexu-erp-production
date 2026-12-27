@@ -13,7 +13,7 @@ import server
 from qa import local_wms
 
 
-def selection(db,path,scope,brand,quotes=(),alerts=None):
+def selection(db,path,scope,brand,quotes=(),alerts=None,chosen=None):
     catalog=jky_goods_brand.cache(path.parent)
     tasks=agent_tasks.waiting(db)
     todo=0
@@ -30,7 +30,8 @@ def selection(db,path,scope,brand,quotes=(),alerts=None):
         if not 0<=info['size']<=snap.MAX_LINES or info['size']!=src.execute('SELECT count(*) FROM lines').fetchone()[0]:
             raise ValueError('吉客云原单范围发生变化')
         cols=snap.line_columns(info['format'])
-        cursor=src.execute('SELECT '+cols+' FROM lines ORDER BY ordered_at DESC,order_no,line_id')
+        restrict='' if chosen is None else ' WHERE line_id IN ('+','.join('?' for _ in chosen)+')'
+        cursor=src.execute('SELECT '+cols+' FROM lines'+restrict+' ORDER BY ordered_at DESC,order_no,line_id',chosen or [])
         while True:
             block=[dict(row) for row in cursor.fetchmany(400)]
             if not block:
@@ -49,21 +50,41 @@ def selection(db,path,scope,brand,quotes=(),alerts=None):
                 alerted+=int(flagged)
                 assigned=bool(tasks) and (row['line_id'],invoice_need._identity(row)) in tasks
                 todo+=int(assigned)
-                if (brand=='@alerts' and flagged or brand=='@quotes' and row['line_id'] in quotes or brand=='@tasks' and assigned or brand=='@exceptions' and (not name or conflict)
+                if (chosen is not None or brand=='@alerts' and flagged or brand=='@quotes' and row['line_id'] in quotes or brand=='@tasks' and assigned or brand=='@exceptions' and (not name or conflict)
                     or brand and brand not in ('@tasks','@exceptions','@quotes','@alerts') and name==brand and not conflict):
                     matches.append(snap._checked_row(row))
     return dict(alerted=alerted,brands=counts.most_common(),missing=missing,todo=todo,groups=len(exceptions),observed=info['observed_at']),matches
 
 
+def report_selection(path,auth,payload):
+    """Resolve the original user-scoped preview again. Never trust client row IDs."""
+    from qa import agent_brief
+    from qa.assistant_history import history
+    saved=history(auth,'get',payload['ref'])
+    if 'plan' not in saved or saved['plan'].get('invoice') or saved['plan'].get('dim')!='明细':
+        raise ValueError('请从订单明细选择本批次')
+    chosen=[]
+    source=agent_brief.report(path,auth,agent_brief.refresh_window(saved),selection=chosen)
+    agent_brief.require_view(source,payload)
+    if not chosen or len(chosen)>50:
+        raise ValueError('请缩小订单范围至有记录的 50 行以内。')
+    return chosen
+
+
 def read(path,auth,payload):
     user,scope=auth
     brand=payload.get('brand','')
-    if set(payload)-{'batch','brand'} or payload.get('batch')!='brand' or not isinstance(brand,str) or len(brand)>180:
+    subset=payload.get('batch')=='report' and set(payload)=={'batch','ref','proof'}
+    if not subset and (set(payload)-{'batch','brand'} or payload.get('batch')!='brand' or not isinstance(brand,str) or len(brand)>180):
         raise server.ResponseError(400,'请选择品牌')
     from qa.sales_catalog import fingerprints
     stamp=local_wms._identity(path),fingerprints(path)
     if not stamp[1]:
         raise server.ResponseError(409,'无法校验订单和报价，请重新筛选')
+    chosen=None
+    if subset:
+        chosen=report_selection(path,auth,payload)
+        brand='@report'
     with closing(server.connect()) as db:
         db.execute('BEGIN')
         admin=user['role']=='admin' and scope is None
@@ -73,7 +94,9 @@ def read(path,auth,payload):
         refs=report.get('lines',{})
         quotes={k for k,v in refs.items() if v.get('suggestions')} if admin else set()
         alerts={k:v['nameAlert'] for k,v in refs.items() if v.get('nameAlert')}
-        out,rows=selection(db,path,scope,brand,quotes,alerts)
+        out,rows=selection(db,path,scope,brand,quotes,alerts,chosen)
+        if chosen is not None and chosen!=[r['line_id'] for r in rows]:
+            raise server.ResponseError(409,'订单范围有变化，请重新选择明细。')
         if admin and report:
             out.update(quoteSheets=report.get('quoteSheets'),quoteChecks=report['counts'].get('已核对客户编码',0),quoteCoverage=report['counts'].get('有效报价覆盖商品行',0),quoteCount=len(quotes),referenceCount=report['counts'].get('正数参考价',0),priceDate=report['observed_at'][:10])
         out.update(brand=brand,lines=[],version=db.execute('SELECT coalesce(max(id),0) FROM sd_changes').fetchone()[0])

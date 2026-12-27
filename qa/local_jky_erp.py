@@ -2,6 +2,9 @@
 import argparse
 import contextlib
 import fcntl
+from datetime import datetime
+from socketserver import ThreadingMixIn
+from wsgiref.simple_server import WSGIServer
 import sqlite3
 import io
 import os
@@ -97,6 +100,9 @@ def workspace(*, keep=False, full=False, separate=False, local_rules=False):
         with patch.dict(os.environ, env, clear=True), contextlib.ExitStack() as stack:
             if full:
                 from qa import jky_full_stock
+                import source_calibration, jky_goods_brand
+                stack.enter_context(patch.object(source_calibration, 'ROOT', source.parent))
+                stack.enter_context(patch.object(jky_goods_brand, 'ROOT', source.parent))
                 if not stack.enter_context(local_qc_reports.proxy_feed(source.parent,strict=False)):
                     stack.enter_context(jky_acceptance.offline(Path(folder)))
                 if source.name in ('orders-six.sqlite3','orders-partial.sqlite3'):
@@ -140,6 +146,8 @@ def workspace(*, keep=False, full=False, separate=False, local_rules=False):
                     from qa import focus
                     focus.init(db)
                     local_books.initialize(db)
+                    from qa import auto_review
+                    auto_review.init(db)
                     from qa import local_scoped_ads
                     server.maintain_user(db, FULL_USER, password, 'admin')
                     local_scoped_ads.seed_catalog(db)
@@ -156,6 +164,8 @@ def workspace(*, keep=False, full=False, separate=False, local_rules=False):
                 if keep:
                     from qa import focus_worker
                     stack.enter_context(focus_worker.background(source))
+                    if separate and source.name=='orders-partial.sqlite3':
+                        stack.enter_context(auto_review.background(source))
             yield password
 
 
@@ -189,7 +199,7 @@ def local_app(port, *, full=False):
             if path in jky_assistant.ROUTES or path=='/api/session':
                 env['hexu.real_agent']=(private_orders(),os.getenv('ERP_LOCAL_MODEL_PROXY',''))
         if method == 'POST':
-            if path not in ('/api/login', '/api/logout', SALES) and not (env.get('hexu.real_agent') and path in jky_assistant.ROUTES) and not (full and path in jky_acceptance.WRITE | {local_books.PATH,local_owner_review.PATH,acceptance_reports.customer_price_book.PATH}):
+            if path not in ('/api/login', '/api/logout', SALES) and not (env.get('hexu.real_agent') and path in jky_assistant.ROUTES) and not (full and path in jky_acceptance.WRITE | {acceptance_reports.auto_review.PATH,local_books.PATH,local_owner_review.PATH,acceptance_reports.customer_price_book.PATH,acceptance_reports.distribution.PATH}):
                 return deny()
             if path in (SALES, '/api/assistant'):
                 try:
@@ -281,6 +291,26 @@ def check(password, *, full=False, through=None):
         return orders['order_count'], orders['total'], review['total'], original['state']
 
 
+class LocalServer(ThreadingMixIn, WSGIServer):
+    """Let the local portal keep serving while a model or large report is busy."""
+    daemon_threads = True
+    request_queue_size = 16
+
+
+def validation_root(day):
+    """Only select an existing dated private snapshot, never create or follow a path."""
+    if len(day)!=8 or not day.isascii() or not day.isdigit():
+        raise ValueError('需要八位日期')
+    datetime.strptime(day,'%Y%m%d')
+    path=ROOT/'data'/'jky-private'/('validation-'+day+'-live')
+    if path.resolve()!=path or not path.is_dir():
+        raise ValueError('本地快照路径无效')
+    info=path.stat()
+    if info.st_uid!=os.geteuid() or stat.S_IMODE(info.st_mode)!=0o700:
+        raise ValueError('本地快照权限无效')
+    return path
+
+
 def serve(password, open_browser, *, full=False, port=0):
     import server
 
@@ -290,8 +320,12 @@ def serve(password, open_browser, *, full=False, port=0):
         def log_message(self, *args):
             pass
 
-    with server.make_server('127.0.0.1', port, None, handler_class=LocalRequest) as httpd:
-        httpd.set_app(local_app(httpd.server_port, full=full))
+    with server.make_server('127.0.0.1', port, None, server_class=LocalServer, handler_class=LocalRequest) as httpd:
+        app=local_app(httpd.server_port, full=full)
+        def threaded(env, respond):
+            env['wsgi.multithread']=True
+            return app(env,respond)
+        httpd.set_app(threaded)
         url = f'http://127.0.0.1:{httpd.server_port}/' + ('#home' if full else '#orders')
         print('禾序 ERP · 本地完整验收' if full else '禾序 ERP · 吉客云实单核对', url,
               '\n原单只读。操作保存在本机独立账本，不会回写吉客云。按 Ctrl+C 关闭服务。'
@@ -312,7 +346,10 @@ def main(argv=None):
     parser.add_argument('--port',type=int,default=0,help='指定本机监听端口，默认随机分配')
     parser.add_argument('--ui-build',type=Path,help='使用本机独立构建的预览界面')
     parser.add_argument('--deepseek',action='store_true',help='本机管理员和销售启用 DeepSeek Harness，只发送固定只读查询类型')
+    parser.add_argument('--snapshot-day',metavar='YYYYMMDD',help='使用指定日期的独立本机验收副本和账本，配合 --full --sales-history')
     args = parser.parse_args(argv)
+    if args.snapshot_day is not None and not (args.full and args.sales_history):
+        parser.error('指定快照需同时使用 --full --sales-history')
     if args.sales_history and (not args.full or args.window):
         parser.error('半年验收仅支持本地完整模式，不能叠加 24 小时快照')
     if args.deepseek and not args.full:
@@ -331,6 +368,8 @@ def main(argv=None):
             choices=('orders-month.sqlite3','orders-export.sqlite3','orders-recent.sqlite3')
             file=next((f for f in choices if (ROOT/'data'/'jky-private'/f).is_file()),file)
         with contextlib.ExitStack() as stack:
+            if args.snapshot_day is not None:
+                stack.enter_context(patch.object(sys.modules[__name__],'ROOT',validation_root(args.snapshot_day)))
             if args.sales_history:
                 file='orders-partial.sqlite3'
             stack.enter_context(patch.object(sys.modules[__name__],'ORDER_FILE',file))

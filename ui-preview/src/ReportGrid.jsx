@@ -12,7 +12,7 @@ export default function ReportGrid(props){
  const storage=scope?'hexu.table.v1.'+scope+'.'+Array.from(signature).reduce((hash,c)=>Math.imul(hash^c.charCodeAt(0),16777619)>>>0,2166136261):''
  return <Grid key={storage+signature} {...props} storage={storage} signature={signature}/>
 }
-function Grid({label,headers,rows,mapRow,values,empty,storage,signature}){
+function Grid({label,headers,rows,mapRow,values,empty,storage,signature,onRow,onViewExport}){
  const [pref]=useState(()=>{
   try{
    const p=storage&&JSON.parse(localStorage.getItem(storage))
@@ -52,6 +52,7 @@ function Grid({label,headers,rows,mapRow,values,empty,storage,signature}){
  return <section className={'hx-grid'+(dense?' dense':'')+(pinned?' pinned':'')} aria-label={headers[0]+'明细表'}>
   <div className="hx-grid-tools">
    <small>共 {rows.length} 组{sorting.length?' · '+headers[sorting[0].id]+(sorting[0].desc?'降序':'升序'):''}</small>
+   {onViewExport&&<button type="button" onClick={()=>onViewExport({rows:table.getRowModel().rows.map(r=>r.index),columns:group.headers.map(h=>Number(h.id))})}>导出当前页</button>}
    <button type="button" aria-pressed={pinned} onClick={()=>freeze(!pinned)}>冻结首列</button>
    <button type="button" aria-pressed={dense} onClick={()=>compact(!dense)}>紧凑</button>
    <button type="button" aria-expanded={panel} onClick={()=>toggle(!panel)}><IconAdjustmentsHorizontal size={15}/>显示列</button>
@@ -73,7 +74,7 @@ function Grid({label,headers,rows,mapRow,values,empty,storage,signature}){
      </th>})}</tr></thead>
     <tbody>{table.getRowModel().rows.map(r=>{
      const cells=mapRow?mapRow(r.original):r.original
-     return <tr key={r.id}>{group.headers.map(h=><td key={h.id}>{cells[h.id]}</td>)}</tr>
+     return <tr key={r.id}>{group.headers.map(h=><td key={h.id}>{onRow&&h.id==='0'?<button type="button" className="ac-row-link" onClick={()=>onRow(r.index)}>{cells[h.id]||'待核'} ↗</button>:cells[h.id]}</td>)}</tr>
     })}</tbody>
    </table>
   </div>

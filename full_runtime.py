@@ -1,4 +1,7 @@
 """Production suite. Retain the production auth, collector and staff restrictions."""
+import fcntl
+import json
+import logging
 import os
 from pathlib import Path
 import stat
@@ -24,45 +27,101 @@ _lock=threading.Lock()
 _checked=0
 _versions={}
 
+def _stamp(st):
+    return (st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+
+def _copy_stamp(path):
+    try:
+        st=path.lstat()
+        if stat.S_ISREG(st.st_mode) and st.st_uid==os.geteuid() and not st.st_mode&0o077:
+            return _stamp(st)
+    except FileNotFoundError:
+        pass
+    return None
+
+
 def mirror(src,dest):
     """Copy only configured atomic snapshots, never a directory or credentials."""
     src=Path(src)
     st=src.lstat()
     if not stat.S_ISREG(st.st_mode) or st.st_mode&0o022 or st.st_size>512*1024**2:
         raise ValueError('快照权限或大小异常')
-    stamp=(st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns)
-    if _versions.get(dest)==stamp and dest.is_file():
+    stamp=_stamp(st)
+    copy=_copy_stamp(dest)
+    if src.absolute()==dest.absolute():
+        if not copy: raise ValueError('业务资料权限异常')
         return
+    marker=dest.with_name('.'+dest.name+'.revision')
+    # A fresh systemd worker must not replace unchanged files and invalidate
+    # every web worker's indexes. Bind both identities, including ctime.
+    if copy:
+        if _versions.get(dest)==(stamp,copy):
+            return
+        if _copy_stamp(marker) and marker.stat().st_size<1024:
+            if marker.read_bytes()==json.dumps((stamp,copy)).encode():
+                _versions[dest]=(stamp,copy)
+                return
     tmp=None
     try:
         with open(src,'rb',opener=lambda p,f:os.open(p,f|os.O_NOFOLLOW)) as inp, tempfile.NamedTemporaryFile(dir=dest.parent,delete=False) as out:
             tmp=Path(out.name)
             import shutil
             shutil.copyfileobj(inp,out)
-            if not os.path.samestat(st,os.fstat(inp.fileno())) or out.tell()!=st.st_size:
+            if stamp!=_stamp(os.fstat(inp.fileno())) or stamp!=_stamp(src.lstat()) or out.tell()!=st.st_size:
                 raise ValueError('快照更新中')
+            out.flush()
+            os.fsync(out.fileno())
         os.replace(tmp,dest)
-        _versions[dest]=stamp
+        pair=(stamp,_copy_stamp(dest))
+        with tempfile.NamedTemporaryFile(dir=dest.parent,delete=False) as out:
+            tmp=Path(out.name)
+            out.write(json.dumps(pair).encode())
+        os.replace(tmp,marker)
+        _versions[dest]=pair
     finally:
         if tmp:tmp.unlink(missing_ok=True)
 
-def refresh():
+def private_folder():
+    root=folder()
+    root.mkdir(mode=0o700,exist_ok=True)
+    st=root.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid!=os.geteuid() or st.st_mode&0o077:
+        raise ValueError('业务资料目录权限异常')
+    return root
+
+def refresh(*, scheduled=False):
     global _checked
+    failed=[]
     with _lock:
-        if time.monotonic()<_checked:return
-        root=folder()
-        root.mkdir(mode=0o700,exist_ok=True)
-        st=root.lstat()
-        if not stat.S_ISDIR(st.st_mode) or st.st_uid!=os.geteuid() or st.st_mode&0o077:
-            raise ValueError('业务资料目录权限异常')
-        mirror(os.environ['ERP_SUITE_SOURCE'],root/'orders.sqlite3')
-        for key,name in [('ERP_JKY_FINANCE_FILE','finance-history.json'),('ERP_AGENT_FILE','ads.json')]:
-            if os.getenv(key) and Path(os.environ[key]).is_file():
-                try:mirror(os.environ[key],root/name)
+        if not scheduled and time.monotonic()<_checked:return
+        root=private_folder()
+        with os.fdopen(os.open(root/'.refresh.lock',os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600),'r+') as guard:
+            fcntl.flock(guard,fcntl.LOCK_EX)
+            mirror(os.environ['ERP_SUITE_SOURCE'],root/'orders.sqlite3')
+            for key,name in [('ERP_JKY_FINANCE_FILE','finance-history.json'),
+                             ('ERP_JKY_FINANCE_LINKS_FILE','finance-links.json'),
+                             ('ERP_JKY_INVENTORY_FILE','stock.json'),
+                             ('ERP_AGENT_FILE','ads.json')]:
+                if not os.getenv(key):continue
+                try:
+                    mirror(os.environ[key],root/name)
                 except (OSError,ValueError):
-                    import logging
-                    logging.warning('Failed to refresh %s',name)
+                    failed.append(name)
+                    if scheduled:logging.warning('Failed to refresh %s',name)
+        # Conversion validates the settlement and finance companies together.
+        # It runs outside the request path and does not hold the mirror lock.
+        if scheduled and os.getenv('ERP_JKY_SETTLEMENT_FILE'):
+            from jky_suite_sync import mirror_settlement
+            try:
+                if not os.getenv('ERP_JKY_FINANCE_FILE') or 'finance-history.json' in failed:
+                    raise ValueError('财务账套无法核验')
+                mirror_settlement(os.environ['ERP_JKY_SETTLEMENT_FILE'],root/'settlements-month.json',
+                                  root/'finance-history.json')
+            except (OSError,ValueError):
+                failed.append('settlements-month.json')
+                logging.warning('Settlement projection unavailable')
         _checked=time.monotonic()+5
+    return failed
 
 def history():
     if enabled():

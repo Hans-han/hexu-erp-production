@@ -122,11 +122,15 @@ function Cash({feature,session,openFeature,go}){
    <label>凭证类别<select value={kind} onChange={e=>choose(e.target.value)}><option value="">全部类别</option>{kinds.map(k=><option key={k}>{k}</option>)}</select></label>
    <Button kind="link" onClick={()=>{choose('');set({})}}>重置</Button>
   </div>
-  {!req.data?<Loading req={req}/>:<>
+  {!req.data?<><Loading req={req}/>
+   {req.error&&session.desk_access?.includes('/api/sales-desk')&&
+     <Button kind="link" onClick={()=>go({page:'trade',view:'orders'})}>单独查看吉客云销售单</Button>}</>:<>
    {!rows.length&&<div className="ls-cash-status">
-    <div><strong>实际收付待核实</strong><p className="ls-note">{cashUnverified}，不填 0 元，也不能据此判断有无实际收付款。</p></div>
-    {req.data.ledger&&session.desk_access?.includes('/api/collection-desk')&&
-      <Button kind="link" onClick={()=>openFeature('往来流水')}>查看回款凭证</Button>}
+    <div><strong>实际收付待核实</strong><p className="ls-note">{cashUnverified}。仅统计已登记收付凭证，进款草稿和吉客云订单金额不计入。{!req.data.ledger&&'请联系管理员检查当前账套连接。'}</p></div>
+    {canCollect&&<div className="row">
+      <Button kind="link" onClick={()=>openFeature('进款池')}>核对进款原单</Button>
+      {req.data.ledger&&<Button kind="link" onClick={()=>openFeature('往来流水')}>查看回款凭证</Button>}
+    </div>}
    </div>}
    <CashSalesReference {...{session,go}} coverage={req.data.order_coverage}/>
    <section className="ls-sale-reference ls-cash-ads" aria-label="千川全域消耗">
@@ -195,7 +199,7 @@ function salesCoverage(data){
  return {label:'当前快照没有完整的逐日采集记录',note:'有明细可显示金额，无明细不能确定是未采集还是无订单。'}
 }
 
-function Attribution({data,query,useRecent,go,onOwnerSaved}){
+function Attribution({data,query,useRecent,go,onOwnerSaved,inspectStatuses}){
  const total=data.total, rows=data.rows||[]
  const [selected,select]=useState('')
  const fullProfit=data.profit_share_scope==='company'
@@ -226,8 +230,12 @@ function Attribution({data,query,useRecent,go,onOwnerSaved}){
  return <section className="ls-attribution" aria-label="销售贡献归因">
   <div className="ls-owner-intro">
    <div><h3>经营摘要</h3><p>看规模、品牌贡献和利润数据缺口；个人归因只在明细里展开。</p></div>
-   <small>下单日 {query.from||data.first||'未确认'} 至 {query.to||data.last||'未确认'}</small>
+   <small>下单日 {query.from||data.first||'未确认'} 至 {query.to||data.last||'未确认'} · 吉客云快照 {data.source?.slice(0,16)||'时间未提供'}</small>
   </div>
+  {!rows.length&&!blank&&<div className="ls-cash-status">
+    <p className="ls-note">销售归因仅统计已完成订单。本次没有可归因的明细，可按订单状态查看在途和待审订单。</p>
+    <Button kind="link" onClick={inspectStatuses}>按状态查销售单</Button>
+  </div>}
   {range&&<div className="ls-warn" role="status"><strong>{range.label}</strong> · {range.note}{(range.absent||data.coverage_window.state==='partial')&&recent&&
    <Button kind="link" onClick={()=>useRecent(covered.recent_from,covered.recent_to)}>查看最近连续已采日期</Button>}</div>}
   {data.undated?.lines>0&&<div className="ls-warn" role="status">缺下单日 {number(data.undated.lines)} 行（{number(data.undated.orders)} 单），已知金额 {knownMoney(data.undated.sale_cents)}{data.undated.sale_missing>0?'，另有 '+number(data.undated.sale_missing)+' 行缺金额':''}；{data.whole_export?'已计入快照合计，不计入走势图。':'未计入按日期统计。'}</div>}
@@ -364,18 +372,24 @@ function Sales({feature,go,session}){
    <small role="status">{book.error?'系统模板读取失败，请刷新后重试。':book.loading?'正在读取…':note||'筛选条件和显示设置保存在当前账套。'}</small></div>
   </section>}
   {attributing&&ownerReceipt&&<p role="status">{ownerReceipt}</p>}
-  {!data?<Loading req={req}/>:attributing?<Attribution data={data} query={query} {...{go}} onOwnerSaved={message=>{setOwnerReceipt(message);req.retry()}} useRecent={(from,to)=>{const next={...query,from,to};set(next);apply(next)}}/>:<>
+  {!data?<Loading req={req}/>:attributing?<Attribution data={data} query={query} {...{go}}
+   inspectStatuses={()=>{set(query);changeView('overview');group('status');select('orders')}} onOwnerSaved={message=>{setOwnerReceipt(message);req.retry()}} useRecent={(from,to)=>{const next={...query,from,to};set(next);apply(next)}}/>:<>
    <p className="ls-note">下单日 {query.from||data.first||'未确认'} 至 {query.to||data.last||'未确认'} · 快照 {data.source} · 全表已排除取消及取消中 {number(data.cancelled)} 单
     {data.excluded>0&&' · 另有 '+data.excluded+' 单未纳入快照'}
     {JSON.stringify(compact(query))!==JSON.stringify(compact(form))&&' · 筛选已修改，请点击查询'}</p>
    {periodCoverage&&<div className="ls-warn" role="status"><strong>{periodCoverage.label}</strong> · {periodCoverage.note}</div>}
+   {!rows.length&&<div className="ls-cash-status">
+     <p className="ls-note">{periodCoverage?.absent?'当前日期未覆盖，请检查采集窗口。':Object.keys(compact(query)).length?'当前筛选没有有效销售单。':'当前快照未查到有效销售单，请核对原单状态及采集时间。'}</p>
+     {Object.keys(compact(query)).length?<Button kind="link" onClick={reset}>清除查询条件</Button>:
+       <Button kind="link" onClick={()=>go({page:'trade',view:'orders'})}>核对吉客云销售单</Button>}
+   </div>}
    {data.undated.lines>0&&<div className="ls-warn">缺下单日 {number(data.undated.lines)} 行，已知金额 {money(data.undated.sale)}{data.whole_export?'，已计入快照合计，不计入按日趋势。':'，未计入指定日期统计。'}</div>}
    <Metrics items={[[total.missing?'已知商品金额':'商品销售金额',periodCoverage?.absent?'未采集':fmt(total.sale,'sale',total),total.missing?'缺金额 '+total.missing+' 行':null],
     ['有效订单',periodCoverage?.absent?'未采集':number(total.orders),'按吉客云订单编号去重'],['下单件数',periodCoverage?.absent?'未采集':number(total.qty),'含赠品 '+number(total.gift)+' 件'],
     custom?[calcName,calculate(total,formula),'未计算时显示具体原因']:holiday?['目标达成',pct==null?(hasGoal?'暂不计算':'未设目标'):pct.toFixed(1)+'%',hasGoal&&goalIssue?goalIssue:fields[metric]]:
      ['已核价净额',fmt(total.net,'net',total),number(total.priced)+' 行已核 · '+number(total.lines-total.priced)+' 行待核']]}/>
    {holiday&&pct!=null&&<progress max="100" value={Math.max(0,Math.min(100,pct))} aria-label="活动目标进度"/>}
-   <div className="ls-graphs">
+   {rows.length>0&&<><div className="ls-graphs">
     <Chart title={fields[metric]+' · 下单日'} metric={metric} rows={data.days} render={chartValue} onPick={oneDay}/>
     <Chart title={dims[by]+' · 前五'} metric={metric} kind="rank" rows={top} render={chartValue} onPick={drill}/>
    </div>
@@ -385,10 +399,14 @@ function Sales({feature,go,session}){
     values={r=>[r.label,...(by==='sku'?[r.sku,r.spec]:[]),...keys.map(k=>r[k]),...(custom?[ratioStatus(r,formula)?undefined:r[formula.a]/r[formula.b]]:[])]} mapRow={r=>[
     <Button kind="link" onClick={()=>drill(r)}>{r.label}</Button>,...(by==='sku'?[r.sku||'未提供',r.spec||'未提供']:[]),
     ...keys.map(k=>k==='net'&&r.net!=null&&r.priced<r.lines?fmt(r.net,k,r)+' · 小计（'+number(r.priced)+'/'+number(r.lines)+' 行）':fmt(r[k],k,r)),...(custom?[calculate(r,formula)]:[])]}/>
+   </>}
   </>}
  </section>
 }
 export default function LocalStats({feature,openFeature,go,data}){
+ const session=data?.session
+ if(session?.role!=='admin'||session.ai_reader||session.ad_scoped||session.modules!=null||
+    (!session.full_suite&&session.localContext!=='acceptance'))return <p role="alert">仅限有统计权限的工作台管理员查看。</p>
  const Component=feature==='资金报表'?Cash:Sales
- return <Component key={feature} feature={feature} openFeature={openFeature} go={go} session={data.session}/>
+ return <Component key={session.username+':'+feature} feature={feature} openFeature={openFeature} go={go} session={data.session}/>
 }

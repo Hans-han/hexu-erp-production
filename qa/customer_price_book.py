@@ -1,4 +1,4 @@
-"""Local, administrator-confirmed customer sale prices. Never books a sale.
+"""Local customer sale prices from confirmed records or dated Jackyun quotations. Never books a sale.
 
 The existing sd_contract_prices table also requires a supply price and has
 no channel, variant or unit dimension. Never manufacture a supplier price or
@@ -6,7 +6,7 @@ let a channel-specific price become a general customer/SKU contract.
 """
 from collections import Counter, defaultdict, namedtuple
 from contextlib import closing
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from functools import lru_cache
 from hashlib import sha256
@@ -40,7 +40,8 @@ COLS=(*DIMS,'name','barcode','sale','starts','ends','revision','evidence','actor
 SAFE=('missing_customer','missing_fields','conflict','matched','pending')
 MAX_PRICE=100000000
 CANCELLED=CANCELLED_STATUSES|{'4121','4122'}
-_References=namedtuple('_References','lines quotes catalog units refunds owners api order_nos web_nos')
+ARCHIVE='catalog-oms.customerQuotation.query.json'
+_References=namedtuple('_References','lines quotes catalog units refunds owners api order_nos web_nos archive conflicts')
 
 
 def _signature(path):
@@ -48,7 +49,7 @@ def _signature(path):
     if (os.getenv('ERP_LOCAL_CONTEXT')!='acceptance' or os.getenv('ERP_FULL_SUITE')=='1'
             or path!=Path(os.getenv('ERP_JKY_ORDERS_FILE','')).absolute()):
         raise PermissionError
-    return (*source._sources(path),source._stamp(path.with_name('stock.json')))
+    return (*source._sources(path),source._stamp(path.with_name('stock.json')),source._stamp(path.with_name(ARCHIVE)))
 
 
 def _id(s):
@@ -66,7 +67,7 @@ def _key(row):
 
 @lru_cache(maxsize=2)
 def _refs(stamp):
-    identity,web,goods,screen,_,stock=stamp
+    identity,web,goods,screen,_,stock,archive=stamp
     path=identity[0]
     if goods is False or stock is False:
         raise ValueError('商品档案或库存快照不可读')
@@ -113,8 +114,32 @@ def _refs(stamp):
         api=source._api(db,tables)
         if api is False:
             raise ValueError('订单报价证据不可读')
+    catalog={}
+    if archive is not None:
+        if not archive or archive[3]>16_000_000:
+            raise ValueError('客户报价快照不可读')
+        with open(archive[0],'rb',opener=lambda p,f:os.open(p,f|os.O_NOFOLLOW)) as stream:
+            docs=json.load(stream)['rows']
+        if not isinstance(docs,list):
+            raise ValueError('客户报价明细不完整')
+        # Jackyun may leave currency empty. Never infer CNY from a price alone.
+        catalog=sales_clients.api_prices([q for q in docs if q.get('currencyCode')=='CNY'])
+    # A sheet cannot silently change customers or validity when another
+    # export/API snapshot arrives. Channel IDs and names are separate namespaces.
+    headers={}
+    channels={}
+    conflicts=set()
+    for namespace,prices in (('web',quotes),('api',api or {}),('api',catalog)):
+        for (client,_),options in prices.items():
+            for q in options:
+                sheet=q['客户报价单号']
+                header=(client,q['状态'],q['作废时间'] or '',q['有效时间（起）'],q['有效时间（止）'] or '')
+                channel=q['销售渠道'] or ''
+                if (headers.setdefault(sheet,header)!=header or
+                        channels.setdefault((namespace,sheet),channel)!=channel):
+                    conflicts.add(sheet)
     return _References(by_line,quotes,jky_goods_brand.cache(path.parent) if goods else {},
-                       units,refunds,owners,api or {},order_nos,web_nos)
+                       units,refunds,owners,api or {},order_nos,web_nos,catalog,conflicts)
 
 
 def _read(path,where,args):
@@ -135,6 +160,28 @@ def _read(path,where,args):
         rows=[dict(r) for r in db.execute(f"""SELECT {selected},{extra} FROM (SELECT {cols} FROM lines) l {join}
                  WHERE {where} ORDER BY l.ordered_at,l.line_id""",args)]
         return meta['end'][:10],rows
+
+
+def _verified_offer(offer,quotes,row,barcode,via):
+    # General quote discovery may tolerate a missing barcode. A price used
+    # directly in the sales desk must identify one exact, dated variant.
+    if not _id(offer['sheet']) or not _id(barcode):
+        return None
+    start,end=offer['start'],offer['end'] or ''
+    try:
+        for stamp in (start,end):
+            if stamp and datetime.fromisoformat(stamp).isoformat(' ',timespec='seconds')!=stamp:
+                return None
+    except (ValueError,TypeError):
+        return None
+    lines=[q for q in quotes if q['客户报价单号']==offer['sheet'] and q['规格']==row['spec']
+           and q['货品条码']==barcode and (q['单位'] or '').strip()==offer['unit']
+           and (not q['销售渠道'] or q['销售渠道']==via)]
+    if len(lines)!=1:
+        return None
+    exact,_=sales_clients.offer_decision(lines,dict(row,barcode=barcode,unit=offer['unit']),via,row['ordered_at'])
+    if exact==offer:
+        return offer['sheet'], start, end
 
 
 def _item(row,refs,repeats):
@@ -188,13 +235,22 @@ def _item(row,refs,repeats):
         return 'missing_fields',None
     if row['trade_unit'] and row['trade_unit']!=unit:
         return 'conflict',None
-    for offers,via in ((refs.quotes,channel),(refs.api,row['api_channel'])):
+    proofs=set()
+    for offers,via in ((refs.quotes,channel),(refs.api,row['api_channel']),(refs.archive,row['api_channel'])):
         q=offers.get((client,sku),())
         if q:
             offer,reason=sales_clients.offer_decision(q,dict(row,unit=unit,barcode=barcode),via,row['ordered_at'])
             if offer and offer['cents']!=sale or not offer and reason.endswith('需人工确认'):
                 return 'conflict',None
+            # Transit is reviewed separately, with additional tax/currency checks.
+            if offer and row['status']==COMPLETED_STATUS:
+                if offer['sheet'] in refs.conflicts:
+                    return 'conflict',None
+                proofs.add(_verified_offer(offer,q,row,barcode,via))
+    if len(proofs)>1:
+        return 'conflict',None
     return '',dict(client=client,sku=sku,spec=spec,unit=unit,channel=channel,name=name,
+                   quote=next(iter(proofs),None),
                    barcode=barcode,sale=sale,day=row['ordered_at'][:10],ordered_at=row['ordered_at'],line_id=row['line_id'],
                    restored=not row['unit'],warning=sales_pricing.source_issue(row),
                    api_channel=row['api_channel'],alias=row['source_client'])
@@ -294,7 +350,7 @@ def _compatible(stamp,item,record):
     # At initial parsing one source may lack its channel key. Once a price
     # resolves that key, recheck the channel-specific quotes from that source.
     refs=_refs(stamp)
-    for field,source in (('channel',refs.quotes),('api_channel',refs.api)):
+    for field,source in (('channel',refs.quotes),('api_channel',refs.api),('api_channel',refs.archive)):
         if item[field] or not record[field]:
             continue
         offers=source.get((item['client'],item['sku']),())
@@ -303,6 +359,12 @@ def _compatible(stamp,item,record):
             if offer and offer['cents']!=item['sale'] or not offer and reason.endswith('需人工确认'):
                 return False
     return True
+
+
+def _quote_ref(item):
+    sheet,start,end=item['quote']
+    return dict({k:item[k] for k in (*DIMS,'name','barcode','sale')},source='jackyun',
+                starts=start,ends=end or '长期有效',evidence='吉客云报价 '+sheet)
 
 
 def _summarize(stamp,db,start,end):
@@ -318,6 +380,7 @@ def _summarize(stamp,db,start,end):
             active[_key(rec)].append(rec)
             if rec['api_channel']:
                 direct[_key(rec)[:-1],rec['api_channel']].append(rec)
+    upstream={}
     counts=Counter(dict.fromkeys(SAFE,0))
     dates=defaultdict(lambda:defaultdict(list))
     blocked_days=defaultdict(set)
@@ -351,6 +414,14 @@ def _summarize(stamp,db,start,end):
         elif found:
             ok=len(found)==1 and _same(item,found[0]) and _compatible(stamp,item,found[0])
             counts['matched' if ok else 'conflict']+=1
+        elif item['quote']:
+            counts['matched']+=1
+            key=(scope,item['quote'],item['name'],item['barcode'],item['sale'])
+            if key not in upstream:
+                upstream[key]=dict(_quote_ref(item),lines=0,key=_digest(key))
+            upstream[key]['lines']+=1
+            # Do not infer a manual validity interval across a formal quotation.
+            blocked_days[scope].add(day)
         else:
             dates[scope,False][day].append(item)
     groups=[]
@@ -388,6 +459,7 @@ def _summarize(stamp,db,start,end):
         raise ValueError('订单或档案已更新，请刷新后核对')
     return dict(counts,start=start,end=end,total=len(items),restored_unit=restored,
                 warning_lines=warnings,flagged_groups=flagged,group_count=len(groups),groups=groups,
+                upstream_groups=list(upstream.values()),upstream_matched=sum(g['lines'] for g in upstream.values()),
                 records=records,through=through)
 
 
@@ -406,19 +478,32 @@ def lookup(path,db,line_id):
     try:
         stamp=_signature(path)
         records=[r for r in _records(db) if not r['revoked_at']]
-        if not records:return None
+        if not records:
+            refs=_refs(stamp)
+            if not (refs.quotes or refs.api or refs.archive):return None
         _,rows=_read(stamp[0][0],'l.line_id=?',(line_id,))
         if len(rows)!=1:return None
         row=rows[0]
         if not row['ordered_at'] or row['gift']!=0 or row['status'] in CANCELLED:
             return None
+        if not records:
+            linked=refs.lines.get(source._key(row),())
+            if len(linked)!=1:return None
+            key=linked[0]['客户编号'],row['sku']
+            if key not in refs.quotes and key not in refs.api and key not in refs.archive:return None
         day=row['ordered_at'][:10]
         item=_inspect(stamp,day,day)[2].get(line_id)
         if not item:return None
         hits=[r for r in records if all(r[k]==item[k] for k in DIMS[:-1])
               and (r['channel']==item['channel'] or item['api_channel'] and r['api_channel']==item['api_channel'])
               and r['starts']<=item['day']<=r['ends']]
-        if len(hits)!=1 or _signature(path)!=stamp:return None
+        if _signature(path)!=stamp:return None
+        if not hits and item['quote'] and item['channel']:
+            if item['warning'] or _conflict(_rules(db),item,day,day):return None
+            revision='jky-'+_digest((stamp,line_id,_key(item),item['quote'],item['sale']))
+            return dict(_quote_ref(item),revision=revision,state='match',warning='',
+                        client_name=item['alias'] if _id(item['alias']) else '')
+        if len(hits)!=1:return None
         rec=hits[0]
         if item['channel'] and item['channel']!=rec['channel']:return None
         if not _compatible(stamp,item,rec):return None
@@ -449,14 +534,18 @@ def verify_sale(db,line,data):
     import sales_batch
     row=line['source']
     revision=data['price_book_revision']
-    if (type(revision)!=int or not db.in_transaction or not data.get('prefill_signature')
+    reference=type(revision)==str and revision.startswith('jky-') and len(revision)==68
+    if (not (type(revision)==int or reference) or not db.in_transaction or not data.get('prefill_signature')
             or not os.getenv('ERP_JKY_ORDERS_FILE')):
         raise ValueError('请重新读取客户价格档案')
     ref=lookup(Path(os.environ['ERP_JKY_ORDERS_FILE']),db,row['line_id'])
     if (not ref or ref['revision']!=revision or line['sale']!=ref['sale'] or not aligned(line,row,ref)
             or not suggestible(sales_batch.suggestions(db,[row]).get(row['line_id']),row,ref)):
         raise ValueError('客户价格档案或订单已变化，请刷新后核对')
-    line['price_check']['sale_book_revision']=revision
+    if reference:
+        line['price_check']['sale_quote']={k:ref[k] for k in ('evidence','starts','ends','revision')}
+    else:
+        line['price_check']['sale_book_revision']=revision
 
 
 def _write(path,db,body,who):

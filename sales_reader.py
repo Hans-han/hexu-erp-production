@@ -15,6 +15,7 @@ from pathlib import Path
 import subprocess
 import sys
 import order_snapshot as snap
+import sales_delivery
 
 
 MAX_CALLS = 20
@@ -26,13 +27,13 @@ class _Pause(Exception):
     """No more requests in this invocation. The incomplete segment is discarded."""
 
 
-def _write_state(file, header, orders, rows):
+def _write_state(file, header, orders, rows, deliveries):
     """Stream projected rows to keep the bounded worker below its memory limit."""
     checksum = hashlib.sha256()
     fd, name = tempfile.mkstemp(dir=file.parent, prefix='.sales-resume-')
     try:
         with os.fdopen(fd, 'wb') as stream:
-            for value in itertools.chain([header], orders, rows):
+            for value in itertools.chain([header], orders, rows, deliveries):
                 line = (json.dumps(value, ensure_ascii=False, separators=(',', ':'))+'\n').encode()
                 stream.write(line)
                 checksum.update(line)
@@ -79,10 +80,13 @@ def _read_state(file, scope, lower, end, hours):
                 raise ValueError('销售单续采标记异常')
             orders.add(key)
         rows = [snap._checked_row(take()) for _ in range(h['rows'])]
-        if (len(orders)!=h['orders'] or not h['width'] or not 0 <= len(orders)-h['excluded'] <= len(rows)
-                or stream.read(65) != checksum.hexdigest().encode()):
+        if len(orders)!=h['orders'] or not h['width'] or not 0 <= len(orders)-h['excluded'] <= len(rows):
             raise ValueError('销售单续采校验失败')
-    return start, anchor, upper, h['width'], h['excluded'], orders, rows
+        deliveries = [sales_delivery.checked(take()) for _ in range(len(orders)-h['excluded'])]
+        sales_delivery.verify_orders(deliveries, rows)
+        if stream.read(65) != checksum.hexdigest().encode():
+            raise ValueError('销售单续采校验失败')
+    return start, anchor, upper, h['width'], h['excluded'], orders, rows, deliveries
 
 
 def refresh(path, fetch, end, hours=24, *, application='', segment_hours=None, history=None, package_fetch=None, channel_fetch=None, group_read=True, require_rows=False):
@@ -98,7 +102,7 @@ def refresh(path, fetch, end, hours=24, *, application='', segment_hours=None, h
             raise ValueError('历史档案需独立路径和已确认的应用')
         import jky_history
     prior = snap.page(path)
-    scope = hashlib.sha256(json.dumps([snap.FORMAT, application, hours, prior['end'],
+    scope = hashlib.sha256(json.dumps([snap.FORMAT, 'delivery-v1', application, hours, prior['end'],
                                       prior['observed_at'], prior['total']]).encode()).hexdigest()
     end = end.replace(microsecond=0)
     start = end - timedelta(hours=hours) + SECOND
@@ -108,7 +112,7 @@ def refresh(path, fetch, end, hours=24, *, application='', segment_hours=None, h
     if type(segment_hours) is not int or not 1 <= segment_hours <= 168:
         raise ValueError('销售单分段小时数无效')
     maximum = min(hours,segment_hours)*3600
-    upper, width, excluded, orders, rows = end, maximum, 0, set(), []
+    upper, width, excluded, orders, rows, deliveries = end, maximum, 0, set(), [], []
     if file.exists() or file.is_symlink():
         try:
             # At 20k orders, eight six-hourly invocations may be required
@@ -119,7 +123,7 @@ def refresh(path, fetch, end, hours=24, *, application='', segment_hours=None, h
                 file.unlink()
             raise ValueError('销售单续采校验失败，保留原快照') from None
         if state:
-            start, end, upper, width, excluded, orders, rows = state
+            start, end, upper, width, excluded, orders, rows, deliveries = state
         else:
             file.unlink()
     if prior['end'] and prior['end'] > end.strftime(snap.TIME_FORMAT):
@@ -128,7 +132,7 @@ def refresh(path, fetch, end, hours=24, *, application='', segment_hours=None, h
     def checkpoint():
         header = dict(scope=scope, until=end.strftime(snap.TIME_FORMAT), next=upper.strftime(snap.TIME_FORMAT),
                       width=width, excluded=excluded, orders=len(orders), rows=len(rows))
-        _write_state(file, header, orders, rows)
+        _write_state(file, header, orders, rows, deliveries)
 
     class Split(Exception):
         pass
@@ -169,7 +173,8 @@ def refresh(path, fetch, end, hours=24, *, application='', segment_hours=None, h
         versions = {} if history else None
         try:
             part = snap.collect(first.strftime(snap.TIME_FORMAT), upper.strftime(snap.TIME_FORMAT),
-                                bounded, page_size=PAGE_SIZE, newer_orders=orders, newer_lines=len(rows), archive=versions, packages=packages, channels=channels)
+                                bounded, page_size=PAGE_SIZE, newer_orders=orders, newer_lines=len(rows), archive=versions, packages=packages,
+                                channels=channels, deliveries=deliveries)
         except (_Pause, Split) as reason:
             if isinstance(reason, Split) or calls-before == MAX_CALLS:
                 if first == upper:
@@ -203,7 +208,7 @@ def refresh(path, fetch, end, hours=24, *, application='', segment_hours=None, h
     current = snap.page(path)
     if any(prior[k] != current[k] for k in ('end','observed_at','total')):
         raise ValueError('销售单快照已更新，停止覆盖')
-    snap.publish(path,result,group_read=group_read)
+    snap.publish(path,result,group_read=group_read,deliveries=deliveries)
     stored = snap.page(path)
     if (stored['state'] not in ('ready','stale') or stored['total'] != len(rows)
             or stored['end'] != result['end']):

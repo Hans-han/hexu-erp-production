@@ -438,7 +438,12 @@ def _resume(path, prev, latest):
         raise PagingError('库存续传记录已失效，保留旧快照，下轮重新读取') from None
 
 
-def refresh(previous, fetch, *, progress=None):
+def refresh(previous, fetch, *, progress=None, page_limit=None):
+    """Bound this pass including any checkpoint anchors; retain the legacy default."""
+    if page_limit is None:
+        page_limit = MAX_PAGES
+    elif type(page_limit) is not int or not 1 <= page_limit <= MAX_PAGES:
+        raise ValueError('库存分页预算无效')
     prev = validate_catalog(previous)
     last = ts(prev['end'])
     start = max(ts(prev['start']), last - dt.timedelta(minutes=2))
@@ -447,7 +452,7 @@ def refresh(previous, fetch, *, progress=None):
         return prev
     state = _resume(progress, prev, latest) if progress is not None else None
     end = ts(state['end']) if state else latest
-    remaining = MAX_PAGES
+    remaining = page_limit
     splits = 0
 
     def read(index):

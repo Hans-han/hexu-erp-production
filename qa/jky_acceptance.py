@@ -29,6 +29,7 @@ WRITE = {
 # Includes local finance approval, invoice handoff and recording. No remote price queue,
 # AI matching, messaging, real issuing, posting to Jackyun, or spend synchronization.
 SALES_EDITS = {
+    'distribution_rebind',
     'my_products','crosscheck','sales_follow','adjustment_decide', 'adjustment_submit', 'after', 'attribution',
     'group_decide', 'group_release', 'group_submit', 'invoice', 'invoice_batch', 'invoice_correct',
     'invoice_handoff', 'invoice_handoff_batch', 'invoice_issued', 'invoice_issued_batch',

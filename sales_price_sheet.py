@@ -12,6 +12,7 @@ import zlib
 from xml.etree import ElementTree as ET
 
 import invoice_import
+import invoice_need
 import order_snapshot
 import sales_batch
 import sales_review
@@ -140,8 +141,11 @@ def _preview(db,entries):
             reasons.append('重复商品行')
         # New templates bind all prefilled fields. Older sheets only carried the
         # order/amount signature and continue through the same manual review.
-        signature=sales_batch._signature(row,clients,brands,shops)
-        if fingerprint and fingerprint not in (signature,current['signature']):
+        terms=invoice_need.agreement(db,row)
+        signature=invoice_need.signed(sales_batch._signature(row,clients,brands,shops),terms)
+        if terms and (invoice_need.agreement_block(terms) or client!=terms['client'] or item['sale']!=terms['price_cents']):
+            reasons.append(invoice_need.CHECK)
+        if fingerprint and fingerprint!=signature and (terms or fingerprint!=current['signature']):
             reasons.append('导出后原单已变化')
         if any(row[k]!=item[k] for k in ('order_no','sku','qty')):
             reasons.append('订单号、SKU 或数量不符')

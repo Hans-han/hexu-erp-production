@@ -4,6 +4,7 @@ import json
 import sales_adjustments
 import invoice_corrections
 import incoming_invoice
+import invoice_need
 
 FIELDS = {'side','number','fingerprint','amount','confirmed'}
 
@@ -52,6 +53,7 @@ def _groups(db,keys,rights):
     if not related:
         return []
     states,_,_=desk._statuses(db,related,rights)
+    holds=invoice_need.agreement_issues(db,related)
     saved={}
     for row in db.execute("SELECT payload,actor FROM sd_changes WHERE action='invoice_total' ORDER BY id"):
         value=json.loads(row[0])
@@ -78,7 +80,9 @@ def _groups(db,keys,rights):
                     problem = True
             else:
                 problem = not line.get('invoice') or desk._invoice_flags(line,desk._totals(line))
-            if state['hold'] or problem:
+            if source['line_id'] in holds:
+                issue='关联行分销关系待复核，暂停整票确认'
+            elif state['hold'] or problem:
                 issue='关联行需复核，暂停整票确认'
             evidence.append([source['line_id'],detail,n])
         fingerprint=hashlib.sha256(desk._json(evidence).encode()).hexdigest()

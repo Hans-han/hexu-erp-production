@@ -35,6 +35,7 @@ const rows=[
 const calls=[]
 const confirmed=new Set(['line-6'])
 const recorded=new Map()
+let orderPool
 globalThis.fetch=async(url,opts)=>{
  const params=new URL(url,'https://example.invalid').searchParams
  const brand=params.get('brand'),filter=params.get('filter')
@@ -42,7 +43,8 @@ globalThis.fetch=async(url,opts)=>{
   const req=JSON.parse(opts.body)
   calls.push(req)
   if(req.operation==='batch_confirm')req.entries.forEach(item=>confirmed.add(item.line_id))
-  if(req.operation==='invoice_decision')req.entries.forEach(item=>recorded.set(item.line_id,req.need_invoice?req.invoice_kind:'无需开票'))
+  if(req.operation==='invoice_decision')req.entries.forEach(item=>recorded.set(item.line_id,
+   req.decisions?.[item.line_id]??(req.need_invoice?req.invoice_kind:'无需开票')))
   return Response.json({ok:true,count:req.entries.length,invoice_line_ids:req.entries.map(item=>item.line_id)})
  }
  const filtered=rows.filter(row=>!brand||row.brand===brand).map(row=>({...row,
@@ -53,7 +55,7 @@ globalThis.fetch=async(url,opts)=>{
  const group=row=>row.batch_eligible?'可确认':confirmed.has(row.line_id)&&!row.invoice_eligible?'已处理':'待处理'
  const counts=Object.fromEntries(['待处理','可确认','已处理'].map(key=>[key,filtered.filter(r=>group(r)===key).length]))
  const chosen=filter in counts?filtered.filter(r=>group(r)===filter):filtered
- return Response.json({rows:chosen,total:chosen.length,counts:{...counts,全部:filtered.length},
+ return Response.json({order_pool:orderPool,rows:chosen,total:chosen.length,counts:{...counts,全部:filtered.length},
   brands:[{name:'样例品牌',orders:2,lines:4},{name:'其他品牌',orders:1,lines:2}]})
 }
 const select=(el,value)=>{el.value=value;el.dispatchEvent(new Event('change',{bubbles:true}))}
@@ -126,20 +128,27 @@ try{
  select(choices[1],'无需开票')
  await until(()=>!button('保存开票选择').disabled)
  button('保存开票选择').click()
- await until(()=>calls.length===3&&!document.querySelector('.sc-invoice-prompt'))
- assert.equal(calls[1].invoice_kind,'专票')
- assert.equal(calls[1].need_invoice,true)
- assert.deepEqual(calls[1].entries,[{line_id:'line-3',signature:'sig-3'}])
- assert.equal(calls[2].need_invoice,false)
- assert.equal(calls[2].invoice_kind,undefined)
- assert.deepEqual(calls[2].entries,[{line_id:'line-5',signature:'sig-5'}])
+ await until(()=>calls.length===2&&!document.querySelector('.sc-invoice-prompt'))
+ assert.equal(calls[1].operation,'invoice_decision')
+ assert.deepEqual(calls[1].entries,calls[0].entries)
+ assert.deepEqual(calls[1].decisions,{'line-3':'专票','line-5':'无需开票'})
+ assert.equal(calls[1].need_invoice,undefined)
+ assert.equal(calls[1].invoice_kind,undefined)
  assert.match(document.querySelector('[role=status]').textContent,/已登记 2 条开票选择，未开票/)
  const linked=React.createElement(SalesCatalog,{key:'deep-link',session:{role:'admin',desk_writes:['/api/sales-desk']},
   page:'sales_check',initialQuery:'JCK-DEMO',initialLine:'line-6'})
  root.render(React.createElement(WorkspaceContext.Provider,{value:{guard:{current:null}}},linked))
  await until(()=>aside()?.textContent.includes('已关账样例'))
  assert.equal(document.querySelector('[aria-label="详细筛选"]').value,'全部')
+ for (const pooled of [true,false]){
+  orderPool=pooled
+  const sales=React.createElement(SalesCatalog,{key:'sales-'+pooled,session:{role:'sales',desk_writes:['/api/sales-desk']},page:'crosscheck'})
+  root.render(React.createElement(WorkspaceContext.Provider,{value:{guard:{current:null}}},sales))
+  await until(()=>document.body.textContent.includes((pooled?'共享订单池':'本人订单')+' · 校对意见'))
+  assert.equal(document.body.textContent.includes((pooled?'本人订单':'共享订单池')+' · 校对意见'),false)
+ }
+ console.log('销售共享池与本人订单范围标签通过')
  console.log('默认进度分组、详细筛选、返回保留筛选和选择、深链接通过')
- console.log('精确品牌、只选可确认明细、同价批量确认和分别登记开票需求通过')
+ console.log('精确品牌、只选可确认明细、同价批量确认和一次登记混合开票需求通过')
  console.log('三种价格、两类价差、缺价/同价/原单已变、换单草稿状态均通过')
 }finally{root.unmount();w.close()}

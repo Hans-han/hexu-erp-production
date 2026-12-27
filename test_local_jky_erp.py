@@ -456,6 +456,22 @@ class LocalOrders(unittest.TestCase):
         with self.assertRaises(ValueError):
             local.private_orders()
 
+    def test_dated_private_acceptance_directory(self):
+        self.stack.enter_context(patch.object(local, 'ROOT', self.root.resolve()))
+        folder=self.folder.resolve()/'validation-20261227-live'
+        folder.mkdir(mode=0o700)
+        self.assertEqual(local.validation_root('20261227'),folder)
+        for invalid in ('20260230','../20261227','2026011','20261226',''):
+            with self.assertRaises(ValueError):
+                local.validation_root(invalid)
+        alias=self.folder/'validation-20261228-live'
+        alias.symlink_to(folder,target_is_directory=True)
+        with self.assertRaises(ValueError):
+            local.validation_root('20261228')
+        folder.chmod(0o755)
+        with self.assertRaises(ValueError):
+            local.validation_root('20261227')
+
     def test_loopback_only_and_launcher(self):
         command = Path(__file__).parent / 'qa' / '吉客云实单操作.command'
         # Git stores the executable bit, not group/other read and execute permissions.
@@ -465,6 +481,7 @@ class LocalOrders(unittest.TestCase):
             service.server_port = 10222
             local.serve('fixture-only', True)
             self.assertEqual(make.call_args.args[:2], ('127.0.0.1', 0))
+            self.assertIs(make.call_args.kwargs['server_class'],local.LocalServer)
             self.browser.assert_called_once_with('http://127.0.0.1:10222/#orders')
             app = service.set_app.call_args.args[0]
         for bad in (dict(REMOTE_ADDR='10.0.0.1'), dict(HTTP_HOST='example.invalid'),

@@ -23,6 +23,9 @@ def main():
         with db:
             db.execute("insert into staff_module_settings select id,?,1 from erp_users where name='adqa'",('["ads"]',))
             db.execute("insert into staff_order_pool select id from erp_users where name='salesqa'")
+        import suite_reports
+        prepared=suite_reports.run()
+        assert prepared['state']=='ready'
         server.application=full_runtime.install(server.application)
         full_runtime.mirror(data/'stock.json',root/'suite/stock.json')
         clients=[]
@@ -39,8 +42,14 @@ def checks(a,b,c,d):
     for p in ['local-book?book=modules','local-wms','local-match','local-stats?view=cash','local-stats?view=sales','local-operations?feature='+quote('产品管理'),'local-operations?feature='+quote('平台订单'),'local-brand-spend','local-video-material-evidence?day=2026-12-23']:
         url='/api/'+p
         r=a.call(url)
+        if p in ('local-match','local-wms'):
+            assert r.get('prepared_at')
         print(p,r.get('state'),len(r.get('rows',[])),flush=True)
         for t in (b,c):t.call(url,expected=403)
+    receiving='/api/local-match?scope=receiving&limit=10&keyword=&offset=0&status=all'
+    assert a.call(receiving).get('prepared_at')
+    for t in (b,c,d):
+        t.call(receiving,expected=403)
     a.call('/api/local-book',dict(book='modules',rows=[],version=0))
     a.call('/api/local-book',dict(book='modules',rows=[],version=0),409)
     for t in (b,c):t.call('/api/local-book',dict(book='modules',rows=[],version=1),403)

@@ -191,7 +191,8 @@ def alignment(db, page, *, stock=None):
         invoice = (line or {}).get('invoice') or {}
         mapping = invoice.get('name_map') or (line or {}).get('name_map') or {}
         ticket = (line or {}).get('incoming_invoice') or invoice
-        identity = (source['line_id'],invoice_need._identity(source))
+        identity = ((source['line_id'],invoice_need._choice_identity(source,invoice_need.agreement(db,source)))
+                    if drafts or exempt else None)
         applicable = not line or invoice_need.matches_unpriced(line,source)
         draft = drafts.get(identity) if applicable and not ticket and not conflict else None
         if conflict:

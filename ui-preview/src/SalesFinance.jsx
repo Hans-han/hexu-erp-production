@@ -104,7 +104,7 @@ export function Receivable({data,today,open,save,value}){
     <p>请按实际凭据核定，最多可保留 {money(adjustment.maximum)} 未收。确认前暂停催收，已核销记录保留。</p>
     {adjustment.excess>0&&<p className="sd-error">已核销超出销售净额 {money(adjustment.excess)}，请财务另行核实退款流水，禁止直接覆盖收款。</p>}
   </div>}
-  {adjustment?.excess>0&&!totals.pending&&line.source.status==='9090'&&!line.invoice?.review?
+  {data.distribution_hold?<p role="alert" className="sd-error">{data.distribution_hold}，暂停确认应收和退回凭证。</p>:adjustment?.excess>0&&!totals.pending&&line.source.status==='9090'&&!line.invoice?.review?
    <ReturnProof {...{data,today,save,value}}/>:block?<p className="sd-error">{block}</p>:(!old||changed)&&<>
    <p className="sub">{changed?'售后已改变应收依据，原单暂停催收，请复核剩余未收金额。':'请先核对到账及退回记录，销售净额不代表实际欠款。仅对有欠款凭据的明细建单。已在吉客云财务单或 ERP 应收中登记过的，请直接认领原单。'}</p>
    <form className="sd-grid" onSubmit={submit}>

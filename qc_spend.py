@@ -2,15 +2,45 @@
 import json
 import os
 
-from agent_feed import MAX_SAFE_INT
+from agent_feed import MAX_SAFE_INT, _validate_day
 
 
 def cents(value):
     return type(value) is int and 0 <= value <= MAX_SAFE_INT
 
 
+def local_fangzhou(row):
+    """An acceptance copy of Fangzhou daily totals has no grant breakdown."""
+    return ('local_fangzhou_day' in row and os.getenv('ERP_LOCAL_CONTEXT')=='acceptance'
+            and os.getenv('ERP_FULL_SUITE')!='1')
+
+
+def _local_total(row, day):
+    full, standard = row.get('cost_cents'), row.get('standard_cents')
+    try:
+        _validate_day(day)
+    except ValueError:
+        return {}
+    if (row['local_fangzhou_day'] != day or row.get('mismatch') is not False
+            or row.get('promotion_issue') or row.get('promotion_day',day) != day
+            or not cents(full) or not cents(standard) or not cents(full+standard)):
+        return {}
+    components=None
+    for prefix in ('','local_'):
+        if prefix+'live_cents' not in row and prefix+'goods_cents' not in row:
+            continue
+        live, goods = row.get(prefix+'live_cents'), row.get(prefix+'goods_cents')
+        if (not cents(live) or not cents(goods) or live+goods != full
+                or components is not None and components!=(live,goods)):
+            return {}
+        components=(live,goods)
+    return dict(standard=standard, standard_source='方舟分日消耗')
+
+
 def daily_promotion(row, day):
     """Trust only date-scoped promotion reports. The bid statement is a different metric."""
+    if local_fangzhou(row):
+        return _local_total(row, day)
     result = {}
     dated = row.get('promotion_day') == day
     if (dated and row.get('promotion_source') == 'qianchuan_standard_api'

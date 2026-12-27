@@ -23,7 +23,8 @@ from qa import history_day_audit, history_excel, invoice_web_screen, local_wms, 
 
 NAME='orders-partial.sqlite3'
 SIDE_FILES=(*real_finance_evidence.INPUTS,'ads.json','orders-export.sqlite3','orders-export-channels.json','restock-supply.json',
-            'product-times.json')
+            'restock-supply.csv','restock-web.json','catalog-erp-goods.goods.sku.search.json',
+            'catalog-erp-goods.pricelist.get.json','product-times.json')
 EXTRA={'货品条码':'barcode','单位':'unit','品牌':'source_brand','网店子订单号':'web_sub_order_no',
        '销售平台':'source_platform','货品类型':'goods_type','网店规格编码':'trade_sku'}
 
@@ -67,7 +68,7 @@ def _supplement(file,part):
             '工作簿在核对期间变更')
 
 
-def _append(target,day,part):
+def _append(target,day,part,*,from_api=False):
     with closing(sqlite3.connect(target)) as db,db:
         db.execute('PRAGMA trusted_schema=OFF')
         db.row_factory=sqlite3.Row
@@ -79,7 +80,7 @@ def _append(target,day,part):
         begin,end=sales_period.valid(meta['start'],meta['end'],meta['observed_at'])
         before=snap.history_coverage(db,begin,end)
         require(day==end.date()+timedelta(days=1) and str(end).endswith('23:59:59'),
-                '仅可增补原快照之后紧接的一个完整下单日')
+                '仅可增补原快照之后紧接的下单日')
         now=snap._now()
         require(snap.date_time(part['observed'])<=now,'导出时间晚于当前时间')
         _,until=sales_period.valid(meta['start'],part['end'],str(now))
@@ -110,8 +111,10 @@ def _append(target,day,part):
                        (dict(d,evidence_at=part['observed']) for d in part['deliveries']))
         db.executemany("""INSERT INTO import_issues(order_no,web_order_no,ordered_at,status,sku,goods_name,qty,amount,due)
                        VALUES(:order_no,:web_order_no,:ordered_at,:status,:sku,:goods_name,:qty,:amount,:due)""",issues)
-        db.execute('INSERT INTO imported_days(day,observed,digest) VALUES(?,?,?)',
-                   (str(day),part['observed'],part['digest']))
+        # imported_days is proof of a workbook, never of an API call.
+        if not from_api:
+            db.execute('INSERT INTO imported_days(day,observed,digest) VALUES(?,?,?)',
+                       (str(day),part['observed'],part['digest']))
         db.execute('UPDATE snapshot SET end=?,observed_at=?,size=size+?',(part['end'],str(now),len(rows)))
         # The merged sales export alone cannot give a positive archive confirmation.
         db.execute('UPDATE coverage SET days=days+1,expected=expected+1,archive=0')

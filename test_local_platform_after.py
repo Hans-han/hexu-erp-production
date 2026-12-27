@@ -82,6 +82,48 @@ class PlatformAfter(unittest.TestCase):
         self.assertIn('待核',after.invoice_hold(self.one))
         self.assertEqual(self.page()['rows'][0]['match'],'关联待核对')
 
+    def test_full_suite_uses_verified_scope_without_acceptance_flag(self):
+        env=dict(ERP_FULL_SUITE='1', ERP_COMPACT_ONLY='1', ERP_DB=str(self.root/'ledger.db'),
+                 ERP_JKY_ORDERS_FILE=str(self.orders))
+        with patch.dict(os.environ,env,clear=True):
+            self.assertIn('未同步',after.invoice_hold(self.one))
+            self.assertEqual(after.invoice_hold(dict(order_no='offline')), '')
+            self.save()
+            self.assertEqual(after.invoice_hold(self.one),'')
+            self.save(self.case())
+            self.assertIn('待核',after.invoice_hold(self.one))
+            self.save(observed=self.fixture.now-timedelta(hours=7))
+            self.assertIn('过期',after.invoice_hold(self.one))
+            self.save()
+            os.environ['ERP_JKY_PLATFORM_AFTER_FILE']=str(self.root/'live.json')
+            self.assertIn('未同步',after.invoice_hold(self.one))
+            self.source.rename(self.root/'live.json')
+            self.assertEqual(after.invoice_hold(self.one),'')
+            del os.environ['ERP_JKY_ORDERS_FILE']
+            self.assertIn('未同步',after.invoice_hold(self.one))
+
+    def test_old_ledger_uses_newly_collected_platform_ids_only_for_unchanged_lines(self):
+        old={k:v for k,v in self.one.items() if k not in ('source_shop_key','web_order_no','web_sub_order_no')}
+        partial=dict(self.one,web_sub_order_no='')
+        self.save(self.case('refund_reported',refund_cents=1))
+        for row in (old,partial):
+            self.assertIn('待核',after.invoice_hold(row))
+        self.save(self.case('closed_without_refund',refund_cents=0))
+        for row in (old,partial):
+            self.assertEqual(after.invoice_hold(row),'')
+        self.assertIn('待核',after.invoice_hold(dict(old,order_no='other')))
+        offline=dict(old,line_id='JKY-'+'c'*64,order_no='offline')
+        self.fixture.old(offline)
+        self.source.unlink()
+        self.assertEqual(after.invoice_hold(offline),'')
+
+    def test_refunds_cannot_cross_shop_or_platform_order(self):
+        self.save(self.case('refund_reported',refund_cents=1,source_shop_key='JKY-'+'b'*64),
+                  self.case('refund_reported',refund_cents=1,web_order_no='02'))
+        self.assertEqual(after.invoice_hold(self.one),'')
+        self.save(self.case('refund_reported',refund_cents=1,order_no='S-split'))
+        self.assertIn('待核',after.invoice_hold(self.one))
+
     def test_unmatched_split_order_is_not_clear(self):
         self.save(self.case('closed_without_refund',order_no='S-split'))
         with local_wms._open(self.orders) as idx:

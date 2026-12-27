@@ -4,6 +4,7 @@ Run with python3 -IB qa/full_ledger_flow.py. Never print customer data or save
 test prices, generated invoices, payments or credentials outside the temporary ledger.
 """
 import base64
+from datetime import timedelta
 import io
 import json
 import os
@@ -17,7 +18,7 @@ from urllib.parse import urlencode
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from qa import local_jky_erp as local, local_platform_after as platform_after
+from qa import local_platform_after as platform_after
 from qa.p0_wsgi import TestClient
 import server
 
@@ -35,6 +36,7 @@ def require(ok, label):
 
 
 def exercise(password):
+    from qa import local_jky_erp as local
     client = TestClient()
 
     def call(path, body=None, expected=200):
@@ -158,13 +160,34 @@ def workflow(call, today):
     require(inbox['counts']['pending']['count']==inbox['awaiting_receipt']==1,
             'workbench missing invoice pending review')
     require(pool('pending') == 1, 'missing pending invoice')
+    meta_url=SALES+'?'+urlencode(dict(view='invoice_meta',ids=json.dumps([key])))
+    coverage_backup=archive.with_suffix('.fixture-offline')
+    archive.rename(coverage_backup)
+    require(pool('blocked') == 1 and not pool('pending'), 'pending invoice escaped feed outage')
+    write('invoice_ack',batch=True,entries=[dict(line_id=key)],expected=400)
+    blocked_meta=call(meta_url)['items'][0]
+    require(blocked_meta['status']=='blocked' and '未同步' in blocked_meta['hold'],
+            'missing refund warning after submission')
+    coverage_backup.rename(archive)
     write('invoice_ack',batch=True,entries=[dict(line_id=key)])
-    meta=call(SALES+'?'+urlencode(dict(view='invoice_meta',ids=json.dumps([key]))))['items'][0]
+    meta=call(meta_url)['items'][0]
     require(meta['invoice_request']['batch']==sent['batch'] and meta['status']=='pending'
             and meta['timeline'][-1]['label']=='财务签收'
             and call(SALES+'?view=invoice_summary')['awaiting_receipt']==0, 'missing finance receipt')
     write('invoice_ack',batch=True,entries=[dict(line_id=key)],expected=400)
-    write('invoice_batch',batch=True,entries=[dict(line_id=key,reuse_incoming=True,review_confirmed=True)])
+    verified=json.loads(archive.read_text())
+    now=platform_after.snap._now()
+    refund=dict(scope,web_sub_order_no=original_row['web_sub_order_no'],case_id='QA-PARTIAL',
+                state='refund_reported',observed_day=str(now.date()),refund_cents=1)
+    approval=[dict(line_id=key,reuse_incoming=True,review_confirmed=True)]
+    for changed in (dict(verified,observed_at=str(now-timedelta(hours=7))),dict(verified,rows=[refund])):
+        archive.write_text(json.dumps(changed))
+        require(pool('blocked') == 1 and not pool('pending'), 'post-ack change did not block approval')
+        write('invoice_batch',batch=True,entries=approval,expected=400)
+        require(not pool('ready'),'approval survived an unverified refund')
+    archive.write_text(json.dumps(verified))
+    print('PASS 签收后售后资料过期、部分退款均阻止审核')
+    write('invoice_batch',batch=True,entries=approval)
     print('PASS 财务收到申请、签收回执、阻止重复签收、沿用已登记进项审核')
     require(pool('ready') == 1, 'missing approved invoice')
     ready = call(SALES + '?view=invoice_preflight' + period)
@@ -174,12 +197,20 @@ def workflow(call, today):
     require(workbook['total_cents'] == sale and workbook['draft'], 'expected draft with missing tax code')
     with zipfile.ZipFile(io.BytesIO(base64.b64decode(workbook['content']))) as book:
         require('xl/worksheets/sheet2.xml' in book.namelist(), 'missing tax workbook details')
+    archive.rename(coverage_backup)
+    require(pool('blocked') == 1 and not pool('ready'), 'ready invoice escaped feed outage')
+    held=call(detail)['line']
+    require(held['invoice_status']=='需复核' and any('未同步' in flag for flag in held['invoice']['flags']),
+            'order and invoice pool disagree on missing coverage')
+    write('invoice_handoff', reference='QA-REF-1', evidence='临时验收交接', confirmed=True,expected=400)
+    coverage_backup.rename(archive)
     write('invoice_handoff', reference='QA-REF-1', evidence='临时验收交接', confirmed=True)
     require(pool('handoff') == 1, 'missing handoff')
     # The live feed can disappear after financial handoff. It still prevents a
     # NEW handoff, but must not suppress back-recording an actual issued invoice.
-    coverage_backup=archive.with_suffix('.fixture-offline')
     archive.rename(coverage_backup)
+    require(pool('handoff') == 1 and call(meta_url)['items'][0]['status']=='handoff',
+            'handoff missing from back-entry queue after feed outage')
     require('未同步' in call(detail)['live']['row']['platform_invoice_hold'],'missing outage check')
     write('invoice_issued', title_id=title_id, kind='专票', name=pair['goods_name'],
           amount=sale, out_no='QA-OUT-1', qty=1, confirmed=True)
@@ -234,6 +265,7 @@ def workflow(call, today):
 
 
 def run():
+    from qa import local_jky_erp as local
     with patch.object(local, 'ORDER_FILE', 'orders-export.sqlite3'):
         original = local.private_orders()
     raw = original.read_bytes()

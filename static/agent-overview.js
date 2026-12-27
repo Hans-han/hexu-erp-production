@@ -62,20 +62,21 @@ export async function renderAgent(ui, page = 'dashboard') {
   const renderBody = () => {
     if (!data) return;
     const curDay = data.day || day || '';
-    const allRows = Array.isArray(data.rows) ? data.rows : [];
+    const allRows = Array.isArray(data.rows) ? data.rows.map(r=>r.mismatch?{...r,customer:'归属待核',company_id:''}:r) : [];
     const rows = (q ? allRows.filter(r => matches(r, q)) : allRows).slice().sort((a, b) => (Number(b.cost_cents) || 0) - (Number(a.cost_cents) || 0));
     const has = rows.length > 0;
     const active = rows.filter(r => (Number(r.cost_cents) || 0) > 0 || (Number(r.bid_cents) || 0) > 0).length;
     const byCompany = new Map();
     for (const r of rows) {
-      const key = String(r.company_id || 'name:' + (r.customer || ''));
+      const key = r.mismatch ? 'pending' : String(r.company_id || 'name:' + (r.customer || ''));
       let g = byCompany.get(key);
-      if (!g) byCompany.set(key, g = {key, company_id:r.company_id, customer:r.customer || '未归属客户', items:[], mismatch:false});
+      if (!g) byCompany.set(key, g = {key, company_id:r.mismatch?'':r.company_id, customer:r.mismatch?'归属待核（未计入客户）':r.customer || '未归属客户', items:[], mismatch:false});
       g.items.push(r);
       if (r.mismatch) g.mismatch = true;
     }
     const showClients = page === 'ads' && st.showClients === true;
-    const count = `客户数<strong>${allRows.length ? byCompany.size : '—'}</strong>`;
+    const customerCount = byCompany.size-Number(byCompany.has('pending'));
+    const count = `客户数<strong>${allRows.length ? customerCount : '—'}</strong>`;
     const companyCard = page === 'ads'
       ? `<button type="button" data-act="clients" aria-controls="rc-client-list" aria-expanded="${showClients}" ${!allRows.length && !showClients ? 'disabled' : ''}>${count}<span>${showClients ? '收起名单' : '查看名单'}</span></button>`
       : `<div>${count}</div>`;
@@ -120,7 +121,7 @@ export async function renderAgent(ui, page = 'dashboard') {
       }).join('')}</tbody></table>`;
     }
     const heading = showClients ? `<div class="rc-client-heading">
-      <div><h3>客户名单</h3><small role="status">${esc(curDay)}${allRows.length ? ` · ${byCompany.size} 家客户 · ${rows.length} 个账户 · ${q.trim() ? '仅汇总匹配的账户' : '按公司编号汇总'}` : ''}</small></div>
+      <div><h3>客户名单</h3><small role="status">${esc(curDay)}${allRows.length ? ` · ${customerCount} 家客户 · ${rows.length} 个账户${byCompany.has('pending')?' · '+byCompany.get('pending').items.length+' 户归属待核':''} · ${q.trim() ? '仅汇总匹配的账户' : '按公司编号汇总'}` : ''}</small></div>
       <button type="button" data-act="clients">返回账户列表</button>
     </div>` : '';
     bodyEl.innerHTML = `${cards}<div id="rc-client-list">${heading}<div class="table-wrap">${content}</div></div>`;

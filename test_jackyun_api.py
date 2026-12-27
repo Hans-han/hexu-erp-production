@@ -27,6 +27,32 @@ class JackyunTransportTests(unittest.TestCase):
         self.response.getheader.side_effect = lambda key, default=None: default
         self.response.read.return_value = b'{"code":200,"result":{"data":[]}}'
 
+    @patch.dict('os.environ',CODEX_NETWORK_PROXY_ACTIVE='1',HTTPS_PROXY='http://127.0.0.1:54137')
+    def test_managed_network_uses_tls_to_fixed_host_only(self):
+        api.call(api.STOCK,BARCODE,APP)
+        self.https.assert_called_once_with('127.0.0.1',54137,timeout=35)
+        self.conn.set_tunnel.assert_called_once_with('open.jackyun.com',443)
+        self.assertEqual(self.conn.request.call_count,1)
+        for proxy in ('http://example.com:80','http://key@localhost:8','http://localhost:8/x',''):
+            with patch.dict('os.environ',HTTPS_PROXY=proxy),self.assertRaises(OSError):
+                api.gateway(2)
+        self.assertEqual(self.https.call_count,1)
+
+    def test_network_phase_and_no_raw_errors(self):
+        for failure,stage in [(api.socket.gaierror('private'),'域名解析失败'),
+                              (api.ssl.SSLCertVerificationError('private'),'证书校验失败'),
+                              (TimeoutError('private'),'超时')]:
+            self.conn.request.side_effect=failure
+            with self.assertRaisesRegex(OSError,stage) as caught:
+                api.call(api.STOCK,BARCODE,APP)
+            self.assertNotIn('private',str(caught.exception))
+        self.conn.getresponse.assert_not_called()
+        self.conn.request.side_effect=None
+        self.response.read.return_value=b'not json'
+        with self.assertRaisesRegex(ValueError,'响应格式无效'):
+            api.call(api.STOCK,BARCODE,APP)
+
+    @patch.dict('os.environ',CODEX_NETWORK_PROXY_ACTIVE='0')
     def test_official_tool_signature_and_request(self):
         # Checked in the public signature tool at developer/refactored/document.html.
         with patch.object(api, 'datetime') as clock:

@@ -147,3 +147,50 @@ def project(db,who,view,path,rows,modules,observed,period=None,quote_rows=None):
                 if p.get('due') and p['ordered_at'][:10]>p['lastPurchase']:p.pop('due')
     return dict(customers=list(groups.values()),period=period,missing=missing,observed=observed,cash=cash,today=trade.today().isoformat(),
                 **({"quote_export": "orders_excel" in modules} if view=="my_quotes" else {}))
+
+
+def compact(report,view,data):
+    """Return a picker plus only the selected client's details or reminder page."""
+    from hashlib import sha256
+    groups=report['customers']
+    # Keep customer names and IDs out of URLs. These references only select from
+    # this request's already authorized groups and never authorize a lookup.
+    for c in groups:
+        c['id']=sha256(c['id'].encode()).hexdigest()[:32]
+    report['directory']=[[c['id'],' · '.join(p for p in (c['name'],c['channel'],c['code'] or '编号待核') if p)]
+                         for c in groups]
+    selected=data.get('customer','')
+    if selected:
+        groups=[c for c in groups if c['id']==selected]
+        if not groups:report['unavailable']=True
+    elif view=='my_quotes':
+        groups=next(([c] for c in groups if any(p['offer'] for p in c['products'])),groups[:1])
+    if view!='repurchase':
+        report['customers']=groups[:1]
+        return
+    report.pop('customers')
+    phases={'待回访':0,'即将复购':0,'已安排':0,'已跟进':0,'记录不足':0,'全部':0}
+    tab=data.get('phase','待回访')
+    q=data.get('q','').strip().lower()
+    raw=str(data.get('page',1))
+    if tab not in phases or len(q)>180 or not raw.isascii() or not raw.isdigit() or not 1<=len(raw)<=6 or int(raw)<1:
+        raise ValueError('请核对回访条件和页码')
+    rows=[]
+    for c in groups:
+        customer={k:c[k] for k in ('id','name','channel','code')}
+        for p in c['products']:
+            task=p.get('task')
+            phase=('已安排' if task and not task['done'] else
+                   '已跟进' if task and task['note'].startswith('回访复购需求') else
+                   '记录不足' if not p.get('due') else
+                   '待回访' if p['due']<=report['today'] else '即将复购')
+            phases['全部']+=1
+            phases[phase]+=1
+            if tab not in ('全部',phase):continue
+            if q and not any(q in (field or '').lower() for field in (c['name'],p['sku'],p['goods_name'],p['spec'])):continue
+            rows.append((p,customer))
+    rows.sort(key=lambda pair:pair[0].get('due') or '9999')
+    size=20
+    page=int(raw) if (int(raw)-1)*size<len(rows) else 1
+    report.update(counts=phases,page=page,size=size,total=len(rows),
+                  reminders=[dict(p,customer=c) for p,c in rows[(page-1)*size:page*size]])

@@ -61,6 +61,9 @@ def _prepare(source,username):
             ('归属',lambda:local_stats.report(source.parent,source,{'view':'attribution'})),
             ('客户',lambda:local_stats.report(source.parent,source,{'by':'client'})),
         ]
+        if username is not None:
+            # Shared by the five local finance views, keyed to the full source revision.
+            work.append(('往来原单',lambda:local_match.read(source,{'scope':'receiving','limit':'10'})))
         for name,build in work:
             if local_wms._identity(source)!=stamp:
                 break

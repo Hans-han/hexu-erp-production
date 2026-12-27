@@ -4,6 +4,15 @@ import {money,Tag} from './ui.jsx'
 import {canViewLogistics} from './moduleAccess.js'
 import './orderSource.css'
 
+export function DistributionTerms({terms}){
+  if(!terms)return null
+  return <div className="os-task row" aria-label="本地分销关系">
+    <Tag tone={terms.consistent?'green':'amber'}>{terms.state}</Tag>
+    {terms.linked&&<><span>分销客户　{terms.client}</span><span>结算主体　{terms.entity}</span>
+      {terms.price_cents!=null&&<span>协议单价　{money(terms.price_cents)}</span>}</>}
+  </div>
+}
+
 export function orderStatus(row){
   return row.status_name||statuses.get(String(row.status))||(row.status?'状态码 '+row.status:'状态未提供')
 }

@@ -6,7 +6,7 @@ import {Button,Drawer,Tag,Tabs,money} from './ui.jsx'
 import {post,useRead} from './liveApi.js'
 import SpendSummary from './SpendSummary.jsx'
 import {splitWarnings,decimal,scopeReport,filteredRows,nextDay,subtotal,reportCSV,downloadCSV} from './adMonitorRows.js'
-import {formatDays,monitorRunway} from './adRunway.js'
+import {completeSum,formatDays,monitorRunway} from './adRunway.js'
 import {shift} from './rebateMath.js'
 import {prioritizeAccounts} from './adPriority.js'
 import {prioritySpend} from './adDirectory.js'
@@ -99,7 +99,7 @@ function AccountDetail({row,monitor,report,editable,onCollection,success}){
       cancel={()=>set('')} success={success}/>:<div className="row">
       {monitor&&editable&&row.editable_balance&&<Button kind="soft" onClick={()=>set('balance')}>登记单户余额</Button>}
       {monitor&&editable&&row.editable_split&&!((d.standard_official||d.standard_split_issue)&&(d.grant_official||d.roi2_split_issue))&&<Button kind="soft" onClick={()=>set('split')}>登记推广明细</Button>}
-      {onCollection&&<Button onClick={()=>onCollection(row.account_id,report.summary.end,row.customer)}>核对回款</Button>}
+      {onCollection&&!row.mismatch&&!row.changed&&<Button onClick={()=>onCollection(row.account_id,report.summary.end,row.customer)}>核对回款</Button>}
     </div>}
   </div>
 }
@@ -119,8 +119,8 @@ function Table({rows,monitor,report,editable,onCollection,success}){
       return <React.Fragment key={r.account_id}><tr className="am-record" data-low={monitor&&r.alert===true||undefined}>
         <td><button type="button" aria-expanded={active} className="am-open" onClick={()=>open(active?'':r.account_id)}>
           <strong>{active?'▾ ':'▸ '}{r.name||'查看账户'}</strong>
-          <small>{r.account_id} · {r.changed?'期间归属变更':r.customer}</small>
-          {r.mismatch&&<Tag tone="amber">归属冲突</Tag>}
+          <small>{r.account_id} · {r.mismatch?'归属待核':r.changed?'期间归属变更':r.customer}</small>
+          {r.mismatch&&<Tag tone="amber">待核 {r.pending_days?.length} 天 · {money(r.pending_cents)}</Tag>}
           {splitWarnings(r,monitor,report.summary.end)&&<Tag tone="amber">推广分项异常</Tag>}
         </button></td>
         <td data-label={monitor?endTitle:'全域已报小计'}>{money(monitor?r.yesterday_cents:r.known_cents)}
@@ -155,6 +155,7 @@ function Results({data,session,client,account,clear,onCollection,retry,saved,cha
   const offset=Math.min(page,Math.max(0,Math.ceil(rows.length/PAGE)-1))
   const verified=saved&&data.rows.find(r=>r.account_id===saved.id)?.[saved.action+'_version']===saved.version
   const missing=rows.filter(r=>r.missing.length).length
+  const pending=rows.filter(r=>r.mismatch)
   const issues=rows.filter(r=>splitWarnings(r,monitor,s.end)).length
   const low=all.filter(r=>r.alert).length
   const unknown=all.filter(r=>r.alert===null).length
@@ -207,6 +208,7 @@ function Results({data,session,client,account,clear,onCollection,retry,saved,cha
     </div>
     {rows.length>0&&<SpendSummary entries={monitor?rows.map(r=>r.latest):rows}
       label={monitor?s.end:'本期'}/>}
+    {pending.length>0&&<p className="am-note">{pending.length} 户归属待核，涉及全域消耗 {money(completeSum(pending.map(r=>r.pending_cents)))}。保留账户原始金额，暂不归集至客户。</p>}
     {issues>0&&<p className="am-note">所选 {issues} 户出现推广分项不一致或不完整。异常分项已排除，点击账户查看具体原因。</p>}
     <p className="sub">点击账户展开推广明细。— 表示缺少已核实的来源。{monitor&&data.day!==data.today?'当前为历史回看，使用观察日的单户快照。':''}</p>
     {!rows.length?<p className="empty">此范围暂无匹配的账户，请调整日期或筛选。</p>:<>

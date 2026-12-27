@@ -5,6 +5,7 @@ import json
 import os
 
 import order_snapshot
+import invoice_need
 import sales_pricing
 import sales_review
 
@@ -224,7 +225,9 @@ def _suggestions(db, rows, matches, shops, cutoff, *, evidence=None):
         hint = _dimensions(row,pairs,names,reviewed.get(key),shops.get(shop_key(row),set()))
         hint['batch_block'] = (_block(row,False,cutoff) or _assignment_block(row,reviewed.get(key),pairs,names)
                                or sales_pricing.source_issue(row))
-        hint['signature'] = _signature(row,clients,brands,shops)
+        terms = invoice_need.agreement(db, row)
+        hint['batch_block'] = hint['batch_block'] or invoice_need.agreement_block(terms)
+        hint['signature'] = invoice_need.signed(_signature(row,clients,brands,shops), terms)
         output[key] = hint
     if output:
         evidence = evidence or sales_review.Evidence()
@@ -441,7 +444,8 @@ def read(db, data, *, summary_only=False, admin=False):
     raw_calibration = source_calibration.report_rows() if source_calibration.enabled() and not summary_only else None
     catalog=jky_goods_brand.cache() if raw_calibration is not None else {}
     for row in rows:
-        signature = _signature(row,clients,brands,shops)
+        terms = invoice_need.agreement(db, row)
+        signature = invoice_need.signed(_signature(row,clients,brands,shops), terms)
         pairs = clients[customer_key(row)]
         names = brands[(row['sku'],row['goods_name'])]
         saved = existing.get(row['line_id'])
@@ -450,7 +454,7 @@ def read(db, data, *, summary_only=False, admin=False):
         if assignment:
             # Keep the API's original digest format for post-save verification.
             assignment = dict(assignment, source_hash=assignment['source_hash'].partition(':')[0])
-        block = block or _assignment_block(row,assignment,pairs,names) or sales_pricing.source_issue(row)
+        block = block or _assignment_block(row,assignment,pairs,names) or sales_pricing.source_issue(row) or invoice_need.agreement_block(terms)
         client, platform = next(iter(pairs)) if len(pairs) == 1 else ('','')
         brand = next(iter(names)) if len(names)==1 else ''
         row.update(signature=signature, source_signature=live[row['line_id']]['signature'],
@@ -521,7 +525,8 @@ def write(db, data, rights, who, today):
     clients, brands, existing, _, live, reviewed = _matches(db,[live[k]['row'] for k in keys],shops=shops)
     if existing:
         raise ValueError('已核价的商品行不能重复提交')
-    if any(_signature(live[k]['row'],clients,brands,shops) != i['signature'] for k,i in zip(keys,items)):
+    rules = {k:invoice_need.agreement(db,live[k]['row']) for k in keys}
+    if any(invoice_need.signed(_signature(live[k]['row'],clients,brands,shops), rules[k]) != i['signature'] for k,i in zip(keys,items)):
         raise ValueError('订单或归属依据已变化，请重新读取后核对')
     cutoff = db.execute('SELECT closed_through FROM fin_control WHERE id=1').fetchone()
     if not assigning:
@@ -533,6 +538,9 @@ def write(db, data, rights, who, today):
         row = current['row']
         pairs = clients[customer_key(row)]
         names = brands[(row['sku'],row['goods_name'])]
+        terms = rules[key]
+        if terms and (invoice_need.agreement_block(terms) or item['client'] != terms['client']):
+            raise ValueError(f'第 {n} 行{invoice_need.CHECK}')
         problem = _block(row,current['stale'],cutoff)
         problem = problem or _assignment_block(row,reviewed.get(key),pairs,names)
         if not assigning:
@@ -551,6 +559,8 @@ def write(db, data, rights, who, today):
                       platform=desk._text(item,'platform','销售平台'))
         else:
             body = dict(item, sku=row['sku'], note=note, signature=current['signature'])
+            if terms:
+                body['distribution_token'] = terms['token']
             body.update({k:data[k] for k in ('business_type','confirm_variance') if k in data})
             line = desk._save_line(db, body, None, rights, actor=who['name'], batch_source=current)
         pairs.add((line['client'],line['platform']))

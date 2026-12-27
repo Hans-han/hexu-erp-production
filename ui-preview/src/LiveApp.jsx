@@ -20,6 +20,8 @@ import {IconBell,IconLayoutDashboard,IconUsers,IconPackages,IconReceipt,IconSear
 import {clients,FIRST_DAY,LAST_DAY,spend,selectAdsDay,accountList,accountsOn,nearestAssignment} from './liveModel.js'
 import {Overview,clientRoute} from './LiveOverview.jsx'
 import {searchChoice} from './searchChoice.js'
+import {catalogOptions,mobileLabel,railItems} from './navigationItems.js'
+import './navigation.css'
 import {adTarget,nextScope} from './viewScope.js'
 import {pullPlanSummary} from './liveFinance.js'
 import {stockSummary} from './stockSummary.js'
@@ -32,8 +34,11 @@ import {Button,Tabs,Modal,Drawer,Close,DayPick,money,UpdateStatus,WorkspaceConte
 import FeishuReadiness from './FeishuReadiness.jsx'
 const EmployeeAssistant=React.lazy(()=>import('./EmployeeAssistant.jsx').then(m=>({default:m.EmployeeAssistant})))
 import './shell.css'
+const AutoReview=React.lazy(()=>import('./AutoReview.jsx'))
+const Exceptions=React.lazy(()=>import('./ExceptionWorkbench.jsx'))
 const SystemStructure=React.lazy(()=>import('./SystemStructure.jsx'))
 const SalesClients=React.lazy(()=>import('./SalesClients.jsx'))
+const DistributionPage=React.lazy(()=>import('./DistributionPage.jsx'))
 const SalesCatalog=React.lazy(()=>import('./SalesCatalog.jsx'))
 const Focus=React.lazy(()=>import('./Focus.jsx'))
 const SalesWorkbench=React.lazy(()=>import('./SalesWorkbench.jsx'))
@@ -59,6 +64,9 @@ function stockFilter(session,fromAlert,base){
 }
 const directoryDefault={q:'',activeOnly:false,open:[]}
 const pages=[
+ ['自动校对','我的异常 异常分配 送审 匹配率 订单派单',{page:'auto-review'}],
+ ['异常工作台','缺项 财务送审 采购入库 报价 客户补齐',{page:'exceptions'}],
+ ['分销客户关系','渠道 店铺 结算主体 协议价',{page:'distribution'}],
  ['订单校对','双单号 价差 核对',{page:'crosscheck'}],
  ['产品管理','商品 SKU',{page:'my_products'}],
  ['客户档案','我的客户',{page:'my_clients'}],
@@ -87,12 +95,16 @@ const Mark=()=> <span className="brand-mark" aria-hidden="true"><i/><i/><i/></sp
 function localReports(session){
  return (session.full_suite||session.localContext==='acceptance')&&session.role==='admin'&&!session.ad_scoped&&session.modules==null
 }
+function localMaterials(session){
+ return localReports(session)&&!session.full_suite&&session.desk_access?.includes('/api/ad-monitor')&&session.desk_access.includes('/api/sales-desk')
+}
 const SideAgent=React.memo(React.lazy(()=>import('./AgentPilot.jsx')))
-function Finder({go,hidden,close,last,day,pick,adAccess,stock,session}){
+function Finder({go,hidden,close,last,day,pick,adAccess,stock,session,tools,showPanel}){
  const [q,query]=useState(''),[cursor,select]=useState(null)
  const term=q.toLowerCase().trim().replace(/[\s，,]/g,'')
  let options=[]
- const [category,filter]=useState('全部'),[stable,settle]=useState(''),[composing,compose]=useState(false)
+ const [category,filter]=useState(tools?'功能':'全部'),[stable,settle]=useState(''),[composing,compose]=useState(false)
+ const catalog=category==='功能'&&!term
  const orders=!pick&&canVisit(session,{page:'crosscheck'})
  const lookup=orders&&!composing&&['全部','订单'].includes(category)&&q.trim().length>=2&&q.trim().length<=80?q.trim():''
  useEffect(()=>{
@@ -110,11 +122,11 @@ function Finder({go,hidden,close,last,day,pick,adAccess,stock,session}){
  const client=clients.find(c=>c.id===last?.client)
  const meta=client?client.name+(last.account?' · '+last.account.slice(-4):' · 全部账户'):'选择客户或账户'
  const target=view=>last?{...last,view}:{pick:view}
- if(adAccess&&(term||pick)){
+ if(adAccess&&category!=='功能'&&(term||pick)){
   clients.forEach(c=>add('客户合计',IconUsers,c.name,c.accounts.length+' 个账户',clientRoute(c,pick||'daily'),'全部账户',c.id))
   accountList.forEach(a=>add('投放账户',IconSpeakerphone,a.name,a.client.name+' · '+a.id,clientRoute(a.client,pick||'daily',a.id),()=>money(spend(a.id,day))))
  }
- const historyMatch=adAccess&&/^\d+$/.test(term)&&!accountList.some(a=>a.id===term)
+ const historyMatch=adAccess&&category!=='功能'&&/^\d+$/.test(term)&&!accountList.some(a=>a.id===term)
    ?nearestAssignment(day,'',term):null
  if(historyMatch){
   const {name,client,account,day:recordDay}=historyMatch
@@ -124,11 +136,16 @@ function Finder({go,hidden,close,last,day,pick,adAccess,stock,session}){
  if(!pick){
   const sales=!!session.desk_access?.includes('/api/sales-desk')
   const finance=sales&&canUseFinance(session)&&!restrictedPreview(session)
-  if(term){
+  if(term||catalog){
    if(canVisit(session,{page:'structure'}))add('功能页面',IconLayoutGrid,'系统结构','业务流程、功能目录、数据来源和岗位权限',{page:'structure'},'打开','架构 模块 地图 全景')
    if((session.full_suite||session.localContext==='acceptance')&&session.role==='admin'&&finance&&session.desk_access?.includes('/api/collection-desk'))add('功能页面',IconReceipt,'财务总览','销售金额、应收和开票进度',{page:'finance'},'打开','回款 核销 对账')
-   if(canVisit(session,{page:'suite'}))for(const f of publishedFeatures)if(!hidden.includes(f.id))
-    add('功能页面',IconLayoutGrid,f.label,f.group,moduleRoute(f.id),'打开',featureKeywords(f))
+   if(canVisit(session,{page:'suite'})){
+    for(const [panel,label,icon] of [['all','全部模块',IconLayoutGrid],['operations','销售与运营',IconClipboardList],['analytics','统计',IconChartBar]])
+      add('功能页面',icon,label,'按分组查找功能',{page:'suite',panel},'打开',panel==='all'?'模块管理 管理模块':'')
+    for(const f of publishedFeatures)if(!hidden.includes(f.id))
+      add('功能页面',IconLayoutGrid,f.label,f.group,moduleRoute(f.id),'打开',featureKeywords(f))
+   }
+   if(localMaterials(session))add('功能页面',IconChartBar,'素材明细','方舟视频素材库',{page:'ads',view:'materials'},'打开','首发 优质 千川 投放 素材 消耗')
    if(localReports(session))add('功能页面',IconChartBar,'品牌日耗','本机 Excel 原表',{page:'ads',view:'brands'},'打开','千川 广告 品牌消耗 日报 主体')
    if(localArchiveAvailable(session))add('功能页面',IconFolder,'资料空间','仅本机',{page:'archive'},'打开','附件 原件 文件 档案 凭证 发票')
    add('功能页面',IconSettings,'设置','账号与数据',{page:'settings'},'打开','同步记录 采集计划')
@@ -142,12 +159,12 @@ function Finder({go,hidden,close,last,day,pick,adAccess,stock,session}){
    }
    add('功能页面',IconReceipt,'未回款','查看可催收的应收单',{desk:'collection-desk',initial:'open'},'打开','未收款 催款 催收 欠款 回款跟进')
    add('功能页面',IconReceipt,'逾期应收','只看已逾期单据',{desk:'collection-desk',initial:'late'},'打开','逾期催款')
-   if(hasModule(session,'feishu'))add('功能页面',IconCalendarMonth,sharedAdmin(session)?'个人飞书说明':'我的飞书','绑定与日报订阅',{page:'feishu'},'打开','飞书日报 飞书绑定 飞书扫码 扫码绑定 订阅日报')
+   if(hasModule(session,'feishu'))add('功能页面',IconCalendarMonth,sharedAdmin(session)?'个人飞书说明':catalog?'飞书日报':'我的飞书','绑定与日报订阅',{page:'feishu'},'打开','飞书日报 飞书绑定 飞书扫码 扫码绑定 订阅日报')
    if(session.role==='admin'&&hasModule(session,'feishu'))add('功能页面',IconCalendarMonth,'飞书应用接入与检查','配置飞书机器人',{page:'feishu-setup'},'打开','飞书机器人 飞书配置 飞书企业接入')
   }
   if(finance)
    add('功能页面',IconFileInvoice,'开票池','',{desk:'sales-desk',initial:'pool'},'打开','待审核 待开票 待回录 发票 财务审核 四方品名映射')
-  if(term&&finance&&session.desk_writes?.includes('/api/sales-desk'))
+  if((term||catalog)&&finance&&session.desk_writes?.includes('/api/sales-desk'))
     add('功能页面',IconFileInvoice,'批量开票','选择已审核申请，导出税局开票表',{desk:'sales-desk',initial:'bulk'},'打开','批量开票 税务局 数电票 税局导入 电子税务局')
   for(const [desk,label,words] of [
     ['sales-desk',deskLabels(session).sales,'销售对账与开票 批量核价 调价审批 活动价 售后 退换货 供货价 平台手续费 运费 价格 统一售价 零售价 整票核对 普票 专票 票种 进项票 销项票 三方核对'],
@@ -159,7 +176,7 @@ function Finder({go,hidden,close,last,day,pick,adAccess,stock,session}){
   add('功能页面',IconChartBar,'日耗明细',meta,target('daily'),'查看','千川日耗核对')
   add('功能页面',IconCalendarMonth,'月度核对',meta,target('month'),'查看','月结 月账单')
   }
-  for(const [label,words,r] of pages)if(adAccess||r.page!=='ads'&&(sales||r.view!=='orders'))add('功能页面',IconArrowUpRight,label,'',r,'打开',words)
+  for(const [label,words,r] of pages)if(adAccess||r.page!=='ads'&&(sales||r.view!=='orders'))add('功能页面',IconArrowUpRight,catalog&&r.view==='pricing'?'校准维护':label,'',r,'打开',words)
   if(term){
    if(finance&&q.trim().length<=95)add('单据查询',IconFileInvoice,'按销项票号查订单',q.trim(),{desk:'sales-desk',initial:'pool',keyword:'销项票号='+q.trim()},'查询')
    if(adAccess||sales)add('吉客云查询',IconFileInvoice,'搜索销售单',q.trim(),{page:'trade',view:'orders',q:q.trim()},'查询')
@@ -169,7 +186,8 @@ function Finder({go,hidden,close,last,day,pick,adAccess,stock,session}){
  }
  const rows=stock.data?.jackyun?.rows
  if(category!=='全部')options=options.filter(o=>category==='功能'?o.group==='功能页面':category==='客户与广告'?o.r.page==='ads'&&o.r.client:false)
- const preferred=category==='订单'?(path&&matches.data?.rows?.length?0:-1):historyMatch&&category!=='功能'?-1:searchChoice(options,q,Array.isArray(rows)?rows:[],adAccess)
+ if(catalog)options=catalogOptions(options)
+ const preferred=catalog?-1:category==='订单'?(path&&matches.data?.rows?.length?0:-1):historyMatch&&category!=='功能'?-1:searchChoice(options,q,Array.isArray(rows)?rows:[],adAccess)
  const [pending,waitForStock]=useState(false)
  if(path)for(const row of (matches.data?.rows||[]).slice(0,6)){
    options.push({group:'订单明细 · 最多显示 6 条',icon:IconClipboardList,label:row.goods_name||row.sku||row.order_no,
@@ -181,6 +199,7 @@ function Finder({go,hidden,close,last,day,pick,adAccess,stock,session}){
  useEffect(()=>{ref.current?.querySelector('.chosen')?.scrollIntoView({block:'nearest'})},[idx,q])
  function choose(i){
   const item=options[i]
+  if(item?.r.panel&&canVisit(session,item.r)){close();showPanel(item.r.panel);return}
   if(item)go(item.r,item.date)
  }
  useEffect(()=>{
@@ -208,17 +227,17 @@ function Finder({go,hidden,close,last,day,pick,adAccess,stock,session}){
   }
  }
  return <Modal onClose={close} title={pick?"选择客户或账户":"全局搜索"}>
-  <div className="query-top"><IconSearch size={21}/><input type="search" aria-label="全局搜索" value={q} aria-controls="search-results" aria-activedescendant={idx>=0?'result-'+idx:undefined} onCompositionStart={()=>compose(true)} onCompositionEnd={()=>compose(false)} onKeyDown={key} placeholder={pick?'选择客户或账户 · 输入名称或尾号':orders?'搜索双单号、商品或功能':session.modules!=null?'搜索已授权功能':adAccess?'搜索客户、账户、订单、商品或功能':session.desk_access?.includes('/api/sales-desk')?'搜索订单、商品或功能':'搜索商品或功能'} onChange={e=>{query(e.target.value);select(null);waitForStock(false)}}/><Close onClick={close}/></div>
+  <div className="query-top"><IconSearch size={21}/><input type="search" aria-label="全局搜索" value={q} aria-controls="search-results" aria-activedescendant={idx>=0?'result-'+idx:undefined} onCompositionStart={()=>compose(true)} onCompositionEnd={()=>compose(false)} onKeyDown={key} placeholder={pick?'选择客户或账户 · 输入名称或尾号':category==='功能'?'搜索授权功能，例如订单、报表或设置':orders?'搜索双单号、商品或功能':session.modules!=null?'搜索已授权功能':adAccess?'搜索客户、账户、订单、商品或功能':session.desk_access?.includes('/api/sales-desk')?'搜索订单、商品或功能':'搜索商品或功能'} onChange={e=>{query(e.target.value);select(null);waitForStock(false)}}/><Close onClick={close}/></div>
   {!pick&&<div className="hx-search-tabs">{tabs.map(tab=><button type="button" key={tab} aria-pressed={category===tab}
    onClick={e=>{filter(tab);select(null);waitForStock(false);e.currentTarget.parentElement.previousElementSibling.querySelector('input')?.focus()}}>{tab}</button>)}</div>}
   {term&&preferred<0&&options.length>0&&<div role="status" className="search-guide">
    {historyMatch?day+' 无此账户归属，请确认查询日期。':stock.loading?'正在核对库存货号，可直接选择查询方式。':'请点选查询方式，或用方向键选中后再按回车。'}
   </div>}
-  <div id="search-results" className="choices" ref={ref} onKeyDown={key}>
-   {options.map(({group,icon:Icon,label,detail,r,tag},i)=><React.Fragment key={i}>{group!==options[i-1]?.group&&<div className="option-label">{group}</div>}
-    <button id={'result-'+i} className={'option '+(idx===i?'chosen':'')} onFocus={()=>{select(i);waitForStock(false)}} onClick={()=>choose(i)}><Icon size={19}/><span className="name">{label}{detail&&<small>{detail}</small>}</span><span className="hint">{i===preferred&&r.view==='stock'&&q.trim()?'匹配货号或条码':tag}</span><IconArrowRight size={15}/></button>
+  <div id="search-results" className={catalog?"choices hx-catalog":"choices"} ref={ref} onKeyDown={key}>
+   {options.map(({group,heading,icon:Icon,label,detail,r,tag},i)=><React.Fragment key={i}>{(heading||group)!==(options[i-1]?.heading||options[i-1]?.group)&&<div className="option-label">{heading||group}</div>}
+    <button id={'result-'+i} className={'option '+(idx===i?'chosen':'')} onFocus={()=>{select(i);waitForStock(false)}} onClick={()=>choose(i)}><Icon size={catalog?16:19}/><span className="name">{label}{!catalog&&detail&&<small>{detail}</small>}</span>{!catalog&&<><span className="hint">{i===preferred&&r.view==='stock'&&q.trim()?'匹配货号或条码':tag}</span><IconArrowRight size={15}/></>}</button>
    </React.Fragment>)}
-   {lookup&&(!path||matches.loading)?<p className="empty" role="status">正在查询授权订单…</p>:path&&matches.error?<p role="alert">订单查询失败 <button onClick={matches.retry}>重试</button></p>:category==='订单'&&!options.length?<p className="empty">{lookup?'没有匹配的授权订单。':'请输入 2 至 80 个字符，可查订单编号、网店单号或商品。'}</p>:!options.length&&<p className="empty">{pick?'暂无匹配的客户或账户。':'没有匹配项。试试账号尾号或商品名。'}</p>}
+   {lookup&&(!path||matches.loading)?<p className="empty" role="status">正在查询授权订单…</p>:path&&matches.error?<p role="alert">订单查询失败 <button onClick={matches.retry}>重试</button></p>:category==='订单'&&!options.length?<p className="empty">{lookup?'没有匹配的授权订单。':'请输入 2 至 80 个字符，可查订单编号、网店单号或商品。'}</p>:!options.length&&<p className="empty">{pick?'暂无匹配的客户或账户。':category==='功能'?'没有匹配的授权功能。':'没有匹配项。试试账号尾号或商品名。'}</p>}
   </div>
   <div className="query-foot">↑ ↓ 选择　 ↵ 打开　 Esc 关闭</div>
  </Modal>
@@ -333,6 +352,7 @@ export function App({session,adsError}){
  }
  // The local launcher's root redirects to the start page. Keep deep links on the app itself.
  const workspaceURL=r=>r.page==='suite'&&suite&&findFeature(r.view)?'/api/ui-preview/#local-'+findFeature(r.view).id:localReports(session)&&r.page==='ads'&&r.view==='brands'?'/api/ui-preview/#brand-spend':
+   localMaterials(session)&&r.page==='ads'&&r.view==='materials'?'/api/ui-preview/#ad-materials':
    (acceptance?'/api/ui-preview':'')+pageURL(r)
  const adAccess=!!session.agent_feed
  const sales=!!session.desk_access?.includes('/api/sales-desk')
@@ -345,6 +365,7 @@ export function App({session,adsError}){
   if(suite&&key.startsWith('local-')&&findFeature(key.slice(6)))return moduleRoute(key.slice(6))
   if(hash==='#invoice-pool'&&sales&&canUseFinance(session)&&!restrictedPreview(session))return {page:'desk',work:{name:'sales-desk',initial:'pool'}}
   if(['#collections','#unpaid','#receivables'].includes(hash))return {page:'desk',work:{name:'collection-desk',initial:hash==='#receivables'?'candidates':hash==='#unpaid'?'unpaid':undefined}}
+  if(hash==='#ad-materials'&&localMaterials(session))return {page:'ads',view:'materials'}
   if(hash==='#brand-spend'&&localReports(session))return {page:'ads',view:'brands'}
   if(hash==='#stock-alerts')return stockAlerts
   if(hash==='#tax-export'&&session.desk_writes?.includes('/api/sales-desk')&&canUseFinance(session)&&!restrictedPreview(session))return {page:'desk',work:{name:'sales-desk',initial:'bulk'}}
@@ -355,15 +376,16 @@ export function App({session,adsError}){
  }
  const shortcut=shortcutFor(location.hash)
  const start=canVisit(session,shortcut)?shortcut:initial
- const [scope,setScope]=useState({route:start,day:LAST_DAY,range:null,last:null})
- const previousLatest=useRef(LAST_DAY), pickedDay=useRef(false)
+ const initialAdDay=localMaterials(session)&&session.today?session.today:LAST_DAY
+ const [scope,setScope]=useState({route:start,day:initialAdDay,range:null,last:null})
+ const previousLatest=useRef(initialAdDay), pickedDay=useRef(false)
  // Follow new reports only in the default view. Keep historical selections and ranges intact.
  useLayoutEffect(()=>{
-   const from=previousLatest.current, to=LAST_DAY
+   const from=previousLatest.current, to=initialAdDay
    previousLatest.current=to
    if(!pickedDay.current&&to&&from!==to)setScope(old=>
     old.day===from&&!old.route.client&&!old.last&&!old.range?{...old,day:to}:old)
- },[LAST_DAY])
+ },[initialAdDay])
  const [tradeDay,setTradeDay]=useState(session.today)
  const [adPriority,setAdPriority]=useState(true)
  const {route,day,range}=scope, page=route.page
@@ -380,6 +402,14 @@ export function App({session,adsError}){
  const mappingGuard=useRef(null),workspaceGuard=useRef(null)
  const mayLeave=()=>mappingGuard.current?.()!==false&&workspaceGuard.current?.()!==false
  const sampleInvoice={name:'sales-desk',initial:'aliases',order:{line_id:'JKY-'+'2'.repeat(64)}}
+ function agentNavigate(r,d){
+  if(!r||!canVisit(session,r)||r.page==='suite'&&(!suite||modules.loading||modules.error||hidden.includes(r.view))){
+   toast('当前账号未开放该功能');return false
+  }
+  go(r,d)
+  if(window.innerWidth<1200)setDock('min')
+  return true
+ }
  const [dock,setDock]=useState('closed')
  const canDock=assistant&&session.realAgent&&!session.ad_scoped
  const docked=canDock&&dock==='open'&&page!=='helper'
@@ -490,7 +520,7 @@ export function App({session,adsError}){
    return openDesk(desk,desk==='ad-monitor'?{account:last?.account||'',client:scopeClient||'',through:day,...context}:context)
   }
   if(r.pick)return open('pick-'+r.pick)
-  if(!replace&&!r.lineId&&r.page===page&&(page==='names'||(feature&&!desk&&page!=='products'))){closeFinder();return}
+  if(!replace&&!r.lineId&&r.page!=='auto-review'&&r.page===page&&(page==='names'||(feature&&!desk&&page!=='products'))){closeFinder();return}
   if(!replace&&!mayLeave())return
   if(r.page==='ads'&&!r.client&&page!=='ads')setDirectory(directoryDefault)
   if(d)pickedDay.current=true
@@ -504,7 +534,7 @@ export function App({session,adsError}){
   closeFinder();save()
   for(const id of entries.current.keys())if(id>index.current)entries.current.delete(id)
   index.current=++counter.current
-  memory.current={}
+  memory.current=page==='exceptions'&&r.page==='structure'?{mapTab:'data'}:{}
   if(!replace)history.pushState({compact:index.current},'',workspaceURL(r))
   setScope(next);window.scrollTo(0,0)
  }
@@ -551,9 +581,9 @@ export function App({session,adsError}){
  const salesOnly=!tradeAccess&&canVisit(session,shortcuts.orders)
  const collection=custom&&!hasModule(session,'finance')&&session.desk_access?.includes('/api/collection-desk')
  const current=salesOnly&&page==='trade'&&route.view==='performance'?'performance':calibration?'calibration':collection&&desk?.name==='collection-desk'?'collection':
-   salesOnly&&((page==='trade'&&['orders','performance'].includes(route.view))||desk?.name==='sales-desk')?'orders':active
- const entry=(id,label,Icon,click,on=current===id)=><button key={id} aria-current={on?'page':undefined} className={'rail-btn'+(on?' on':'')} title={label} aria-label={label} onClick={click}><Icon size={19}/><span>{label}</span></button>
- const menu=nav.filter(([page])=>canVisit(session,{page})).map(([id,label,Icon])=>entry(id,label,Icon,()=>primary({page:id}),current===id))
+   salesOnly&&((page==='trade'&&['orders','performance'].includes(route.view))||desk?.name==='sales-desk')?'orders':active==='wms'?'trade':active
+ const entry=(id,label,Icon,click)=>({id,label,Icon,click})
+ const menu=nav.filter(([page])=>canVisit(session,{page})).map(([id,label,Icon])=>entry(id,label,Icon,()=>primary({page:id})))
  const follow=canVisit(session,{page:'sales_follow'})
  const customerPages=[['my_clients','客户档案',IconUsers],['my_quotes','销售报价单',IconFileInvoice],['repurchase','复购提醒',IconBell]]
  for(const [id,label,Icon] of customerPages)if(canVisit(session,{page:id}))menu.push(entry(id,label,Icon,()=>go({page:id})))
@@ -561,11 +591,37 @@ export function App({session,adsError}){
  if(salesOnly)menu.push(entry('orders','销售单',IconFileInvoice,()=>go(shortcuts.orders)))
  if(salesOnly&&canVisit(session,shortcuts.performance))menu.push(entry('performance','我的业绩',IconReceipt,()=>go(shortcuts.performance)))
  if(session.role==='sales'&&canVisit(session,{page:'my_products'}))menu.push(entry('my_products','产品管理',IconPackages,()=>go({page:'my_products'})))
+ if(canVisit(session,{page:'auto-review'}))menu.push(entry('auto-review',session.role==='sales'?'我的异常':'自动校对',IconClipboardList,()=>go({page:'auto-review'})))
+ if(canVisit(session,{page:'exceptions'}))menu.push(entry('exceptions','异常工作台',IconClipboardList,()=>go({page:'exceptions'})))
+ if(canVisit(session,{page:'distribution'}))menu.push(entry('distribution','分销客户关系',IconUsers,()=>go({page:'distribution'})))
  if(canVisit(session,{page:'crosscheck'}))menu.push(entry('crosscheck','订单校对',IconClipboardList,()=>go({page:'crosscheck'})))
  if(collection)menu.push(entry('collection','应收池',IconReceipt,()=>openDesk('collection-desk')))
+ if(suite){
+  menu.push(entry('operations','销售与运营',IconClipboardList,()=>showPanel('operations')),
+    entry('analytics','统计',IconChartBar,()=>showPanel('analytics')))
+ }
+ if(canMap)menu.push(entry('calibration','校准维护',IconAdjustmentsHorizontal,()=>go(shortcuts.pricing)))
+ if(canArchive)menu.push(entry('archive','资料空间',IconFolder,()=>go({page:'archive'})))
+ if(feishu)menu.push(entry('feishu',feishuLabel,IconBell,()=>open('feishu')))
+ if(session.role==='admin')menu.push(entry('staff','账号管理',IconUsers,()=>open('staff')))
+ if(canVisit(session,{page:'structure'}))menu.push(entry('structure','系统结构',IconLayoutGrid,()=>go({page:'structure'})))
+ const helper=entry('helper','业务助手',IconSparkles,()=>open('helper'))
+ if(assistant&&canDock)menu.push(helper)
+ const more=entry('more','更多功能',IconLayoutGrid,()=>setFinder('tools'))
+ const desktop=[...railItems(menu,current,session.role,5),more]
+ const mobile=[...railItems(menu,current,session.role,4),more]
+ function navButton(item,phone=false){
+  const {id,label,Icon,click}=item,on=id===current
+  return <button key={id} type="button" data-more={id==='more'||undefined} title={label} aria-label={label}
+    aria-current={on?'page':undefined} className={'rail-btn'+(on?' on':'')} onClick={click}>
+    <Icon size={19}/><span>{phone?mobileLabel(item):label}</span></button>
+ }
  const rightPage=feature&&<WorkspaceContext.Provider key={index.current} value={{back,guard:workspaceGuard,setSection}}>
    <ArchiveContext.Provider value={canArchive?initial=>go({page:'archive',initial}):null}>
    <React.Suspense fallback={<p role="status">正在打开页面…</p>}>
+    {page==='distribution'&&canVisit(session,{page})&&<DistributionPage initialShop={route.initialShop} {...{session,go,back}}/>}
+    {page==='auto-review'&&canVisit(session,{page})&&<AutoReview {...{go,back}} memory={memory.current} initialFilter={route.filter} initialReason={route.reason} initialQuery={route.q} initialExact={route.exact}/>}
+    {page==='exceptions'&&canVisit(session,{page})&&<Exceptions {...{go,back}} memory={memory.current}/>}
     {page==='structure'&&canVisit(session,{page})&&<SystemStructure {...{session,go,back,hidden,modules}} memory={memory.current} manage={()=>showPanel('all')}/>}
     {customerPages.some(([id])=>id===page)&&canVisit(session,{page})&&<SalesClients {...{page,session,go,back,openDesk}} initial={route.clientId} productId={route.productId} memory={memory.current}/>}
     {page==='sales_follow'&&follow&&<SalesFollow {...{session,go,openDesk,back,canArchive}} memory={memory.current}/>}
@@ -577,7 +633,7 @@ export function App({session,adsError}){
     {page==='staff'&&<StaffAdmin session={session} close={back} onHandoff={name=>openDesk('collection-desk',{initialBill:'负责人='+name})}/>}
     {(page==='settings'||page==='feishu-setup')&&<Preferences shortcut={page==='feishu-setup'} close={back} {...{session,open}}/>}
     {['helper','feishu','model'].includes(page)&&
-     <EmployeeAssistant initial={page} onSection={changeAssistantSection} close={back} {...{day,session,last}}>
+     <EmployeeAssistant reportTime={route.reportTime} navigate={agentNavigate} initial={page} onSection={changeAssistantSection} close={back} {...{day,session,last}}>
        {(tradeAccess||adAccess)&&<QuickLookup {...{day,go,last,adAccess,tradeAccess}}/>}
      </EmployeeAssistant>}
    </React.Suspense>
@@ -593,21 +649,10 @@ export function App({session,adsError}){
   }}>跳到主要内容</a>
   <aside id="erp-rail" data-compact={compactRail} className={suite?"rail hx-local":"rail"} aria-label="主导航">
    <button aria-label="禾序 ERP 工作台" className="brand-ux" onClick={()=>go(initial)}><Mark/><strong>禾序</strong><small>ERP</small></button>
-   <div className="rail-group">{session.role==='sales'?menu.map((item,i)=><React.Fragment key={item.key}>{['my_clients','orders','collection'].includes(item.key)&&i>0&&<div className="sc-divider"/>}{item}</React.Fragment>):menu}
-    {suite&&<>
-     {entry('operations','销售与运营',IconClipboardList,()=>showPanel('operations'))}
-     {entry('analytics','统计',IconChartBar,()=>showPanel('analytics'))}
-     <div className="hx-separate"/>
-     {entry('all','全部模块',IconLayoutGrid,()=>showPanel('all'))}
-    </>}
-    {canMap&&entry('calibration','校准维护',IconAdjustmentsHorizontal,()=>go(shortcuts.pricing))}
-    {canArchive&&entry('archive','资料空间',IconFolder,()=>go({page:'archive'}))}
-   </div>
+   <div className="rail-group">{desktop.map(item=>navButton(item))}</div>
    <div className="rail-bottom">
-    {assistant&&entry('helper','业务助手',IconSparkles,()=>open('helper'))}
-    {feishu&&entry('feishu',feishuLabel,IconBell,()=>open('feishu'))}
-    {session.role==='admin'&&entry('staff','账号管理',IconUsers,()=>open('staff'))}
-    {entry('settings','设置',IconSettings,()=>open('settings'))}
+    {assistant&&!canDock&&navButton(helper)}
+    {navButton(entry('settings','设置',IconSettings,()=>open('settings')))}
     <div className="rail-user"><span className="avatar">{session.username[0]}</span><span>{session.username}<small>{job(session)}</small></span></div>
    </div>
   </aside>
@@ -617,7 +662,7 @@ export function App({session,adsError}){
      {compactRail?<IconLayoutSidebarLeftExpand size={19}/>:<IconLayoutSidebarLeftCollapse size={19}/>}
     </button>
     <button className="mobile-menu" aria-label="返回工作台" onClick={()=>go(initial)}><Mark/><strong>禾序</strong></button>
-    <button className="finder" aria-label="全局搜索" onClick={()=>open('find')}><IconSearch size={17}/><span>{custom?'搜索已授权功能':adAccess?'搜索客户、账户、订单或商品':session.desk_access?.includes('/api/sales-desk')?'搜索订单、商品或功能':'搜索商品或功能'}</span><kbd>⌘ K</kbd></button>
+    <button className="finder" aria-label="全局搜索" aria-keyshortcuts="Meta+k Control+k" onClick={()=>open('find')}><IconSearch size={17}/><span>{custom?'搜索已授权功能':adAccess?'搜索功能、客户、账户或订单':session.desk_access?.includes('/api/sales-desk')?'搜索订单、商品或功能':'搜索商品或功能'}</span><kbd>{/Mac|iPhone|iPad/.test(globalThis.navigator?.platform)?'⌘':'Ctrl'} K</kbd></button>
     {last&&!route.client&&!feature&&<div className="scope-chip">
      <button aria-label="返回当前客户" onClick={()=>go(last)}>上次所选 · {scopeClient} · {last.account?last.account.slice(-4):'全部账户'}</button>
      <button aria-label="清除当前客户" onClick={clearClient}>×</button>
@@ -626,11 +671,12 @@ export function App({session,adsError}){
      {canUseFinance(session)&&!restrictedPreview(session)&&hasModule(session,'sales')&&session.desk_writes?.includes('/api/sales-desk')&&
       <FinanceInbox key={session.username} openDesk={openDesk}/>}
      {canDock&&page!=='helper'&&<button className="hx-side-toggle" aria-label="AI 侧栏" aria-expanded={docked} onClick={()=>setDock(docked?'min':'open')}><IconSparkles size={17}/><span>AI 助手</span></button>}<button className="mode-info" onClick={()=>open('settings')}><IconDeviceDesktop size={15}/>{session.ledgerName}{acceptance?<span className="wide"> · 仅保存到本机</span>:!custom&&<span className="wide"> · 同步记录</span>}</button>
-    {assistant&&<button className="only-mobile icon-btn" aria-label="业务助手" onClick={()=>open('helper')}><IconSparkles size={19}/></button>}
+    {assistant&&!canDock&&<button className="only-mobile icon-btn" aria-label="业务助手" onClick={()=>open('helper')}><IconSparkles size={19}/></button>}
     <button className="only-mobile icon-btn" aria-label="设置" onClick={()=>open('settings')}><IconSettings size={19}/></button></div>
    </header>
    <main id="erp-main" tabIndex={-1}>
     <UpdateStatus/>
+    <div id="assistant-board" />
     {(acceptance||session.reportAutomation)&&canDock&&['admin','sales'].includes(session.role)&&<React.Suspense fallback={null}><Focus key={session.username} session={session} home={page==='home'} go={go} openDesk={openDesk}/></React.Suspense>}
     {desk?.name!=='collection-desk'&&<CollectionReminder session={session} openDesk={openDesk}/>}
     {session.financeRehearsal&&<aside role="status" className="live-warn"><b>财务演练 · 隔离副本</b>　真实订单按采集时点回放，核价和票据凭证为模拟资料。操作仅留在副本，勿用于实际开票。</aside>}
@@ -668,17 +714,17 @@ export function App({session,adsError}){
       </>}{session.desk_access?.includes('/api/collection-desk')&&<Button onClick={()=>openDesk('collection-desk')}>{deskLabels(session).collection}</Button>}</div>
       {!custom&&!sales&&
       <p className="sub">当前岗位未授权查看千川日报和吉客云销售明细。</p>}</section>
-   </div>):scopeWarning&&(page==='ads'||page==='finance')?scopeWarning:page==='ads'?<AdReports {...props} localReport={localReports(session)} {...{adPriority,setAdPriority}} directory={directory} update={vals=>setDirectory(old=>({...old,...vals}))} rates={rates} setRates={setRates} range={range} setRange={setRange}/>:page==='trade'?<Trade key={index.current} {...business} memory={memory.current}/>:<Finance {...business} openSettings={()=>open('settings')}/>}</React.Suspense></>}</main>
+   </div>):scopeWarning&&(page==='ads'||page==='finance')?scopeWarning:page==='ads'?<AdReports {...props} localReport={localReports(session)} localMaterials={localMaterials(session)} {...{adPriority,setAdPriority}} directory={directory} update={vals=>setDirectory(old=>({...old,...vals}))} rates={rates} setRates={setRates} range={range} setRange={setRange}/>:page==='trade'?<Trade key={index.current} {...business} memory={memory.current}/>:<Finance {...business} openSettings={()=>open('settings')}/>}</React.Suspense></>}</main>
   </div>
   {canDock&&dock!=='closed'&&<aside className="hx-side" hidden={!docked} aria-label="AI 业务助手">
    <header><IconSparkles size={19}/><strong>业务助手</strong>
     <button onClick={()=>setDock('min')}>收起</button>
     <button aria-label="结束对话" title="结束对话并关闭" onClick={()=>{if(window.confirm('关闭将清除侧栏对话和草稿。要继续吗？'))setDock('closed')}}>×</button></header>
-   <React.Suspense fallback={<p>正在打开助手…</p>}><SideAgent docked previewDesk={previewDesk} session={session} real live role={session.role}/></React.Suspense>
+   <React.Suspense fallback={<p>正在打开助手…</p>}><SideAgent docked dockVisible={docked} activeRoute={route} navigate={agentNavigate} previewDesk={previewDesk} session={session} real live role={session.role}/></React.Suspense>
   </aside>}
-  <nav className="nav-mobile" style={{gridTemplateColumns:'repeat('+(menu.length+(suite?1:Number(canMap)+Number(canArchive)))+', minmax(0,1fr))'}} aria-label="主导航">{menu}{suite?entry('all','模块',IconLayoutGrid,()=>showPanel('all')):<>{canMap&&entry('calibration','校准维护',IconAdjustmentsHorizontal,()=>go(shortcuts.pricing))}{canArchive&&entry('archive','资料',IconFolder,()=>go({page:'archive'}))}</>}</nav>
+  <nav className="nav-mobile" style={{gridTemplateColumns:'repeat('+mobile.length+', minmax(0,1fr))'}} aria-label="主导航">{mobile.map(item=>navButton(item,true))}</nav>
   {suite&&panel&&<SuitePicker structure={canVisit(session,{page:'structure'})&&page!=='structure'} modules={modules} initial={panel} close={()=>showPanel('')} {...{go,hidden,recent}} save={saveModules}/>}
-  {finder&&<Finder hidden={hidden} key={finder} pick={finder.startsWith('pick-')?finder.slice(5):''} close={closeFinder} {...{go,last,day,adAccess,stock,session}}/>}
+  {finder&&<Finder tools={finder==='tools'} showPanel={showPanel} hidden={hidden} key={finder} pick={finder.startsWith('pick-')?finder.slice(5):''} close={closeFinder} {...{go,last,day,adAccess,stock,session}}/>}
   {message&&<div className="toast" role="status">{message}</div>}
  </GridScope.Provider>
 }

@@ -21,7 +21,8 @@ export function matches(row, term, exact = '') {
   const qName = trimmed.replace(FOLD_SEP, '');
   const qId = trimmed.replace(ID_PREFIX, '').replace(ID_SEP, '');
   if (!qName && !qId) return false;
-  const names = [row.customer, row.advertiser_name, row.company_id, ...(row.aliases || [])];
+  const names = row.mismatch ? ['归属待核', row.advertiser_name] :
+    [row.customer, row.advertiser_name, row.company_id, ...(row.aliases || [])];
   const normId = fold(id).replace(ID_SEP, '');
   return Boolean((qName && names.some(name => fold(name).replace(FOLD_SEP, '').includes(qName))) || (qId && normId.includes(qId)) || (qName && normId.includes(qName)));
 }

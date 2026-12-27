@@ -22,7 +22,7 @@ import full_runtime
 import server
 import sales_scope
 import trade
-from qa import agent_brief, assistant_history
+from qa import agent_brief, assistant_history, focus_archive
 
 LOG = logging.getLogger(__name__)
 PERIOD = 30
@@ -36,6 +36,9 @@ COLUMNS = {
     'preview': "TEXT NOT NULL DEFAULT ''",
     'lease': 'INTEGER NOT NULL DEFAULT 0',
     'attempt': "TEXT NOT NULL DEFAULT ''",
+    'auto_archive': 'INTEGER NOT NULL DEFAULT 0',
+    'archive_note': "TEXT NOT NULL DEFAULT ''",
+    'archive_failures': 'INTEGER NOT NULL DEFAULT 0',
 }
 SQL = """SELECT w.*,h.question FROM focus_watch w JOIN assistant_history h USING(owner,token)"""
 
@@ -78,15 +81,20 @@ def options(db, auth):
     except ValueError as err:
         note = str(err)
     return dict(workerAlive=bool(beat and 0 <= time.time() - beat[0] < 3*PERIOD),
-                feishuReady=not note, feishuNote=note, previewReady=_can_preview(auth[0]))
+                feishuReady=not note, feishuNote=note, previewReady=_can_preview(auth[0]),
+                archiveReady=not production() and focus_archive.allowed(db,auth))
 
 
 def choice(db, auth, data):
     send, preview = data.get('feishu', False), data.get('preview', False)
     if type(send) is not bool or type(preview) is not bool or (send and preview):
         raise ValueError('请选择一种接收方式')
-    if set(data) - {'focus','ref','minimum','clock','feishu','preview'}:
+    if set(data) - {'focus','ref','minimum','clock','feishu','preview','autoArchive'}:
         raise ValueError('定时任务仅支持发送给本人')
+    if type(data.get('autoArchive',False)) is not bool:
+        raise ValueError('请选择是否自动归档')
+    if data.get('autoArchive') and (send or production() or not focus_archive.allowed(db,auth)):
+        raise server.ResponseError(403,'自动归档需本机资料空间和订单导出权限')
     if send:
         return 'feishu', _target(db, auth[0])['binding_id']
     if preview:
@@ -165,6 +173,32 @@ def _finish(db, key, now, state, note='', preview='', unread=False, retry=False,
     db.commit()
 
 
+def _archive(db, key, now, actor, row, prepared):
+    """Called with the claim and identity locked. Never retry a delivery."""
+    day = now.date().isoformat()
+    if production() or not focus_archive.allowed(db,actor):
+        note = day+' · 资料空间或导出权限已变化，未归档'
+    else:
+        try:
+            if prepared is None:
+                raise ValueError('未能生成报表快照')
+            focus_archive.store(actor[0], key[0], key[1], day, prepared)
+            note = day+' · 已存入我的资料空间'
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            LOG.warning('定时报告归档失败 (%s)',type(exc).__name__)
+            failures = (row['archive_failures'] if row['checked'][:10]==day else 0)+1
+            if failures < 3:
+                db.execute('''UPDATE focus_watch SET archive_failures=?,archive_note=''
+                              WHERE owner=? AND token=? AND attempt=?''',(failures,*key))
+                _finish(db,key,now,'归档待重试',f'资料库暂不可用，稍后自动重试（{failures}/3）',
+                        retry=True,delay=60*failures)
+                return False
+            note = day+' · 归档失败，请检查本机资料库及磁盘空间，可手动保存'
+    db.execute('''UPDATE focus_watch SET archive_note=?,archive_failures=0
+                  WHERE owner=? AND token=? AND attempt=?''',(note,*key))
+    return True
+
+
 def process(db, path, now, auth=None):
     """Claim at most one job, recheck scope and subscription before delivery."""
     day = now.date().isoformat()
@@ -182,30 +216,44 @@ def process(db, path, now, auth=None):
     key = (owner,token,attempt)
     if not db.execute("""UPDATE focus_watch SET attempt=?,lease=?,state='检查中'
         WHERE owner=? AND token=? AND clock=? AND minimum=? AND channel=? AND binding=?
-        AND lease<=? AND last_day<?""", (attempt,stamp+LEASE,owner,token,row['clock'],row['minimum'],
-                                         row['channel'],row['binding'],stamp,day)).rowcount:
+        AND auto_archive=? AND lease<=? AND last_day<?""", (attempt,stamp+LEASE,owner,token,row['clock'],row['minimum'],
+                                         row['channel'],row['binding'],row['auto_archive'],stamp,day)).rowcount:
         db.rollback()
         return False
     db.commit()
 
     def valid():
         return (db.execute('SELECT 1 FROM focus_watch WHERE owner=? AND token=? AND attempt=?',key).fetchone()
-                and (auth is not None or current(db, owner) is not None))
+                and ((auth is not None and not row['auto_archive']) or current(db, owner) is not None))
 
     try:
         actor = auth or current(db, owner)
         if not actor:
             _finish(db,key,now,'暂停','账号或权限已变更，请重新配置')
             return True
-        report = agent_brief.respond(actor,dict(brief='restore',ref=token),path,'')
+        requested = row['auto_archive'] and row['channel'] in ('inbox','preview')
+        archive = bool(requested and not production() and focus_archive.allowed(db, actor))
+        payload = dict(brief='restore',ref=token)
+        if archive:
+            payload['archive'] = True
+        report = agent_brief.respond(actor,payload,path,'')
         count = report['card']['metrics'][0][1]
+        missing = report['card'].get('coverage',{}).get('days')==0
+        prepared = None
+        if archive and not missing and count >= row['minimum']:
+            try:
+                prepared = focus_archive.prepare(report,day)
+            except (OSError, ValueError) as exc:
+                LOG.warning('定时报告生成失败 (%s)',type(exc).__name__)
         db.execute('BEGIN IMMEDIATE')
         if not valid():
             _finish(db,key,now,'暂停','权限或订阅已变更')
-        elif report['card'].get('coverage',{}).get('days')==0:
+        elif missing:
             _finish(db,key,now,'等待数据','查询日期尚无采集覆盖，未发送。稍后自动复查。',unread=True,retry=True,delay=900)
         elif count < row['minimum']:
             _finish(db,key,now,'未达阈值',f"{count} 单，未达到 {row['minimum']} 单")
+        elif requested and not _archive(db,key,now,actor,row,prepared):
+            return True
         elif row['channel'] == 'inbox':
             _finish(db,key,now,'站内已提醒',f'{count} 单',unread=True)
         elif row['channel'] == 'preview' and _can_preview(actor[0]):

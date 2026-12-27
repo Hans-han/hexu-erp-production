@@ -19,6 +19,24 @@
         <label>客户或账户 ID<input id="search" type="search" placeholder="按名称或账号查找" autocomplete="off" disabled></label>
         <button type="submit" id="refresh" hidden disabled>重试</button>
       </form>
+      <form id="ad-assistant" autocomplete="off">
+        <fieldset disabled>
+          <legend>广告查询助手 <small>本地筛选，仅查看已分配的账户</small></legend>
+          <div class="ask-line">
+            <input id="question" aria-label="广告查询" maxlength="80" placeholder="例如，昨日消耗前十" required>
+            <button type="submit">查看</button>
+          </div>
+          <div class="quick-actions">
+            <button type="button" id="today-preview" data-ask hidden>今日消耗</button>
+            <button type="button" data-ask>昨日消耗</button>
+            <button type="button" data-ask aria-pressed="false">只看有消耗</button>
+            <button type="button" data-ask aria-pressed="false">前十</button>
+            <button type="button" data-ask>查看汇总</button>
+            <button type="button" data-ask>清空筛选</button>
+          </div>
+          <output id="ad-answer" role="status" aria-live="polite"></output>
+        </fieldset>
+      </form>
       <div id="ad-summary" hidden aria-label="筛选范围汇总"></div>
       <p id="status" role="status" aria-live="polite">正在核对登录状态…</p>
       <a id="home" href="/" hidden>返回登录页</a>

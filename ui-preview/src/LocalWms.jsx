@@ -162,7 +162,9 @@ export default function LocalWms({session,go,initial,memory}){
     <div className="panel-head">
       <h2><IconTruck size={20}/> 物流工作台</h2>
       {session.historyAccess&&<button type="button" className="btn" onClick={()=>{archive(!historic);hold(null);clear();show(null)}}>{historic?'返回近期物流':'查历史物流'}</button>}
-      <small>吉客云只读快照{ready&&data.start&&data.end?' · '+data.start.slice(0,10)+' 至 '+date(data.end).slice(0,16):''}</small>
+      <small>吉客云只读快照{ready&&data.start&&data.end?' · '+data.start.slice(0,10)+' 至 '+date(data.end).slice(0,16):''}
+        {ready&&data.observed_at&&<> · 数据同步 {date(data.observed_at).slice(0,16)}</>}
+        {ready&&data.prepared_at&&<> · 后台计算 {date(data.prepared_at)}</>}</small>
     </div>
     {options&&<div className={options.tracking_unavailable||options.state==='stale'?'live-warn':'sub'} role="status">
       {options.state==='stale'?'系统内历史快照。':''}

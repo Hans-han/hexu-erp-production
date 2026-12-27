@@ -9,6 +9,7 @@ import stat
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs
 
 import jackyun_api as api
 from qa import jky_budget, purchase_invoice_probe as probe
@@ -161,6 +162,59 @@ class PurchaseInvoiceProbe(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     api._send_read(method,params,self.app,20,2_000_001)
         self.assertFalse(list(self.root.iterdir()))
+
+    def test_boundaries_are_beijing_dates_first_page_only_and_metered(self):
+        # The fixed 30 days are Dec 3 through Jan 1, inclusive.
+        wire=envelope([],total=0)
+        with patch.object(api,'datetime') as clock,patch.object(api,'gateway') as gateway, \
+                api.local_budget(jky_budget,self.root):
+            clock.now.return_value=self.stamp.replace(tzinfo=api.BEIJING,microsecond=123456)
+            conn=gateway.return_value
+            reply=conn.getresponse.return_value
+            reply.status=200
+            reply.getheader.side_effect=lambda key,default=None:default
+            reply.read.return_value=json.dumps(wire).encode()
+            for method,page in ((probe.HEAD,'0'),(probe.DETAIL,0)):
+                for today,start,end in ((False,'2025-12-02 00:00:00','2025-12-02 23:59:59'),
+                                        (True,'2026-01-02 00:00:00','2026-01-02 09:04:03')):
+                    self.assertEqual(api.invoice_edge(method,self.app,today_only=today),(start,end,wire))
+                    self.assertIsNone(api._invoice_edge.get())
+                    self.assertEqual(clock.now.call_args.args,(api.BEIJING,))
+                    gateway.assert_called_with(20)
+                    reply.read.assert_called_with(2_000_001)
+                    params=parse_qs(conn.request.call_args.kwargs['body'].decode('ascii'))
+                    self.assertEqual(params['method'],[method])
+                    sent=json.loads(params['bizcontent'][0])
+                    self.assertEqual(sent,dict(startInvoiceDate=start,endInvoiceDate=end,pageNum=page,pageSize=50))
+                    # Once the helper returns, even this exact request cannot be replayed
+                    # through the ordinary first-page method.
+                    with self.assertRaises(ValueError):
+                        api._send_read(method,sent,self.app,20,2_000_000)
+            self.assertEqual(conn.request.call_count,4)
+            self.assertEqual(jky_budget.budget(self.root)['known'],4)
+
+    def test_invoice_edge_fails_closed_restores_context_and_obeys_budget(self):
+        with self.assertRaises(ValueError):
+            api.invoice_edge(probe.HEAD,self.app,today_only=True)
+        with api.local_budget(jky_budget,self.root):
+            for method,flag in ((api.SALES,True),(probe.HEAD,1),(probe.DETAIL,None),
+                                (probe.HEAD,'today'),('unknown.method',False)):
+                with self.assertRaises(ValueError):
+                    api.invoice_edge(method,self.app,today_only=flag)
+            self.assertFalse(list(self.root.iterdir()))
+            with patch.object(api,'gateway',side_effect=TimeoutError('private')) as gateway:
+                with self.assertRaises(OSError):
+                    api.invoice_edge(probe.HEAD,self.app,today_only=False)
+                self.assertIsNone(api._invoice_edge.get())
+                self.assertEqual(jky_budget.budget(self.root)['known'],1)
+                with redirect_stderr(StringIO()):
+                    jky_budget.budget(self.root,action='stop')
+                with self.assertRaises(jky_budget.Exhausted):
+                    api.invoice_edge(probe.DETAIL,self.app,today_only=True)
+                self.assertIsNone(api._invoice_edge.get())
+                self.assertEqual(gateway.call_count,1)
+        self.assertIsNone(api._meter.get())
+        self.assertFalse(self.path.exists())
 
 
 if __name__=='__main__':

@@ -21,8 +21,41 @@ def signature(row):
     return hashlib.sha256(invoice_need._identity(row).encode()).hexdigest()
 
 
+def _item(row, tasks, refs, extended, history):
+    key=row['line_id']
+    token=signature(row)
+    item={field:row[field] for field in ('line_id','order_no','web_order_no','ordered_at','goods_name',
+          'spec','sku','qty','status','status_name','source_client','source_brand','gift')}
+    item.update(signature=token,task=tasks.get((key,token)),variance=refs.get(key,{}).get('quoteState')=='价差',
+                void=row['status'] in sales_desk.VOID or row['status']=='4121')
+    if extended:
+        if history:
+            item.update(api_code=row['code'] if row['code']!='0' else '',
+                        api_channel=row['channel'] if row['channel']!='0' else '')
+        item.update({field:row[field] for field in ('unit','barcode','source_sale_unit_cents')})
+    return item
+
+
+def _billing(db,who,pending,*,clients=False):
+    for start in range(0,len(pending),50):
+        batch=pending[start:start+50]
+        items=invoice_meta.read(db,who,sales_desk._rights(who),dict(ids=json.dumps([r['line_id'] for r in batch])))
+        index={x['line_id']:x for x in items['items']+items['unpriced']}
+        for row in batch:
+            x=index.get(row['line_id'],{})
+            row.update(client=x.get('client') or row.get('source_client') or '',need=x.get('invoice_need','pending'),
+                       stage=x.get('status','blocked'),invoice_token=x.get('invoice_token'),distribution_hold=x.get('distribution_hold'),
+                       editable=bool(x.get('invoice_token') and not x.get('need_lock') and not row['void'] and not row['gift']))
+            if clients:
+                row['titles']=[t['title'] for t in x.get('titles',[]) if t.get('title')]
+            else:
+                row.pop('source_client',None)
+                if row['need']!='none' and row['stage'] in ('none','returned','blocked') and x.get('hold'):
+                    row['invoice_hold']=x['hold']
+
+
 def handle(db, who, method, data):
-    from qa import sales_clients, sales_exceptions
+    from qa import sales_clients, sales_exceptions, sales_follow_page
     view=data.get('view') if method=='GET' else 'sales_follow'
     modules = staff_modules.selection(db,who) or []
     if (not full_runtime.available() or who['role'] != 'sales'
@@ -31,14 +64,14 @@ def handle(db, who, method, data):
     scope = sales_scope.for_user(db,who,orders=True)
     if scope is None:
         raise PermissionError
-    db.execute("""CREATE TABLE IF NOT EXISTS local_sales_follow(
-        actor INTEGER, line TEXT, signature TEXT, revision INTEGER,
-        due TEXT NOT NULL, note TEXT NOT NULL, done INTEGER NOT NULL,
-        changed TEXT DEFAULT CURRENT_TIMESTAMP,
-        PRIMARY KEY(actor,line,signature,revision))""")
     if method == 'POST':
         if not sales_desk._rights(who)['edit']:
             raise PermissionError
+        db.execute("""CREATE TABLE IF NOT EXISTS local_sales_follow(
+            actor INTEGER, line TEXT, signature TEXT, revision INTEGER,
+            due TEXT NOT NULL, note TEXT NOT NULL, done INTEGER NOT NULL,
+            changed TEXT DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY(actor,line,signature,revision))""")
         key = sales_desk._id(data)
         with sales_scope.checked_lines(db,scope,method,data):
             row = sales_desk._sources([key])[key]['row']
@@ -74,15 +107,25 @@ def handle(db, who, method, data):
         if not path:raise ValueError('历史快照未就绪')
     if path.is_symlink() or not path.is_file():
         raise ValueError('订单快照不可用')
+    follow_tasks=view=='sales_follow' or (view=='repurchase' and 'sales_follow' in modules)
+    has_tasks=follow_tasks and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_sales_follow'").fetchone()
     tasks={(k,t):dict(revision=v,due=d,note=n,done=bool(f)) for k,t,v,d,n,f in db.execute(
         'SELECT line,signature,revision,due,note,done FROM local_sales_follow WHERE actor=? ORDER BY revision',
-        (who['id'],))}
+        (who['id'],))} if has_tasks else {}
     history=path.name in ('orders-partial.sqlite3','orders-six.sqlite3')
-    refs=catalog_prices.read(path).get('lines',{}) if 'crosscheck' in modules and not history else {}
+    paged=view=='sales_follow' and 'page' in data
+    evidence=None
+    if paged:
+        from qa import sales_catalog
+        evidence=sales_catalog.fingerprints(path)
+    refs=catalog_prices.read(path).get('lines',{}) if view=='sales_follow' and 'crosscheck' in modules and not history else {}
     period=None
     quote_rows=[]
     result=[]
     with closing(sqlite3.connect(path.as_uri()+'?mode=ro&immutable=1',uri=True)) as src:
+        src.execute('PRAGMA trusted_schema=OFF')
+        src.execute('PRAGMA temp_store=MEMORY')
+        src.execute('PRAGMA mmap_size=536870912')
         src.row_factory=sqlite3.Row
         meta=src.execute('SELECT * FROM snapshot').fetchone()
         cols=order_snapshot.line_columns(meta['format'])
@@ -95,6 +138,26 @@ def handle(db, who, method, data):
                 last_web=src.execute("SELECT date(max(day),'+1 day') FROM imported_days").fetchone()[0]
                 if last_web:period['since']=max(period['since'],last_web)
             if period['quotes']:quote_rows=json.loads(src.execute('SELECT payload FROM offers').fetchone()[0])
+        if paged:
+            report=sales_follow_page.read(db,who,scope,src,cols,path,history,meta,data,tasks,
+                                          'crosscheck' in modules,refs,quote_rows,evidence)
+            if stamp!=sales_scope._stamp():raise ValueError('订单已更新，请重新打开')
+            return report
+        if view in sales_clients.VIEWS:
+            readonly=history and full_runtime.enabled()
+            rows,missing=sales_follow_page.client_rows(db,who,scope,src,cols,history,tasks,
+                                                      follow=follow_tasks,readonly=readonly)
+            report=sales_clients.project(db,who,view,path,rows,modules,meta['observed_at'],period,quote_rows)
+            report['missing']+=missing
+            report['order_pool']=scope.pooled
+            if readonly:
+                for customer in report['customers']:
+                    for item in customer['products']:item.pop('signature',None)
+            if data.get('compact')=='1':
+                sales_clients.compact(report,view,data)
+            if stamp!=sales_scope._stamp():raise ValueError('订单已更新，请重新打开')
+            return report
+        if history:
             # Include locally reassigned lines even where the original seller differs.
             where=''
             params=()
@@ -116,17 +179,7 @@ def handle(db, who, method, data):
             for row in rows:
                 k=row['line_id']
                 if k not in allowed:continue
-                code=row.pop('code','')
-                channel=row.pop('channel','')
-                token=signature(row)
-                item={field:row[field] for field in ('line_id','order_no','web_order_no','ordered_at','goods_name',
-                     'spec','sku','qty','status','status_name','source_client','source_brand','gift')}
-                item.update(signature=token,task=tasks.get((k,token)),variance=refs.get(k,{}).get('quoteState')=='价差',
-                            void=row['status'] in sales_desk.VOID or row['status']=='4121')
-                if view in sales_clients.VIEWS or (view == 'sales_follow' and 'crosscheck' in modules):
-                    if history:item.update(api_code=code if code!='0' else '',api_channel=channel if channel!='0' else '')
-                    item.update({field:row[field] for field in ('unit','barcode','source_sale_unit_cents')})
-                result.append(item)
+                result.append(_item(row,tasks,refs,'crosscheck' in modules,history))
     if view=='sales_follow' and 'crosscheck' in modules:
         # Exact source-order evidence, and only after the sales visibility filter.
         # An unavailable quote feed is not a confirmed missing price.
@@ -138,31 +191,6 @@ def handle(db, who, method, data):
             for field in ('api_code','api_channel','unit','barcode','source_sale_unit_cents'):
                 row.pop(field,None)
     version=db.execute('SELECT coalesce(max(id),0) FROM sd_changes').fetchone()[0]
-    if history and view in sales_clients.VIEWS:
-        assigned={k for k, in db.execute('SELECT line_id FROM sd_lines')}
-        for row in result:
-            row.update(client=row['source_client'],titles=[])
-        # Historical rows are read-only. Never attach today's invoice data by line ID alone.
-        pending=[] if full_runtime.enabled() else [r for r in result if r['line_id'] in assigned]
-    else:pending=result
-    for start in range(0,len(pending),50):
-        batch=pending[start:start+50]
-        items=invoice_meta.read(db,who,sales_desk._rights(who),dict(ids=json.dumps([r['line_id'] for r in batch])))
-        index={x['line_id']:x for x in items['items']+items['unpriced']}
-        for row in batch:
-            x=index.get(row['line_id'],{})
-            row.update(client=x.get('client') or row.get('source_client') or '',need=x.get('invoice_need','pending'),
-                       stage=x.get('status','blocked'),invoice_token=x.get('invoice_token'),
-                       editable=bool(x.get('invoice_token') and not x.get('need_lock') and not row['void'] and not row['gift']))
-            if view in sales_clients.VIEWS:
-                row['titles']=[t['title'] for t in x.get('titles',[]) if t.get('title')]
-            else:row.pop('source_client',None)
-    if view in sales_clients.VIEWS:
-        report=sales_clients.project(db,who,view,path,result,modules,meta['observed_at'],period,quote_rows)
-        if history and full_runtime.enabled():
-            for customer in report['customers']:
-                for item in customer['products']:item.pop('signature',None)
-        if stamp!=sales_scope._stamp():raise ValueError('订单已更新，请重新打开')
-        return report
+    _billing(db,who,result)
     if stamp!=sales_scope._stamp():raise ValueError('订单已更新，请重新打开')
-    return dict(rows=result,observed=meta['observed_at'],version=version)
+    return dict(rows=result,observed=meta['observed_at'],version=version,order_pool=scope.pooled)

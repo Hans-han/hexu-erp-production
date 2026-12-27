@@ -62,7 +62,7 @@ class Evidence:
             if item not in self.cache:
                 self.cache[item] = _lookup(self.stock,row)
             issue, product = self.cache[item]
-            draft = drafts.get(incoming_invoice._draft_key(row), {})
+            draft = drafts.get(incoming_invoice._draft_key(row, db), {}) if drafts else {}
             self.details[row['line_id']] = issue, product, draft
             if (product and row['goods_name']==product['name'] and sales_pricing.valid_barcode(row['barcode'])
                     and row['barcode']==product['barcode'] and row['sku'] in ('',product['code'],product['sku'])

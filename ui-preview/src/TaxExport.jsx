@@ -81,7 +81,8 @@ export default function TaxExport({rows,version,cancel,handoff,sample}){
  const {groups,total,issues}=taxSelection(rows)
  const missing=groups.filter(g=>incomplete(settings[g.key])).length
  const template=mode==='template',general=mode==='general'
- const missingCodes=preview?.filter(entry=>!entry.code).length||0
+ const missingCodes=preview?preview.filter(entry=>!entry.code).length:
+   groups.reduce((sum,g)=>sum+(settings[g.key]?.code?.trim()?0:g.count),0)
  const draft=missingCodes>0
  const report=round?.report
  const unresolved=!!report?.needs.length,unread=!!notes.trim()||files.length>0
@@ -241,6 +242,9 @@ export default function TaxExport({rows,version,cancel,handoff,sample}){
      {template&&<small className="tx-help">在「蓝字发票开具 → 批量开具」下载空白 .xlsx（限 3 MB）。请勿上传含数据的文件或内部交接表。</small>}
      {fileError&&<p className="sd-error" role="alert">{fileError}</p>}
      {error&&<p className="sd-error" role="alert">{error}</p>}
+     {draft&&!missing&&!unresolved&&!unread&&<p className="tx-draft" role="status">
+       {missingCodes} 行缺税收分类编码，目前只能下载草稿。可在上方粘贴 SKU 和编码补齐。
+     </p>}
      <div className="row tx-next">
       {unresolved?<small>请先核对资料</small>:unread?<small>请先整理或清空输入</small>:!seller.trim()&&Object.keys(settings).length>0?<Button kind="link" onClick={()=>focusBlank(panel.current)}>补填销方名称</Button>:null}
       <Button type="submit" kind="primary" disabled={blocked||(template&&!file)||!seller.trim()||!!missing}>下一步，核对明细<IconArrowRight size={16}/></Button>
@@ -267,6 +271,9 @@ export default function TaxExport({rows,version,cancel,handoff,sample}){
     </label>}
     {(!result||!template||draft)&&<footer className="between tx-confirm">
      {!result&&<label className="ip-tick"><input type="checkbox" disabled={busy} checked={confirmed} onChange={e=>confirm(e.target.checked)}/>{draft?'已核对草稿内容，下载不会开票。':'已核对开票主体、购方和明细，确认无重复开票。'}</label>}
+     {draft&&!missing&&!unresolved&&!unread&&<p className="tx-draft" role="status">
+       {missingCodes} 行缺税收分类编码，目前只能下载草稿。可在上方粘贴 SKU 和编码补齐。
+     </p>}
      <div className="row tx-next">
       <Button disabled={busy} onClick={edit}>上一步</Button>
       {!result&&<Button kind="primary" disabled={busy||!confirmed} onClick={download}><IconDownload size={16}/>{busy?'生成中…':draft?'下载草稿':template?'下载税局导入表':general?'下载通用开票表':'下载参考样表'}</Button>}

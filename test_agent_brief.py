@@ -39,6 +39,14 @@ class BriefTests(unittest.TestCase):
         self.assertEqual(b.parse('换成热力图',p,{})['dim'],'品牌')
         self.assertEqual(b.parse('给我这批订单明细表格',p,{})['dim'],'明细')
         with self.assertRaises(ValueError):b.parse('去掉已完成的订单',p,{})
+    def test_followup_only_replaces_requested_drill(self):
+        p=dict(cuts={'状态':'待审核','日期':'2026-12-24','品牌':'A'})
+        self.assertEqual(b.parse('改为发货在途',p,{})['cuts'],{'品牌':'A','日期':'2026-12-24'})
+        self.assertEqual(b.parse('全部状态',p,{})['cuts'],{'品牌':'A','日期':'2026-12-24'})
+        self.assertEqual(b.parse('换成今天',p,{})['cuts'],{'品牌':'A','状态':'待审核'})
+        self.assertEqual(b.parse('继续按商品汇总',p,{})['cuts'],p['cuts'])
+        self.assertEqual(len(p['cuts']),3)
+        with self.assertRaises(ValueError):b.parse('全部状态只看待审核',p,{})
     def test_isolation(self):
         a=({'name':'s','role':'sales','csrf':'one','id':1},Scope('A',frozenset()))
         key=b.history(a,'save',entry=dict(text='订单'))

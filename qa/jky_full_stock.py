@@ -53,7 +53,7 @@ def _stock(doc):
         row['useQuantity'] = jackyun_report._parse_qty(raw.get('useQuantity'))
         if row['useQuantity'] is None:
             raise ValueError('缺少可用量')
-        for field in ('currentQuantity', 'lockedQuantity'):
+        for field in ('currentQuantity', 'lockedQuantity', 'purchasingQuantity', 'reserveQuantity'):
             row[field] = inventory_catalog._optional_quantity(raw.get(field))
         # The CLI export contains no quantityId. Never fabricate a bindable inventory ID.
         row.update(ownerName='货主编号 '+row['ownerId'], quantityId=None, warehouseCode='')

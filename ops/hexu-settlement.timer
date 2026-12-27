@@ -1,0 +1,10 @@
+[Unit]
+Description=Read-only Jackyun sales settlements, active and archived
+
+[Timer]
+OnCalendar=*-*-* 07:35:00 Asia/Shanghai
+Persistent=false
+Unit=hexu-settlement.service
+
+[Install]
+WantedBy=timers.target

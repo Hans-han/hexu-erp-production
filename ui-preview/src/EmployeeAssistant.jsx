@@ -257,7 +257,7 @@ function Conversation({options,day,last,session,secret,model,link,switchTab,inta
   </div>
 }
 
-export function EmployeeAssistant({initial,session,day,last,close,children,onSection}){
+export function EmployeeAssistant({initial,navigate,reportTime,session,day,last,close,children,onSection}){
   const [tab,setTab]=useState(session.realAgent&&initial==='helper'?'agent-pilot':initial)
   // A direct Feishu visit has its own page. A visit from a query keeps
   // that conversation mounted so the user can return to the same result.
@@ -291,12 +291,12 @@ export function EmployeeAssistant({initial,session,day,last,close,children,onSec
     {tab==='wechat'&&canIntake(session)&&<WechatIntake {...{session,secret,model}} initial={material} consumed={()=>attach(null)}/>}
     {tab==='feishu'&&shared&&<p className="ea-status">订阅日报和私聊推送需使用个人账号。请在「设置」中退出共享账号，用自己的员工账号登录后选择「我的飞书」。飞书应用由 ERP 个人管理员接入。</p>}
     {tab==='feishu'&&offline&&<section className="stack"><h3>飞书日报</h3><p>本地验收不连接飞书。员工绑定、定时订阅和实际发送仅在正式账套生效。</p><div><Button onClick={returnToChat}>返回</Button></div></section>}
-    {tab==='feishu'&&!offline&&<FeishuSettings guard={bindingGuard} standalone={standalone} session={session} link={link} username={session.username} done={returnToChat}/>}
+    {tab==='feishu'&&!offline&&<FeishuSettings reportTime={reportTime} guard={bindingGuard} standalone={standalone} session={session} link={link} username={session.username} done={returnToChat}/>}
     {tab==='model'&&options.data&&<ModelSettings models={providers} model={model} done={returnToChat}
       apply={(provider,value)=>{secret.current=value;setModel(provider)}}/>}
     {tab==='model'&&!offline&&options.data&&<AIUsage/>}
     {tab==='quick'&&children}
-    {tab==='agent-pilot'&&(session.agent_pilot||session.realAgent)&&<React.Suspense fallback={<p>正在打开助手…</p>}><AgentPilot session={session} real={session.realAgent} scoped={session.ad_scoped} role={session.role} live={session.realAgent||session.agent_pilot_live}/></React.Suspense>}
+    {tab==='agent-pilot'&&(session.agent_pilot||session.realAgent)&&<React.Suspense fallback={<p>正在打开助手…</p>}><AgentPilot navigate={navigate} session={session} real={session.realAgent} scoped={session.ad_scoped} role={session.role} live={session.realAgent||session.agent_pilot_live}/></React.Suspense>}
     {options.data&&<div hidden={tab!=='helper'}><Conversation {...{session,day,last,secret,model,link,intake,mappingGuard}} options={options.data} switchTab={select}/></div>}
   </Drawer>
 }

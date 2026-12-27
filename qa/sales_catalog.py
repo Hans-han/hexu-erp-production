@@ -23,7 +23,7 @@ _MAX_WARM_ROWS=50000
 
 def fingerprints(path):
     stamps=[]
-    for file in (path,path.parent/'catalog-references.json',path.parent/jky_goods_brand.FILE,path.parent/'quote-web.json'):
+    for file in (path,path.parent/'catalog-references.json',path.parent/jky_goods_brand.FILE,path.parent/'quote-web.json',path.parent/'distribution-sources.json'):
         try:
             st=file.lstat()
             stamps.append((st.st_dev,st.st_ino,st.st_mode,st.st_uid,st.st_size,st.st_mtime_ns,st.st_ctime_ns))
@@ -65,6 +65,8 @@ def current_local_price(row, entry):
 
 
 def confirm_block(row,item):
+    if item.get('distribution_block'):
+        return item['distribution_block']
     if row.get('gift') or row.get('status') in sales_desk.VOID+('4121',):
         return '赠品、取消或取消中的明细不能核价'
     if row.get('status')!='9090':
@@ -113,7 +115,8 @@ def facet_keys(r):
     if state in ('报价待核','多份报价'):yield '报价待核'
     if r['issue']:yield '档案待核'
     if r['memo'] or r.get('price_review'):yield '已记录'
-    if comp=='两边同价':yield '同价'
+    if r.get('distribution_block'):yield '分销待核'
+    elif comp=='两边同价':yield '同价'
     if r.get('invoice_eligible') and not r.get('invoice_decision'):yield '待确认开票'
     yield processing_group(r)
 
@@ -123,7 +126,7 @@ def facet_index(cursor, decorate, needle=''):
     # hydrated directly from the same immutable source; quote and ledger keys
     # in the cache identity prevent stale finance or third-party data reuse.
     keys=('全部','原单与ERP价差','原单与报价价差','缺报价','客户无报价','报价待核',
-          '档案待核','已记录','同价','待确认开票','待处理','可确认','已处理')
+          '档案待核','已记录','分销待核','同价','待确认开票','待处理','可确认','已处理')
     total={k:[] for k in keys}
     indexed={}
     orders=defaultdict(set)
@@ -288,7 +291,7 @@ def batch_action(db,who,rights,scope,path,project,read_sources,data,before):
                     if prev!=need:
                         version=db.execute('SELECT COALESCE(MAX(id),0) FROM sd_changes').fetchone()[0]
                         invoice_need.write(db,who,rights,dict(line_id=key,invoice_need=need,version=version,
-                            invoice_token=invoice_need.invoice_token(row)),today)
+                            invoice_token=invoice_need.invoice_token(row,invoice_need.agreement(db,row))),today)
             if before!=fingerprints(path):
                 raise ValueError('订单或报价刚刚更新，请刷新后重试')
     except Exception:
@@ -386,6 +389,8 @@ def handle(db,who,method,data):
     if db.execute("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('local_sales_checks','local_price_review_events')").fetchone()[0]!=2:
         init(db)
     prices={}
+    bindings={}
+    lookup=invoice_need.agreements(db) if feature=='crosscheck' else None
     reviews={}
     invoice_states={}
     cutoff=None
@@ -402,6 +407,8 @@ def handle(db,who,method,data):
         for line,payload in db.execute("SELECT line_id,payload FROM ("+sales_adjustments.effective_sql()+")"):
             v=json.loads(payload)
             prices[line]=(v.get('sale'),v.get('sku'),v.get('source'))
+            if lookup or v.get('distribution_review'):
+                bindings[line]={k:v.get(k) for k in ('distribution_review','client','sale','sku','source')}
             locked=bool(v.get('invoice') or (v.get('invoice_request') or {}).get('status')=='pending')
             invoice_states[line]=(invoice_need.value(v),locked)
         for rec in db.execute("""SELECT line,signature,operation,origin_value,sales_value,reason FROM
@@ -454,16 +461,20 @@ def handle(db,who,method,data):
             return item
         item['local_sale_unit_cents'],item['comparison']=current_local_price(row,prices.get(row['line_id']))
         item['price_unit']=row.get('unit') or ''
+        terms=lookup(row) if lookup else None
+        hold=invoice_need.agreement_block(terms,bindings.get(row['line_id']))
+        if hold:
+            item['distribution_block']=hold
         item_review=None
         if sign:
             legacy=hashlib.sha256(json.dumps(item,sort_keys=True).encode()).hexdigest()
-            evidence=[item,row.get('qty'),row.get('status'),row.get('gift'),invoice_need.invoice_token(row)]
+            evidence=[item,row.get('qty'),row.get('status'),row.get('gift'),invoice_need.invoice_token(row,terms)]
             item['signature']=hashlib.sha256(json.dumps(evidence,sort_keys=True).encode()).hexdigest()
             item_review=reviews.get((row['line_id'],item['signature']))
-            if not item_review:
+            if not item_review and not terms:
                 old=reviews.get((row['line_id'],legacy))
                 if old and old['operation']=='draft':item_review=old
-            item['_legacy_signature']=legacy
+            if not terms:item['_legacy_signature']=legacy
         item['price_review']=item_review
         need,locked=invoice_states.get(row['line_id'],('pending',False))
         item['_invoice_locked']=locked
@@ -471,7 +482,7 @@ def handle(db,who,method,data):
         item['price_confirmed']=(item_review or {}).get('operation')=='confirm' and not confirm_block(row,dict(item,_invoice_locked=False))
         item['batch_eligible']=not block and not item['price_confirmed']
         item['confirm_block_reason']=block
-        blocked_invoice=invoice_block(row,locked,row['line_id'] in adjusted,cutoff,stale)
+        blocked_invoice=hold or invoice_block(row,locked,row['line_id'] in adjusted,cutoff,stale)
         item['invoice_block_reason']=blocked_invoice
         item['invoice_eligible']=item['price_confirmed'] and not blocked_invoice
         item['invoice_decision']='无需开票' if need=='none' else invoice_need.KINDS.get(need)
@@ -512,7 +523,14 @@ def handle(db,who,method,data):
     saved={(k,s):v for k,s,v in db.execute('SELECT line,signature,value FROM local_sales_checks WHERE feature=? AND actor=?',(feature,who['id']))}
     if scope is None and feature=='crosscheck':
         saved={(k,s):v for k,s,v in db.execute('SELECT line,signature,value FROM local_sales_checks WHERE feature=? ORDER BY changed,rowid',(feature,))}
-    key=(str(path),ledger_identity,'unscoped-admin',before,refs,catalog,web_orders,web_quotes,api_quotes,prices,reviews,saved,invoice_states,cutoff,adjusted,stale) if before is not None and before==fingerprints(path) else None
+    # An amended or revoked agreement must invalidate every warmed facet, even
+    # when neither the order file nor the sales ledger has changed.
+    rule_stamp=()
+    if before is not None and lookup:
+        rule_stamp=(tuple(tuple(x) for x in db.execute(
+            'SELECT id,shop,details FROM local_distribution WHERE ended_at IS NULL ORDER BY id')),
+            tuple(tuple(x) for x in db.execute('SELECT line_id,client,sku,source_hash FROM sd_reviewed_assignments ORDER BY line_id')))
+    key=(str(path),ledger_identity,'unscoped-admin',rule_stamp,bindings,before,refs,catalog,web_orders,web_quotes,api_quotes,prices,reviews,saved,invoice_states,cutoff,adjusted,stale) if before is not None and before==fingerprints(path) else None
     global _ADMIN_SEARCH
     term=data.get('q','').strip()
     buckets=warm_get(key) if key is not None and not term else None
@@ -547,6 +565,8 @@ def handle(db,who,method,data):
                             state,_=sales_exceptions.quote_comparison(row,refs.get('lines',{}),web_orders,web_quotes,api_quotes)
                         row.update(brand=brand,issue=issue or not brand or ref.get('nameAlert') or ref.get('exception'),
                                    state=state,memo='')
+                        if lookup and (hold:=invoice_need.agreement_block(lookup(row))):
+                            row['distribution_block']=hold
                         return row
                     item=project(row,sign or row['line_id'] in protected)
                     item['memo']=saved.get((item['line_id'],item.get('signature')),saved.get((item['line_id'],item.get('_legacy_signature')),''))
@@ -682,7 +702,7 @@ def handle(db,who,method,data):
         if term:
             result=[r for r in result if _matches(r,term)]
         filters={'全部':lambda r:True,'原单与ERP价差':lambda r:r.get('comparison')=='两边价差','原单与报价价差':lambda r:r['state']=='价差','缺报价':lambda r:r['state']=='无对应商品报价','客户无报价':lambda r:r['state']=='客户无报价','报价待核':lambda r:r['state'] in ('报价待核','多份报价'),
-                 '档案待核':lambda r:r['issue'],'已记录':lambda r:bool(r['memo'] or r.get('price_review')),'同价':lambda r:r.get('comparison')=='两边同价','待确认开票':lambda r:r.get('invoice_eligible') and not r.get('invoice_decision')}
+                 '档案待核':lambda r:r['issue'],'已记录':lambda r:bool(r['memo'] or r.get('price_review')),'分销待核':lambda r:r.get('distribution_block'),'同价':lambda r:r.get('comparison')=='两边同价' and not r.get('distribution_block'),'待确认开票':lambda r:r.get('invoice_eligible') and not r.get('invoice_decision')}
         buckets={k:[r for r in result if fn(r)] for k,fn in filters.items()}
         if feature=='crosscheck':
             groups={name:[] for name in ('待处理','可确认','已处理')}
@@ -709,5 +729,8 @@ def handle(db,who,method,data):
     if line:
         rows=sorted(rows,key=lambda row: row['line_id']!=line)
     offset=max(0,int(data.get('offset',0)))
-    return dict(rows=deepcopy(rows[offset:offset+30]),total=len(rows),counts=counts,brands=brands,
+    report=dict(rows=deepcopy(rows[offset:offset+30]),total=len(rows),counts=counts,brands=brands,
                 stats=deepcopy(refs.get('webCounts')) if not scope and feature=='crosscheck' else None)
+    if scope is not None:
+        report['order_pool']=scope.pooled
+    return report
